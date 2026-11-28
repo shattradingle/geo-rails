@@ -1,0 +1,241 @@
+"""PyTorch GeoCLIP stack, imported only by the aidet venv worker."""
+
+from __future__ import annotations
+
+import math
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as functional
+from huggingface_hub import hf_hub_download
+from PIL import Image
+from safetensors.torch import load_file
+from torch import nn
+from transformers import CLIPImageProcessor, CLIPVisionModel
+
+from ._geoclip_assets import (
+    CLIP_MODEL,
+    GALLERY_CACHE,
+    GALLERY_SIZE,
+    LOGIT_SCALE_CACHE,
+    image_features_path,
+    load_gallery,
+)
+from ._geoclip_types import GeoClipResult, Prediction
+
+
+class GaussianRFF(nn.Module):
+    """3-scale Gaussian random Fourier features matching VicenteVivan/geo-clip."""
+
+    def __init__(self, sigma: float, input_size: int = 2, encoded_size: int = 256):
+        super().__init__()
+        b = torch.randn(encoded_size, input_size) * sigma
+        self.b = nn.Parameter(b, requires_grad=False)
+
+    def forward(self, v: torch.Tensor) -> torch.Tensor:
+        vp = 2 * math.pi * (v @ self.b.T)
+        return torch.cat((torch.cos(vp), torch.sin(vp)), dim=-1)
+
+
+def equal_earth(location: torch.Tensor) -> torch.Tensor:
+    a1, a2, a3, a4 = 1.340264, -0.081106, 0.000893, 0.003796
+    lat, lon = torch.deg2rad(location[:, 0]), torch.deg2rad(location[:, 1])
+    theta = torch.asin((math.sqrt(3.0) / 2) * torch.sin(lat))
+    denominator = 3 * (9 * a4 * theta**8 + 7 * a3 * theta**6 + 3 * a2 * theta**2 + a1)
+    x = (2 * math.sqrt(3.0) * lon * torch.cos(theta)) / denominator
+    y = a4 * theta**9 + a3 * theta**7 + a2 * theta**3 + a1 * theta
+    return torch.stack((x, y), dim=1) * (66.50336 / 180)
+
+
+class LocationCapsule(nn.Module):
+    def __init__(self, sigma: float):
+        super().__init__()
+        self.capsule = nn.Sequential(
+            GaussianRFF(sigma),
+            nn.Linear(512, 1024),
+            nn.ReLU(),
+            nn.Linear(1024, 1024),
+            nn.ReLU(),
+            nn.Linear(1024, 1024),
+            nn.ReLU(),
+        )
+        self.head = nn.Sequential(nn.Linear(1024, 512))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.head(self.capsule(x))
+
+
+class LocationEncoder(nn.Module):
+    def __init__(self, sigma: tuple[float, ...] = (2**0, 2**4, 2**8)):
+        super().__init__()
+        self.sigma = list(sigma)
+        for i, s in enumerate(self.sigma):
+            self.add_module(f"LocEnc{i}", LocationCapsule(s))
+
+    def forward(self, location: torch.Tensor) -> torch.Tensor:
+        projected = equal_earth(location)
+        features = torch.zeros(projected.shape[0], 512)
+        for i in range(len(self.sigma)):
+            features += self._modules[f"LocEnc{i}"](projected)
+        return features
+
+
+class ImageEncoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        try:
+            self.clip = CLIPVisionModel.from_pretrained(
+                CLIP_MODEL, local_files_only=True
+            )
+        except OSError:
+            self.clip = CLIPVisionModel.from_pretrained(CLIP_MODEL)
+        self.processor = CLIPImageProcessor()
+        self.projection = nn.Linear(1024, 768, bias=False)
+        try:
+            checkpoint = hf_hub_download(
+                CLIP_MODEL, "model.safetensors", local_files_only=True
+            )
+        except OSError:
+            checkpoint = hf_hub_download(CLIP_MODEL, "model.safetensors")
+        projection = load_file(checkpoint)["visual_projection.weight"]
+        if projection.shape != self.projection.weight.shape:
+            raise RuntimeError("CLIP visual projection shape mismatch")
+        with torch.no_grad():
+            self.projection.weight.copy_(projection)
+        self.mlp = nn.Sequential(nn.Linear(768, 768), nn.ReLU(), nn.Linear(768, 512))
+        for param in (*self.clip.parameters(), *self.projection.parameters()):
+            param.requires_grad = False
+
+    def preprocess(self, image: Any) -> torch.Tensor:
+        return self.processor(images=image, return_tensors="pt")["pixel_values"]
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = self.clip(pixel_values=x)
+        pooled = getattr(out, "pooler_output", None)
+        if pooled is None:
+            pooled = out.last_hidden_state[:, 0]
+        return self.mlp(self.projection(pooled))
+
+
+class GeoClipModel(nn.Module):
+    def __init__(self, weights_dir: Path):
+        super().__init__()
+        self.image_encoder = ImageEncoder()
+        self.location_encoder = LocationEncoder()
+        self.image_encoder.mlp.load_state_dict(
+            torch.load(
+                weights_dir / "image_encoder_mlp_weights.pth",
+                map_location="cpu",
+                weights_only=True,
+            )
+        )
+        self.location_encoder.load_state_dict(
+            torch.load(
+                weights_dir / "location_encoder_weights.pth",
+                map_location="cpu",
+                weights_only=True,
+            )
+        )
+        scale = torch.load(
+            weights_dir / "logit_scale_weights.pth",
+            map_location="cpu",
+            weights_only=True,
+        )
+        if not isinstance(scale, torch.Tensor):
+            raise TypeError("logit_scale checkpoint is not a tensor")
+        self.register_buffer("logit_scale", scale.float().reshape(()))
+        self.eval()
+
+
+COMPONENTS = {
+    "RFF": GaussianRFF,
+    "LocationEncoder": LocationEncoder,
+    "ImageEncoder": ImageEncoder,
+    "Model": GeoClipModel,
+}
+
+
+def _write_npy(path: Path, array: np.ndarray) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".npy")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            np.save(fh, array)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def gallery_features(model: Any, coords: np.ndarray, root: Path) -> torch.Tensor:
+    """Cache all 100K gallery embeddings so reruns only run the image tower."""
+    path = root / GALLERY_CACHE
+    if path.is_file():
+        cached = np.load(path)
+        if cached.shape == (len(coords), GALLERY_SIZE):
+            return torch.from_numpy(cached.astype(np.float32, copy=False))
+    chunks = []
+    with torch.inference_mode():
+        for start in range(0, len(coords), 8192):
+            batch = torch.from_numpy(coords[start : start + 8192]).float()
+            chunks.append(model.location_encoder(batch).cpu().numpy())
+    features = np.concatenate(chunks).astype(np.float32)
+    _write_npy(path, features)
+    return torch.from_numpy(features)
+
+
+def _image_features(model: Any, image_path: str | os.PathLike[str], root: Path) -> Any:
+    path = image_features_path(image_path, root)
+    if path.is_file():
+        cached = np.load(path)
+        if cached.shape == (1, GALLERY_SIZE):
+            return torch.from_numpy(cached)
+    with Image.open(image_path) as image:
+        pixels = model.image_encoder.preprocess(image.convert("RGB"))
+    with torch.inference_mode():
+        features = model.image_encoder(pixels).cpu().numpy()
+    _write_npy(path, features)
+    return torch.from_numpy(features)
+
+
+def predict_local(
+    image_path: str | os.PathLike[str],
+    top_k: int,
+    radius_km: float,
+    root: Path,
+    candidates: int = 200,
+) -> GeoClipResult:
+    from .geoclip import cluster_hotspots
+
+    started = time.monotonic()
+    coords = load_gallery(root)
+    model = COMPONENTS["Model"](root)
+    image_features = _image_features(model, image_path, root)
+    gallery = gallery_features(model, coords, root)
+    logit_path = root / LOGIT_SCALE_CACHE
+    if not logit_path.is_file():
+        _write_npy(logit_path, np.array([float(model.logit_scale)], dtype=np.float32))
+    with torch.inference_mode():
+        image_features = functional.normalize(image_features, dim=1)
+        gallery_features_ = functional.normalize(gallery, dim=1)
+        logits = model.logit_scale.exp() * (image_features @ gallery_features_.T)
+        probs = logits.softmax(dim=-1)[0].cpu().numpy()
+    chosen = np.argsort(-probs, kind="stable")[: max(candidates, top_k)]
+    predictions = tuple(
+        Prediction(float(coords[i, 0]), float(coords[i, 1]), float(probs[i]))
+        for i in chosen[:top_k]
+    )
+    hotspots = cluster_hotspots(
+        coords[chosen], probs[chosen], radius_km=radius_km, top_k=top_k
+    )
+    return GeoClipResult(
+        str(image_path),
+        "in-process",
+        time.monotonic() - started,
+        predictions,
+        hotspots,
+    )
