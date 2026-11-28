@@ -1,0 +1,239 @@
+"""LightGlue geometric stage: one aidet subprocess loads the model once for all pairs.
+
+This module stays importable in the fast zero venv; torch/lightglue and weight
+downloads happen only inside the worker process (:func:`main`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
+DEFAULT_FEATURE = "superpoint"
+MAX_SIDE = 800
+RANSAC_PX = 5.0
+MIN_MATCHES = 8
+
+
+class LightGlueError(RuntimeError):
+    """The LightGlue worker failed or returned untrustworthy counts."""
+
+
+@dataclass(frozen=True)
+class LightGlueMatch:
+    path: str
+    matches: int
+    inliers: int
+    error: str | None = None
+
+
+def _load_rgb(path: Path) -> np.ndarray:
+    image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if image is None:
+        raise OSError(f"cannot decode image: {path}")
+    height, width = image.shape[:2]
+    scale = min(1.0, MAX_SIDE / max(height, width))
+    if scale < 1.0:
+        image = cv2.resize(
+            image,
+            (int(width * scale), int(height * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
+    return cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+
+
+def _tensor(rgb: np.ndarray) -> Any:
+    import torch
+
+    return torch.from_numpy(rgb).float().permute(2, 0, 1).div(255.0)[None]
+
+
+def _ransac_inliers(keypoints0: np.ndarray, keypoints1: np.ndarray) -> int:
+    if len(keypoints0) < MIN_MATCHES:
+        return 0
+    src = np.float32(keypoints0).reshape(-1, 1, 2)
+    dst = np.float32(keypoints1).reshape(-1, 1, 2)
+    matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, RANSAC_PX)
+    if matrix is None or mask is None:
+        return 0
+    return int(mask.sum())
+
+
+def _extractor_and_matcher(feature: str) -> tuple[Any, Any]:
+    from lightglue import ALIKED, LightGlue, SuperPoint
+
+    extractor = (
+        SuperPoint(max_num_keypoints=1024)
+        if feature == "superpoint"
+        else ALIKED(max_num_keypoints=1024)
+    )
+    matcher = LightGlue(features=feature).eval()
+    return extractor, matcher
+
+
+def _pair_counts(target: Any, candidate: Any, matcher: Any) -> LightGlueMatch:
+    import torch
+
+    with torch.no_grad():
+        matches01 = matcher({"image0": target, "image1": candidate})
+    pairs = matches01["matches"][0].detach().cpu().numpy()
+    if not len(pairs):
+        return LightGlueMatch("", 0, 0)
+    kp0 = target["keypoints"][0].detach().cpu().numpy()
+    kp1 = candidate["keypoints"][0].detach().cpu().numpy()
+    chosen = (kp0[pairs[:, 0]], kp1[pairs[:, 1]])
+    return LightGlueMatch("", int(len(pairs)), _ransac_inliers(*chosen))
+
+
+def run_worker(target: Path, candidates: list[Path], feature: str) -> dict[str, object]:
+    if candidate_feature_error := _validate_feature(feature):
+        raise LightGlueError(candidate_feature_error)
+    extractor, matcher = _extractor_and_matcher(feature)
+    target_features = extractor.extract(_tensor(_load_rgb(target)))
+    results: list[dict[str, object]] = []
+    for path in candidates:
+        try:
+            candidate = extractor.extract(_tensor(_load_rgb(path)))
+            matched = _pair_counts(target_features, candidate, matcher)
+        except (OSError, RuntimeError, cv2.error) as exc:
+            results.append(
+                asdict(LightGlueMatch(str(path), 0, 0, f"{type(exc).__name__}: {exc}"))
+            )
+            continue
+        results.append(
+            asdict(LightGlueMatch(str(path), matched.matches, matched.inliers))
+        )
+    return {"feature": feature, "target": str(target), "results": results}
+
+
+def _validate_feature(feature: str) -> str | None:
+    if feature not in {"superpoint", "aliked"}:
+        return f"unsupported feature: {feature}"
+    return None
+
+
+def _parse_result(item: object) -> LightGlueMatch:
+    if not isinstance(item, dict):
+        raise LightGlueError("LightGlue result is not an object")
+    path = item.get("path")
+    matches = item.get("matches")
+    inliers = item.get("inliers")
+    error = item.get("error")
+    if not isinstance(path, str) or not path:
+        raise LightGlueError("LightGlue result has no path")
+    if (
+        isinstance(matches, bool)
+        or isinstance(inliers, bool)
+        or not isinstance(matches, int)
+        or not isinstance(inliers, int)
+        or matches < 0
+        or inliers < 0
+        or inliers > matches
+    ):
+        raise LightGlueError(f"bad LightGlue counts for {path}")
+    if error is not None and not isinstance(error, str):
+        raise LightGlueError(f"bad LightGlue error for {path}")
+    return LightGlueMatch(path, matches, inliers, error)
+
+
+def parse_payload(stdout: str) -> list[LightGlueMatch]:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise LightGlueError("LightGlue worker printed nothing")
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise LightGlueError(f"LightGlue output is not JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise LightGlueError("LightGlue payload is not an object")
+    raw = payload.get("results")
+    if not isinstance(raw, list) or not raw:
+        raise LightGlueError("LightGlue payload has no results")
+    return [_parse_result(item) for item in raw]
+
+
+def match_lightglue(
+    target_path: str | os.PathLike[str],
+    candidate_paths: list[str | os.PathLike[str]],
+    *,
+    feature: str = DEFAULT_FEATURE,
+    timeout: float = 120.0,
+    python_exe: Path | None = None,
+) -> list[LightGlueMatch]:
+    """Batch every candidate into one worker call so the model loads exactly once."""
+    target = Path(target_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"target image missing: {target}")
+    candidates = [Path(p) for p in candidate_paths]
+    if not candidates:
+        raise ValueError("no candidate images supplied")
+    if candidate_feature_error := _validate_feature(feature):
+        raise LightGlueError(candidate_feature_error)
+    exe = python_exe or AIDET_PYTHON
+    if not exe.is_file():
+        raise LightGlueError(f"aidet interpreter missing: {exe}")
+    cmd = [
+        str(exe),
+        "-m",
+        "geo_rails.match_lg",
+        "--worker",
+        "--target",
+        str(target),
+        "--feature",
+        feature,
+        "--candidates",
+        *map(str, candidates),
+    ]
+    env = os.environ | {"PYTHONPATH": str(ROOT)}
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=ROOT,
+            env=env,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise LightGlueError(f"LightGlue worker exceeded {timeout}s") from exc
+    if proc.returncode != 0:
+        tail = proc.stderr.strip()[-400:]
+        raise LightGlueError(f"LightGlue worker rc={proc.returncode}: {tail}")
+    return parse_payload(proc.stdout)
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="geo-rails.match_lg")
+    parser.add_argument("--worker", action="store_true")
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--candidates", nargs="+", required=True)
+    parser.add_argument(
+        "--feature", choices=["superpoint", "aliked"], default=DEFAULT_FEATURE
+    )
+    args = parser.parse_args(argv)
+    try:
+        payload = run_worker(
+            Path(args.target), [Path(p) for p in args.candidates], args.feature
+        )
+    except (LightGlueError, OSError, RuntimeError, ValueError) as exc:
+        print(f"match_lg: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(payload))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

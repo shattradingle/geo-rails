@@ -1,0 +1,175 @@
+{
+  "version": 1,
+  "updated": "2026-11-27",
+  "notes": "Curated GeoGuessr-style exclusions. A cue only eliminates a country when that country's profile has an explicit incompatible value; absent keys are not evidence.",
+  "countries": {
+    "United Kingdom": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_kerb"],
+      "bollards": ["black_white_striped", "london_black_gold"],
+      "poles": ["wooden_telegraph", "steel_tube", "ornate_london"],
+      "plates": ["white_front_yellow_rear"],
+      "signage": ["red_triangle_warning", "blue_circle_roundabout", "yellow_backplate"],
+      "architecture": ["brick_terraced", "victorian_bay", "stucco_london"]
+    },
+    "United States": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "steel_black"],
+      "poles": ["wooden_telegraph", "concrete_square"],
+      "plates": ["wide_short_colourful"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["wooden_clapboard", "brick_rowhouse", "stucco_california"]
+    },
+    "Canada": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "steel_black"],
+      "poles": ["wooden_telegraph", "concrete_square"],
+      "plates": ["long_white_front_rear", "wide_short_colourful"],
+      "signage": ["yellow_diamond_warning", "green_direction", "bilingual_french"],
+      "architecture": ["brick_rowhouse", "wooden_clapboard", "snow_roof"]
+    },
+    "Ireland": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_kerb"],
+      "bollards": ["black_white_striped", "concrete"],
+      "poles": ["wooden_telegraph", "concrete_square"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "red_triangle_warning", "bilingual_irish"],
+      "architecture": ["brick_terraced", "pebbledash", "stucco_georgian"]
+    },
+    "France": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "black_white_striped"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["stucco_haussmann", "red_tile_roof", "shuttered_windows"]
+    },
+    "Germany": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "yellow_diamond_priority", "blue_direction"],
+      "architecture": ["red_tile_roof", "half_timbered", "plaster_facade"]
+    },
+    "Spain": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_tile_roof", "whitewashed_wall", "shuttered_windows"]
+    },
+    "Italy": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["red_tile_roof", "stucco_ochre", "shuttered_windows"]
+    },
+    "Netherlands": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "red_cycle_lane"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["steel_tube", "concrete_square"],
+      "plates": ["long_white_front_rear", "yellow_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["brick_rowhouse", "red_tile_roof", "large_windows"]
+    },
+    "Australia": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_kerb"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["brick_veranda", "corrugated_iron_roof", "weatherboard"]
+    },
+    "Japan": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_round", "steel_tube"],
+      "plates": ["short_wide_white", "long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "blue_direction", "red_stop_triangle"],
+      "architecture": ["tiled_roof", "wooden_machiya", "concrete_apartment"]
+    },
+    "Poland": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["plaster_facade", "red_tile_roof", "panel_apartment"]
+    },
+    "Brazil": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["long_white_front_rear", "wide_short_colourful"],
+      "signage": ["yellow_diamond_warning", "blue_direction", "red_stop_octagon"],
+      "architecture": ["red_tile_roof", "painted_stucco", "favelas"]
+    },
+    "South Africa": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_kerb"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["corrugated_iron_roof", "brick_veranda", "security_wall"]
+    },
+    "Sweden": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_timber_house", "yellow_plaster", "large_windows"]
+    }
+  },
+  "country_cities": {
+    "United Kingdom": ["London", "Manchester", "Birmingham", "Edinburgh", "Glasgow", "Liverpool", "Bristol", "Leeds"],
+    "United States": ["New York City", "Los Angeles", "Chicago", "San Francisco", "Boston", "Seattle", "Miami", "Houston"],
+    "Canada": ["Toronto", "Vancouver", "Montreal", "Calgary", "Ottawa", "Edmonton"],
+    "Ireland": ["Dublin", "Cork", "Galway", "Limerick", "Waterford"],
+    "France": ["Paris", "Lyon", "Marseille", "Toulouse", "Bordeaux", "Nice", "Lille", "Strasbourg"],
+    "Germany": ["Berlin", "Munich", "Hamburg", "Cologne", "Frankfurt", "Stuttgart", "Dusseldorf"],
+    "Spain": ["Madrid", "Barcelona", "Valencia", "Seville", "Bilbao", "Malaga", "Zaragoza"],
+    "Italy": ["Rome", "Milan", "Naples", "Turin", "Florence", "Bologna", "Venice"],
+    "Netherlands": ["Amsterdam", "Rotterdam", "The Hague", "Utrecht", "Eindhoven", "Groningen"],
+    "Australia": ["Sydney", "Melbourne", "Brisbane", "Perth", "Adelaide", "Canberra", "Hobart"],
+    "Japan": ["Tokyo", "Osaka", "Kyoto", "Nagoya", "Sapporo", "Fukuoka", "Yokohama"],
+    "Poland": ["Warsaw", "Krakow", "Gdansk", "Wroclaw", "Poznan", "Lodz", "Katowice"],
+    "Brazil": ["Sao Paulo", "Rio de Janeiro", "Brasilia", "Salvador", "Belo Horizonte", "Porto Alegre", "Recife"],
+    "South Africa": ["Johannesburg", "Cape Town", "Durban", "Pretoria", "Port Elizabeth", "Bloemfontein"],
+    "Sweden": ["Stockholm", "Gothenburg", "Malmo", "Uppsala", "Linkoping", "Orebro"]
+  },
+  "london": {
+    "driving_side": "left",
+    "road_lines": ["white_centre", "white_edge", "yellow_kerb", "double_yellow_kerb"],
+    "bollards": ["london_black_gold", "black_white_striped", "white_red_reflector"],
+    "poles": ["ornate_london", "steel_tube", "wooden_telegraph"],
+    "plates": ["long_white_front_rear", "yellow_rear"],
+    "signage": ["red_triangle_warning", "blue_circle_roundabout", "yellow_backplate", "red_route_bus"],
+    "architecture": ["brick_terraced", "victorian_bay", "stucco_georgian", "modern_glass"],
+    "borough_signatures": {
+      "City of London": "black-and-gold bollards, ornate lamp posts, red route signs",
+      "Camden": "green refuse bins, black railings, Victorian brick terraces",
+      "Westminster": "black-and-white striped bollards, cream stucco, pay-and-display bays",
+      "Hackney": "low concrete bollards, painted brick terraces, cycle hangars",
+      "Islington": "black lamp posts, yellow line markings, Georgian terraces"
+    }
+  }
+}

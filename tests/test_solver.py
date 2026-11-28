@@ -1,0 +1,84 @@
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from geo_rails import solver
+
+
+def _png(path: Path, colour=(80, 120, 160)) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (64, 48), colour).save(path)
+    return path
+
+
+def _intake(image: Path) -> dict:
+    return {"media": str(image), "image": str(image), "is_video": False,
+            "video": None, "audio": None, "ocr": None, "pins": []}
+
+
+def test_solve_confirmed_writes_atomic_state(tmp_path, monkeypatch):
+    image = _png(tmp_path / "target.png")
+    match = _png(tmp_path / "street.jpg", (60, 100, 140))
+    hotspot = {"lat": 51.5, "lon": -0.12, "probability": 0.9,
+               "count": 2, "bbox": (51.0, -1.0, 52.0, 0.0), "top_points": []}
+    ranking = [{"path": str(match), "combined_score": 0.91, "inliers": 180,
+                "dinov2_sim": 0.88, "backend": "megalo"}]
+    monkeypatch.setattr(solver, "_intake", lambda *a, **k: _intake(image))
+    monkeypatch.setattr(solver, "_global_priors", lambda *a, **k: ([hotspot], []))
+    monkeypatch.setattr(solver, "_sweep_rank",
+                        lambda *a, **k: (ranking, {str(match): "h01"}))
+    payload = solver.solve_media(image, tmp_path / "case", run_ocr=False,
+                                 run_cues=False, auto_mask=False)
+    assert payload["decision"]["tier"] == "CONFIRMED"
+    assert payload["final"]["winner"] == "h01"
+    assert payload["final"]["lat"] == pytest.approx(51.5)
+    saved = json.loads((tmp_path / "case" / "solve.json").read_text())
+    assert saved["decision"]["tier"] == "CONFIRMED"
+    assert (tmp_path / "case" / "board.json").is_file()
+    assert saved["proof_png"] and Path(saved["proof_png"]).is_file()
+
+
+def test_solve_abstains_and_warns_on_offline_prior(tmp_path, monkeypatch):
+    image = _png(tmp_path / "target.png")
+    monkeypatch.setattr(solver, "_intake", lambda *a, **k: _intake(image))
+
+    def offline(*args, **kwargs):
+        raise RuntimeError("model cache is offline")
+
+    monkeypatch.setattr(solver.geoclip, "predict_geoclip", offline)
+    payload = solver.solve_media(
+        image, tmp_path / "case", global_model="geoclip", run_ocr=False,
+        run_cues=False, run_sweep=False, auto_mask=False)
+    assert payload["decision"]["tier"] == "ABSTAIN"
+    assert payload["final"]["tier"] == "ABSTAIN"
+    assert any(item["stage"] == "geoclip" for item in payload["warnings"])
+    assert (tmp_path / "case" / "solve.json").is_file()
+    assert (tmp_path / "case" / "board.json").is_file()
+
+
+def test_solve_video_uses_best_frame_and_audio(tmp_path, monkeypatch):
+    media = tmp_path / "clip.mp4"
+    media.write_bytes(b"not a real container")
+    frame = _png(tmp_path / "frame.png")
+    monkeypatch.setattr(
+        solver.video, "extract_best_frames",
+        lambda *a, **k: {"frames": [{"outputs": {"frame": str(frame)}}],
+                         "top_k": 1})
+    monkeypatch.setattr(
+        solver.profile_audio, "analyse_clip",
+        lambda *a, **k: {"speech_detected": True, "transcript": {"text": "hi"}})
+    payload = solver.solve_media(
+        media, tmp_path / "case", global_model="none", run_ocr=False,
+        run_cues=False, run_sweep=False, auto_mask=False)
+    assert payload["intake"]["is_video"] is True
+    assert payload["image"] == str(frame)
+    assert payload["intake"]["video"]["top_k"] == 1
+    assert payload["intake"]["audio"]["speech_detected"] is True
+    assert (tmp_path / "case" / "solve.json").is_file()
+
+
+def test_solve_rejects_missing_media(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        solver.solve_media(tmp_path / "missing.png", tmp_path / "case")

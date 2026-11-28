@@ -187,10 +187,10 @@ def transcribe(audio: np.ndarray, sr: int, model_name: str = "base.en") -> Trans
     )
 
 
-def analyse_clip(src: Path) -> dict[str, object]:
+def analyse_clip(src: Path, timeout: float = 60.0) -> dict[str, object]:
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "clip.wav"
-        decode_audio(src, wav)
+        decode_audio(src, wav, timeout=timeout)
         audio, sr = read_wav(wav)
         stats = audio_stats(audio, sr)
         tr = transcribe(audio, sr)

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import math
 import os
 import subprocess
 import time
@@ -11,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import requests
+
+from . import streetclip
 
 MODULES = (
     "torch",
@@ -168,6 +172,117 @@ def report(
             for a in probed
         ],
     }
+
+
+AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@dataclass(frozen=True)
+class RegionResult:
+    image: str
+    model: str
+    backend: str
+    latency_s: float
+    predictions: tuple[streetclip.RegionScore, ...]
+
+
+def _local_stack() -> bool:
+    return all(
+        importlib.util.find_spec(name) is not None
+        for name in ("torch", "transformers", "PIL")
+    )
+
+
+def predictions_from_payload(payload: object) -> tuple[streetclip.RegionScore, ...]:
+    """Parse the worker boundary; reject malformed scores instead of guessing."""
+    if not isinstance(payload, dict):
+        raise TypeError("streetclip payload is not an object")
+    raw = payload.get("predictions")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("streetclip payload has no predictions")
+    scores: list[streetclip.RegionScore] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise TypeError("prediction is not an object")
+        label, value = item.get("label"), item.get("score")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("prediction label is empty")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise TypeError(f"prediction score is not numeric: {value!r}")
+        if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+            raise ValueError(f"prediction score out of range: {value!r}")
+        scores.append(streetclip.RegionScore(label, float(value)))
+    return tuple(scores)
+
+
+def parse_worker_output(stdout: str) -> tuple[streetclip.RegionScore, ...]:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("streetclip worker printed nothing")
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"streetclip worker output not JSON: {exc}") from exc
+    return predictions_from_payload(payload)
+
+
+def predict_region(
+    image_path: str | os.PathLike[str],
+    labels: tuple[str, ...] | list[str] | None = None,
+    top_k: int = 5,
+    model: str = streetclip.MODEL,
+    *,
+    timeout: float = 900.0,
+    python_exe: str | os.PathLike[str] | None = None,
+    force_subprocess: bool = False,
+) -> RegionResult:
+    chosen = tuple(streetclip.DEFAULT_LABELS if labels is None else labels)
+    streetclip.build_prompts(chosen)  # fail on empty/duplicate labels before I/O
+    if top_k < 1:
+        raise ValueError("top_k must be >= 1")
+    if not Path(image_path).is_file():
+        raise FileNotFoundError(f"image missing: {image_path}")
+
+    if force_subprocess or not _local_stack():
+        exe = Path(python_exe or AIDET_PYTHON)
+        if not exe.is_file():
+            raise FileNotFoundError(f"aidet interpreter missing: {exe}")
+        cmd = [str(exe), "-m", "geo_rails.streetclip", str(image_path), *chosen]
+        env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=ROOT,
+                env=env,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"streetclip worker exceeded {timeout}s") from exc
+        if proc.returncode != 0:
+            tail = proc.stderr.strip()[-300:]
+            raise RuntimeError(f"streetclip worker rc={proc.returncode}: {tail}")
+        preds = parse_worker_output(proc.stdout)[:top_k]
+        return RegionResult(
+            str(image_path),
+            model,
+            "aidet-subprocess",
+            round(time.monotonic() - started, 2),
+            preds,
+        )
+
+    result = streetclip.predict(image_path, chosen, model, top_k)
+    return RegionResult(
+        str(image_path),
+        model,
+        "in-process",
+        round(result.latency_s, 2),
+        result.predictions,
+    )
 
 
 ASSETS = {
