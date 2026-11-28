@@ -1,0 +1,121 @@
+"""Prompts and compact state rendering for the detective loop.
+
+The prompt is deliberately procedural: decompose the photo, tighten crops, name
+text, then verify a coordinate with street imagery.  The hard proof gate lives in
+code, not in the prompt, so an eager model cannot talk its way to CONFIRMED.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from typing import Any
+
+from .board import Board
+
+TOOLS = {
+    "crop": '{"box":[x1,y1,x2,y2],"label":"street_sign","image":"query"}',
+    "ocr": '{"image":"query","city_hint":"...","country_hint":"..."}',
+    "nominatim": '{"query":"Princelet Street, London","countrycodes":"gb","limit":5}',
+    "reverse": '{"image":"<crop_or_query>"}',
+    "plonk": '{"image":"query","num_samples":64}',
+    "geoclip": '{"image":"query","top_k":5}',
+    "overpass_ring": '{"lat":54.6,"lon":25.2,"min_km":8,"max_km":14,"query_tags":["building=warehouse"]}',
+    "sat_scan": '{"lat":54.6,"lon":25.2,"radius_m":1500,"prompts":["white warehouse"],"zoom":17}',
+    "skyline": '{"lat":54.6,"lon":25.2,"radius_km":30}',
+    "sun": '{"lat":54.6,"lon":25.2,"timestamp_utc":"2024-06-01T12:00:00Z"}',
+    "street": '{"lat":54.6,"lon":25.2,"radius_m":120,"max_views":6}',
+    "match": '{"query_image":"query","candidate_images":["..."],"candidate_id":"h01"}',
+    "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
+    "exclude": '{"candidate_id":"h01","reason":"wrong roofline","artifact":"...","covers":"..."}',
+    "add_hypothesis": '{"lat":54.6,"lon":25.2,"label":"...","evidence":"..."}',
+    "finish": '{"candidate_id":"h01","summary":"...","proposed_tier":"CONFIRMED"}',
+}
+
+TOOL_HELP = "\n".join(f"- {name}: {shape}" for name, shape in TOOLS.items())
+
+SYSTEM_PROMPT = f"""You are a meticulous OSINT geolocation detective.
+Ignore people, selfies, TikTok/Instagram lyric overlays and UI chrome. Anchor on
+physical evidence: street signs, plates, shop names, architecture, towers, foliage,
+road markings, sun and shadows, terrain.
+
+Work in short loops. Each reply MUST be one JSON object:
+{{"thought": "one concise sentence", "action": "tool_name", "args": {{...}}}}
+Use exactly one action per turn. Prefer tight crops before guessing places.
+A crop/satellite/street contact sheet becomes an image you can inspect next turn.
+
+Tools (args shapes):
+{TOOL_HELP}
+
+Rules:
+- CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
+  or a pose resection with >=4 landmarks and <=50 m error, or an exact Nominatim
+  street hit within 200 m plus >=12 match inliers / inspected street views.
+- If evidence only narrows a region, propose RING. If unsure, ABSTAIN.
+- Do not repeat a failed call. Exclude dead candidates with a real artifact.
+- Finish as soon as the strongest candidate is verified, or the budget is spent.
+"""
+
+
+def initial_text(context: str | None, media: dict[str, Any]) -> str:
+    lines = ["Turn 0: visually decompose the attached photo."]
+    if media.get("kind") == "video":
+        lines.append(
+            f"Video frames: {media.get('frames_seen', 0)}; a contact sheet is attached."
+        )
+    lines.append(
+        "List concrete anchors, then call ONE tool (often a tight crop of a sign "
+        "or a distant tower, or nominatim if text is directly readable)."
+    )
+    if context:
+        lines.append(f"User context: {context}")
+    return "\n".join(lines)
+
+
+def board_state(board: Board) -> dict[str, Any]:
+    active = [c for c in board.candidates.values() if c.status != "excluded"]
+    excluded = [c for c in board.candidates.values() if c.status == "excluded"]
+    return {
+        "active": [
+            {"id": c.id, "label": c.label, "lat": round(c.lat, 6),
+             "lon": round(c.lon, 6), "inliers": c.inliers,
+             "vpr_sim": round(c.vpr_sim, 3), "status": c.status}
+            for c in active[:8]
+        ],
+        "excluded": [
+            {"id": c.id, "reason": c.excluded_reason} for c in excluded[:8]
+        ],
+    }
+
+
+def turn_text(
+    board: Board,
+    step: int,
+    max_steps: int,
+    history: Sequence[dict[str, Any]],
+    last_result: dict[str, Any] | None,
+) -> str:
+    payload = {
+        "turn": step,
+        "budget_remaining": max_steps - step + 1,
+        "board": board_state(board),
+        "recent_actions": list(history[-3:]),
+        "last_tool_result": last_result,
+    }
+    return (
+        "Continue the investigation. Current state JSON:\n"
+        + json.dumps(payload, default=str)[:8000]
+        + "\nReply with ONE JSON action object."
+    )
+
+
+def compact_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Trim heavy tool payloads before passing them back to the model."""
+    keep = (
+        "ok", "action", "error", "candidates", "decision", "inliers", "score",
+        "views", "artifact_image", "lines", "hotspots", "cells", "profile",
+        "tier", "solved", "check", "count",
+    )
+    trimmed = {key: result[key] for key in keep if key in result}
+    trimmed["artifact_image"] = result.get("artifact_image")
+    return trimmed

@@ -159,9 +159,8 @@ def _rapid_multiscale(im: Image.Image, include_crops: bool) -> list[OcrLine]:
 
 
 def _tesseract(im: Image.Image) -> list[OcrLine]:
-    handle = tempfile.NamedTemporaryFile(prefix="geo_ocr_", suffix=".png", delete=False)
-    path = Path(handle.name)
-    handle.close()
+    with tempfile.NamedTemporaryFile(prefix="geo_ocr_", suffix=".png", delete=False) as handle:
+        path = Path(handle.name)
     try:
         im.save(path)
         try:
@@ -262,6 +261,18 @@ def _search(session: requests.Session, query: str, countrycodes: str | None, tim
     return payload
 
 
+def _search_with_fallback(client: requests.Session, query: str, codes: str | None, timeout: float, options: Sequence[str], failures: list[str]) -> tuple[list[object], str, int]:
+    for rank, candidate in enumerate((query, *options)):
+        try:
+            items = _search(client, candidate, codes, timeout)
+        except ResolveError as exc:
+            failures.append(str(exc))
+            continue
+        if items:
+            return items, candidate, rank
+    return [], query, 0
+
+
 def resolve_pins(
     queries: Sequence[str],
     country_priors: Mapping[str, float] | None = None,
@@ -269,25 +280,27 @@ def resolve_pins(
     session: requests.Session | None = None,
     timeout: float = 10.0,
     max_countries: int = 3,
+    fallbacks: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[AnchorPin, ...]:
-    """Resolve ranked queries; a partial query failure keeps the successful pins."""
+    """Resolve ranked queries; zero hits trigger a cheaper fallback query."""
     if not queries:
         return ()
     client = session or requests.Session()
     codes = _rank_countries(country_priors, max_countries)
     pins: list[AnchorPin] = []
     failures: list[str] = []
+    fallback_map = fallbacks or {}
     try:
         for index, query in enumerate(queries):
-            try:
-                items = _search(client, query, codes, timeout)
-            except ResolveError as exc:
-                failures.append(str(exc))
+            items, used_query, fallback_rank = _search_with_fallback(
+                client, query, codes, timeout, fallback_map.get(query, ()), failures
+            )
+            if not items and not fallback_map.get(query):
                 continue
-            query_score = 1.0 / (index + 1)
+            query_score = (1.0 / (index + 1)) / (1.0 + 0.5 * fallback_rank)
             for rank, item in enumerate(items):
                 try:
-                    pins.append(_parse_pin(item, query, query_score / (rank + 1)))
+                    pins.append(_parse_pin(item, used_query, query_score / (rank + 1)))
                 except ResolveError as exc:
                     failures.append(str(exc))
     finally:
@@ -299,29 +312,34 @@ def resolve_pins(
     return tuple(pins)
 
 
-# Convenience alias for callers that name the resolver after its job.
-resolve_nominatim = resolve_pins
-
-
 def extract_and_resolve(
     image_path: str | Path,
     resolve_nominatim: bool = True,
     max_queries: int = 5,
     session: requests.Session | None = None,
+    *,
+    city_hint: str | None = None,
+    country_hint: str | None = None,
 ) -> dict[str, object]:
     """Top-level intake: image -> lines -> clues -> ranked pins."""
     if max_queries < 0:
         raise ValueError("max_queries must be non-negative")
     rows = ocr_image(image_path)
-    bundle: ClueBundle = extract_clues([row.text for row in rows])
+    bundle: ClueBundle = extract_clues(
+        [row.text for row in rows], city_hint=city_hint, country_hint=country_hint
+    )
     queries = list(bundle.queries[:max_queries])
+    fallbacks = {q: [i for i in bundle.fallbacks.get(q, ()) if i] for q in queries}
     pins: tuple[AnchorPin, ...] = ()
     if resolve_nominatim and queries:
-        pins = resolve_pins(queries, bundle.country_priors, session=session)
+        pins = resolve_pins(
+            queries, bundle.country_priors, session=session, fallbacks=fallbacks
+        )
     return {
         "lines": [row.text for row in rows],
         "clues": [clue.to_dict() for clue in bundle.clues],
         "country_priors": bundle.country_priors,
         "queries": queries,
+        "fallbacks": {key: list(value) for key, value in fallbacks.items() if value},
         "pins": [pin.to_dict() for pin in pins],
     }

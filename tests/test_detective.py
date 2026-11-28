@@ -1,0 +1,350 @@
+"""Offline tests for the detective loop: chain, tools, proof gate and CLI."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+from geo_rails import _detective_llm as llm_mod
+from geo_rails import _detective_tools as tools_mod
+from geo_rails import _detective_tools_lookup as lookup
+from geo_rails import _detective_tools_visual as visual
+from geo_rails import cli, detective, satellite
+from geo_rails._detective_gate import enforce_proof_gate
+from geo_rails._detective_llm import (
+    LlmError,
+    LlmSession,
+    LlmSettings,
+    _provider_from,
+    extract_json,
+    image_data_url,
+    load_roles,
+    resolve_chain,
+)
+from geo_rails._detective_media import prepare_media
+from geo_rails._detective_tools import ToolContext, ToolResult, dispatch
+from geo_rails.board import Board
+
+
+def roles_doc() -> dict:
+    return {
+        "providers": {
+            "freellmapi": {
+                "base_url": "http://127.0.0.1:3001/v1/chat/completions",
+                "env_keys": [], "key_files": [], "headers": {},
+                "models": {"gemini-3.8-flash": [0, 0], "glm-5.3-flash": [0, 0]},
+            },
+            "openrouter": {
+                "base_url": "https://openrouter.ai/api/v1/chat/completions",
+                "env_keys": ["OPENROUTER_API_KEY"], "key_files": [],
+                "headers": {}, "models": {"z-ai/glm-5.3-flash": [1.0, 2.0]},
+            },
+        },
+        "roles": {"vision": ["openrouter/z-ai/glm-5.3-flash"],
+                  "other": ["freellmapi/gemini-3.8-flash"]},
+    }
+
+
+@pytest.fixture()
+def settings(tmp_path: Path) -> LlmSettings:
+    path = tmp_path / "roles.json"
+    path.write_text(json.dumps(roles_doc()), encoding="utf-8")
+    return load_roles(path)
+
+
+@pytest.fixture()
+def photo(tmp_path: Path) -> Path:
+    path = tmp_path / "photo.jpg"
+    Image.new("RGB", (1200, 800), (40, 90, 140)).save(path, quality=90)
+    return path
+
+
+@pytest.fixture()
+def ctx(tmp_path: Path, photo: Path) -> ToolContext:
+    board = Board(tmp_path / "board.json")
+    return ToolContext(photo, tmp_path, board, timeout=1.0, image_size=(1200, 800))
+
+
+def reply(content: str, usage: dict | None = None) -> dict:
+    doc = {"choices": [{"message": {"content": content}}]}
+    if usage:
+        doc["usage"] = usage
+    return doc
+
+
+def action(name: str, **args: object) -> str:
+    return json.dumps({"thought": "t", "action": name, "args": args})
+
+
+def test_chain_free_first_and_dedupe(settings: LlmSettings) -> None:
+    chain = resolve_chain(settings, "vision", True)
+    assert chain[0] == "freellmapi/gemini-3.8-flash"
+    assert chain[:2] == ["freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash"]
+    assert "openrouter/z-ai/glm-5.3-flash" in chain
+    assert len(chain) == len(set(chain))
+    assert resolve_chain(settings, "vision", False)[0] == "openrouter/z-ai/glm-5.3-flash"
+
+
+def test_unknown_role_is_loud(settings: LlmSettings) -> None:
+    with pytest.raises(ValueError, match="unknown model role"):
+        resolve_chain(settings, "nope", True)
+
+
+def test_provider_rejects_bad_rate() -> None:
+    with pytest.raises(ValueError, match="rate"):
+        _provider_from("x", {"base_url": "https://x", "models": {"m": [1]}})
+
+
+def test_model_falls_back_on_error(settings: LlmSettings) -> None:
+    calls = []
+    def fake(messages, timeout):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise RuntimeError("429")
+        return action("finish", proposed_tier="ABSTAIN")
+    session = LlmSession(settings, "vision", True, llm_fn=fake)
+    doc = session.ask_json([{"role": "user", "content": "go"}])
+    assert doc["action"] == "finish"
+    assert session.model_used == "freellmapi/glm-5.3-flash"
+    assert session.errors and "429" in session.errors[0]
+
+
+def test_json_fence_and_repair(settings: LlmSettings) -> None:
+    assert extract_json('```json\n{"action":"x","args":{}}\n```')["action"] == "x"
+    replies = iter(["not json", '{"action":"finish","args":{"proposed_tier":"RING"}}'])
+    session = LlmSession(settings, "vision", True, llm_fn=lambda m, timeout: next(replies))
+    doc = session.ask_json([{"role": "user", "content": "go"}])
+    assert doc["action"] == "finish"
+    assert session.turns == 2
+
+
+def test_cost_accumulates(settings: LlmSettings) -> None:
+    session = LlmSession(settings, "vision", False,
+                         llm_fn=lambda m, timeout: reply(
+                             action("finish", proposed_tier="ABSTAIN"),
+                             {"prompt_tokens": 1_000_000, "completion_tokens": 500_000}))
+    session.ask_json([{"role": "user", "content": "go"}])
+    assert session.model_used == "openrouter/z-ai/glm-5.3-flash"
+    assert session.est_cost_usd == pytest.approx(2.0)
+    assert session.prompt_tokens == 1_000_000
+
+
+def test_all_models_fail_is_loud(settings: LlmSettings) -> None:
+    def fake(messages, timeout):
+        raise RuntimeError("down")
+    session = LlmSession(settings, "vision", True, llm_fn=fake)
+    with pytest.raises(LlmError, match="all models failed"):
+        session.ask_json([{"role": "user", "content": "go"}])
+
+
+def test_image_resize(photo: Path) -> None:
+    url = image_data_url(photo, max_side=256)
+    raw = base64.b64decode(url.split(",", 1)[1])
+    assert Image.open(io.BytesIO(raw)).size[0] <= 256
+
+
+def test_crop_tool_creates_artifact(ctx: ToolContext) -> None:
+    result = dispatch("crop", {"box": [0.1, 0.1, 0.4, 0.5], "label": "Sign!"}, ctx)
+    assert result.ok and result.artifacts
+    path = Path(result.artifacts[0])
+    assert path.is_file() and path.parent.name == "crops"
+    assert Image.open(path).size[0] > 0
+
+
+def test_crop_bad_box_is_structured_error(ctx: ToolContext) -> None:
+    result = dispatch("crop", {"box": [0.4, 0.1, 0.2, 0.5], "label": "x"}, ctx)
+    assert not result.ok and "ordered" in (result.error or "")
+
+
+def test_exclude_updates_board(ctx: ToolContext) -> None:
+    ctx.board.add_candidate("h01", "dead", 51.0, -0.1, probability_share=1.0)
+    result = dispatch("exclude", {"candidate_id": "h01", "reason": "wrong roof",
+                                  "artifact": "a.png", "covers": "roof"}, ctx)
+    assert result.ok
+    reloaded = Board(ctx.board.path)
+    assert reloaded.candidates["h01"].status == "excluded"
+    assert reloaded.candidates["h01"].excluded_reason == "wrong roof"
+
+
+def test_nominatim_mocked_http(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return [{"lat": "51.5202", "lon": "-0.0716",
+                     "display_name": "Princelet Street, London", "country_code": "gb"}]
+    monkeypatch.setattr(lookup.requests, "get", lambda *a, **k: FakeResponse())
+    result = dispatch("nominatim", {"query": "Princelet Street", "countrycodes": "gb"}, ctx)
+    assert result.ok and result.payload["candidates"]
+    cid = result.payload["candidates"][0]["candidate_id"]
+    assert cid in ctx.board.candidates
+
+
+def test_nominatim_malformed_http(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {"not": "a list"}
+    monkeypatch.setattr(lookup.requests, "get", lambda *a, **k: FakeResponse())
+    result = dispatch("nominatim", {"query": "x"}, ctx)
+    assert not result.ok and "non-list" in (result.error or "")
+
+
+def test_street_contact_sheet(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx.board.add_candidate("h01", "target", 51.52, -0.071, probability_share=1.0)
+    views = []
+    for index in range(2):
+        path = ctx.out_dir / f"view{index}.png"
+        Image.new("RGB", (300, 200), (index * 40, 90, 20)).save(path)
+        views.append({"source": "gsv", "path": str(path), "lat": 51.52,
+                      "lon": -0.071, "heading": float(index * 90), "status": "ok"})
+    monkeypatch.setattr(visual.street_api, "fetch_street_views",
+                        lambda *a, **k: views)
+    result = dispatch("street", {"lat": 51.52, "lon": -0.071,
+                                 "candidate_id": "h01"}, ctx)
+    assert result.ok and result.artifacts
+    assert Path(result.artifacts[0]).is_file()
+
+
+def _fake_dispatch(action_name: str, raw: dict, ctx: ToolContext) -> ToolResult:
+    if action_name == "crop":
+        return ToolResult("crop", True, {"image": "c"}, (str(ctx.query_image),))
+    if action_name == "nominatim":
+        ctx.board.add_candidate("h01", "Princelet Street", 51.52, -0.071, 1.0)
+        return ToolResult("nominatim", True, {"candidates": [
+            {"candidate_id": "h01", "lat": 51.52, "lon": -0.071}], "count": 1})
+    if action_name == "street":
+        ctx.board.record_evidence("h01", "street_views", 4.0, "sheet.png", "views")
+        return ToolResult("street", True, {"candidate_id": "h01", "count": 4},
+                          (str(ctx.query_image),))
+    if action_name == "match":
+        ctx.board.record_evidence("h01", "match_inliers", 45.0, str(ctx.query_image), "LOCK")
+        return ToolResult("match", True, {"candidate_id": "h01", "decision": "LOCK",
+                                          "inliers": 45, "score": 0.9},
+                          (str(ctx.query_image),))
+    if action_name == "finish":
+        return ToolResult("finish", True, {"candidate_id": raw.get("candidate_id"),
+                                           "proposed_tier": raw.get("proposed_tier"),
+                                           "summary": raw.get("summary", "")})
+    return ToolResult(action_name, False, {}, error="unexpected")
+
+
+def test_end_to_end_confirmed(tmp_path: Path, photo: Path, settings: LlmSettings,
+                              monkeypatch: pytest.MonkeyPatch) -> None:
+    steps = iter([action("crop", box=[0.1, 0.1, 0.3, 0.3], label="sign"),
+                  action("nominatim", query="Princelet Street"),
+                  action("street", lat=51.52, lon=-0.071, candidate_id="h01"),
+                  action("match", query_image="query", candidate_images=["a"],
+                         candidate_id="h01"),
+                  action("finish", candidate_id="h01", proposed_tier="CONFIRMED",
+                         summary="locked")])
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    out = tmp_path / "run"
+    payload = detective.investigate(str(photo), str(out), llm_fn=lambda m, timeout: next(steps),
+                                    settings=settings, max_steps=6)
+    assert payload["tier"] == "CONFIRMED"
+    assert payload["final"]["candidate_id"] == "h01"
+    assert payload["steps"] == 5
+    for name in ("investigate.json", "board.json", "proof.png"):
+        assert (out / name).is_file()
+
+
+def test_hallucinated_confirm_is_blocked(tmp_path: Path, photo: Path,
+                                         settings: LlmSettings,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    def fake(m, timeout):
+        return action("finish", candidate_id=None,
+                      proposed_tier="CONFIRMED", summary="trust me")
+    payload = detective.investigate(str(photo), str(tmp_path / "run"), llm_fn=fake,
+                                    settings=settings, max_steps=3)
+    assert payload["tier"] == "ABSTAIN"
+    assert payload["tier"] != "CONFIRMED"
+    assert payload["downgraded"] is True
+
+
+def test_budget_exhaustion_never_confirms(tmp_path: Path, photo: Path,
+                                          settings: LlmSettings,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    def fake(m, timeout):
+        return action("crop", box=[0.1, 0.1, 0.3, 0.3], label="sign")
+    payload = detective.investigate(str(photo), str(tmp_path / "run"), llm_fn=fake,
+                                    settings=settings, max_steps=2)
+    assert payload["tier"] in {"ABSTAIN", "RING"}
+    assert payload["tier"] != "CONFIRMED"
+
+
+def test_gate_rejects_excluded_candidate(tmp_path: Path, photo: Path) -> None:
+    board = Board(tmp_path / "board.json")
+    board.add_candidate("h01", "x", 1.0, 2.0, 1.0)
+    board.exclude_candidate("h01", "wrong", "a.png", "roof")
+    gate = enforce_proof_gate(board, [], "h01", "CONFIRMED")
+    assert gate["tier"] == "ABSTAIN"
+
+
+def test_media_rejects_bad_image(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.jpg"
+    bad.write_bytes(b"not an image")
+    with pytest.raises(ValueError, match="not a readable image"):
+        prepare_media(bad, tmp_path / "out")
+
+
+def test_sat_scan_uses_satresult_path(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = ctx.out_dir / "sat" / "sat_z17.png"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"png")
+    shot = satellite.SatResult(51.5, -0.1, 17, 17, str(artifact), "", 256, 256, 5.0, 0.1, False)
+    monkeypatch.setattr(satellite, "stitch_satellite", lambda *a, **k: shot)
+    result = dispatch("sat_scan", {"lat": 51.5, "lon": -0.1, "prompts": []}, ctx)
+    assert result.ok and result.artifacts == (str(artifact),) and result.payload["artifact_image"] == str(artifact)
+
+def test_match_resolves_bare_street_name(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    street = ctx.out_dir / "street"
+    street.mkdir()
+    image = street / "ggpht_0.jpg"
+    Image.new("RGB", (40, 30), (10, 20, 30)).save(image)
+    seen: list[list[str]] = []
+    def fake_rank(query: Path, images: list[str], timeout: float = 0) -> list[dict]:
+        seen.append(list(images))
+        return [{"path": images[0], "decision": "LOCK", "inliers": 30}]
+    monkeypatch.setattr(visual.match, "rank_candidates", fake_rank)
+    result = dispatch("match", {"candidate_images": ["ggpht_0.jpg"], "candidate_id": "h01"}, ctx)
+    assert result.ok and seen == [[str(image)]]
+
+def test_failed_model_skipped_on_next_turn(settings: LlmSettings,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    def fake_chat(_settings, model_id, _messages, _timeout):
+        calls.append(model_id)
+        if model_id.startswith("freellmapi/"):
+            raise llm_mod.LlmError("timeout")
+        return reply(action("finish", proposed_tier="ABSTAIN"))
+    monkeypatch.setattr(llm_mod, "http_chat", fake_chat)
+    session = LlmSession(settings, "vision", True)
+    messages = [{"role": "user", "content": "go"}]
+    session.ask_json(messages)
+    assert calls == ["freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash",
+                     "openrouter/z-ai/glm-5.3-flash"]
+    session.ask_json(messages)
+    assert calls[3:] == ["openrouter/z-ai/glm-5.3-flash"]
+
+def test_dispatch_guards_unexpected_exception(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(_raw: dict, _ctx: ToolContext) -> ToolResult:
+        raise KeyError("unexpected")
+    monkeypatch.setitem(tools_mod._SIMPLE, "crop", boom)
+    result = dispatch("crop", {}, ctx)
+    assert not result.ok and "KeyError" in (result.error or "")
+
+
+def test_cli_parses_investigate(tmp_path: Path) -> None:
+    args = cli.build_parser().parse_args(
+        ["investigate", "shot.jpg", "--out-dir", str(tmp_path),
+         "--max-steps", "3", "--model-role", "vision", "--no-free-first"])
+    assert args.media == "shot.jpg"
+    assert args.max_steps == 3
+    assert args.func is not None

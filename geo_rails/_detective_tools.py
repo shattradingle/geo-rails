@@ -1,0 +1,123 @@
+"""Tool dispatcher for the detective LLM.
+
+The heavy per-domain handlers live in sibling modules; this file owns the public
+registry, the board-mutating actions, and the structured-error boundary.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ._detective_tools_base import (
+    ERRORS,
+    ExcludeArgs,
+    FinishArgs,
+    HypothesisArgs,
+    ToolContext,
+    ToolError,
+    ToolResult,
+    _number,
+    _text,
+    next_id,
+    resolve_image,
+    upsert_candidate,
+)
+from ._detective_tools_lookup import (
+    run_crop,
+    run_nominatim,
+    run_ocr,
+    run_prior,
+    run_reverse,
+)
+
+__all__ = [
+    "ERRORS", "ExcludeArgs", "FinishArgs", "HypothesisArgs", "ToolContext",
+    "ToolError", "ToolResult", "dispatch", "next_id", "resolve_image",
+    "upsert_candidate",
+]
+
+
+def parse_exclude(raw: dict[str, Any]) -> ExcludeArgs:
+    return ExcludeArgs(_text(raw, "candidate_id"), _text(raw, "reason"),
+                       _text(raw, "artifact"), _text(raw, "covers", "artifact view"))
+
+
+def parse_hypothesis(raw: dict[str, Any]) -> HypothesisArgs:
+    evidence = str(raw.get("evidence") or "")
+    cand_id = raw.get("candidate_id")
+    if cand_id is not None and (not isinstance(cand_id, str) or not cand_id.strip()):
+        raise ValueError("candidate_id must be text")
+    return HypothesisArgs(
+        cand_id.strip() if isinstance(cand_id, str) else "",
+        _text(raw, "label"),
+        _number(raw, "lat", lo=-90.0, hi=90.0),
+        _number(raw, "lon", lo=-180.0, hi=180.0),
+        evidence,
+    )
+
+
+def parse_finish(raw: dict[str, Any]) -> FinishArgs:
+    tier = _text(raw, "proposed_tier", "ABSTAIN").upper()
+    if tier not in {"CONFIRMED", "RING", "ABSTAIN"}:
+        raise ValueError(f"proposed_tier must be CONFIRMED/RING/ABSTAIN: {tier!r}")
+    cand_id = raw.get("candidate_id")
+    if cand_id is not None and (not isinstance(cand_id, str) or not cand_id.strip()):
+        raise ValueError("candidate_id must be text or null")
+    summary = str(raw.get("summary") or "")
+    return FinishArgs(cand_id.strip() if isinstance(cand_id, str) else None,
+                      summary, tier)
+
+
+def run_exclude(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_exclude(raw)
+    ctx.board.exclude_candidate(args.candidate_id, args.reason, args.artifact, args.covers)
+    return ToolResult("exclude", True, {"candidate_id": args.candidate_id,
+                                        "reason": args.reason})
+
+
+def run_add_hypothesis(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_hypothesis(raw)
+    cid = upsert_candidate(ctx.board, args.label, args.lat, args.lon,
+                           args.evidence, args.cand_id)
+    if args.cand_id and args.cand_id in ctx.board.candidates:
+        cid = args.cand_id
+    return ToolResult("add_hypothesis", True, {"candidate_id": cid,
+                                               "lat": args.lat, "lon": args.lon,
+                                               "label": args.label})
+
+
+def run_finish(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
+    args = parse_finish(raw)
+    return ToolResult("finish", True, {"candidate_id": args.candidate_id,
+                                       "summary": args.summary,
+                                       "proposed_tier": args.proposed_tier,
+                                       "finished": True})
+
+
+_SIMPLE = {
+    "crop": run_crop, "ocr": run_ocr, "nominatim": run_nominatim,
+    "reverse": run_reverse, "exclude": run_exclude,
+    "add_hypothesis": run_add_hypothesis, "finish": run_finish,
+}
+
+
+def dispatch(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if not isinstance(raw, dict):
+        return ToolResult(action or "unknown", False, {}, error="args must be an object")
+    handler = _SIMPLE.get(action)
+    try:
+        if action in {"plonk", "geoclip"}:
+            return run_prior(raw, ctx, action)
+        if handler is not None:
+            return handler(raw, ctx)
+        from . import _detective_tools_geo as geo
+        if action in geo.ACTIONS:
+            return geo.run(action, raw, ctx)
+        from . import _detective_tools_visual as visual
+        if action in visual.ACTIONS:
+            return visual.run(action, raw, ctx)
+    except ERRORS as exc:
+        return ToolResult(action, False, {}, error=f"{type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - tool boundary; one bad tool must not kill the run
+        return ToolResult(action, False, {}, error=f"{type(exc).__name__}: {exc}")
+    return ToolResult(action or "unknown", False, {}, error=f"unknown action: {action!r}")

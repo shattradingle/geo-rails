@@ -82,3 +82,51 @@ def test_solve_video_uses_best_frame_and_audio(tmp_path, monkeypatch):
 def test_solve_rejects_missing_media(tmp_path):
     with pytest.raises(FileNotFoundError):
         solver.solve_media(tmp_path / "missing.png", tmp_path / "case")
+
+
+def test_zero_view_candidate_widens_retry_and_warns(tmp_path, monkeypatch):
+    image = _png(tmp_path / "target.png")
+    calls = []
+
+    def empty(*args, **kwargs):
+        calls.append({"radius_m": kwargs.get("radius_m"), "sources": kwargs.get("sources")})
+        return []
+
+    monkeypatch.setattr(solver.street_api, "fetch_street_views", empty)
+    warnings: list[dict[str, str]] = []
+    row = {"id": "h01", "label": "London", "lat": 51.5, "lon": -0.1,
+           "probability": 0.8}
+    ranking, owner = solver._sweep_rank(
+        image, [row], tmp_path, headings=(0,), match_timeout=1.0,
+        use_vpr=False, screen_xfeat=False, warnings=warnings)
+    assert ranking == [] and owner == {}
+    assert [call["radius_m"] for call in calls] == [60.0, 400.0]
+    assert calls[1]["sources"] == ("gsv", "panoramax", "kartaview")
+    assert any("zero street views for candidate h01" in item["error"]
+               for item in warnings)
+
+
+def test_zero_view_retry_uses_widened_views(tmp_path, monkeypatch):
+    image = _png(tmp_path / "target.png")
+    view = _png(tmp_path / "street.jpg")
+    radii = []
+
+    def staged(*args, **kwargs):
+        radii.append(kwargs.get("radius_m"))
+        if len(radii) == 1:
+            return []
+        return [{"status": "ok", "path": str(view), "panoid": "p1"}]
+
+    monkeypatch.setattr(solver.street_api, "fetch_street_views", staged)
+    monkeypatch.setattr(solver.match, "rank_candidates",
+                        lambda *a, **k: [{"path": str(view), "inliers": 30,
+                                          "dinov2_sim": 0.7, "combined_score": 0.9}])
+    warnings: list[dict[str, str]] = []
+    row = {"id": "h01", "label": "London", "lat": 51.5, "lon": -0.1,
+           "probability": 0.8}
+    ranking, owner = solver._sweep_rank(
+        image, [row], tmp_path, headings=(0,), match_timeout=1.0,
+        use_vpr=False, screen_xfeat=False, warnings=warnings)
+    assert radii == [60.0, 400.0]
+    assert ranking and owner[str(view)] == "h01"
+    assert warnings == []
