@@ -87,8 +87,10 @@ def test_physics_cues_and_scan_dispatch(capsys, monkeypatch):
 def test_board_and_solve_dispatch(capsys, monkeypatch, tmp_path):
     path = tmp_path / "board.json"
     assert cli.main(["board", "--path", str(path), "--add", "c1", "Lab",
-                     "51.5", "-0.1"]) == 0
-    assert json.loads(capsys.readouterr().out)["final"]["winner"] == "c1"
+                     "51.5", "-0.1"]) == 1
+    final = json.loads(capsys.readouterr().out)["final"]
+    assert final["tier"] == "ABSTAIN"
+    assert final["top_hypothesis"] == "c1"
 
     def fake_solve(*args, **kwargs):
         return {"decision": {"tier": "STRONG"}, "final": {"winner": "c1"},

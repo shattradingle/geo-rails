@@ -219,3 +219,56 @@ def test_top_level_resolves_pins_with_mock_session(signs):
     assert doc["pins"]
     assert doc["pins"][0]["country_code"] == "gb"
     assert doc["pins"][0]["query"] in doc["queries"]
+
+
+def test_ocr_street_jam_is_repaired_and_falls_back():
+    bundle = _ocr_clues.extract_clues(["PRINCELETSTREETEL", "LONDON"])
+    assert bundle.queries == ("PRINCELET STREET E1",)
+    fallbacks = bundle.fallbacks["PRINCELET STREET E1"]
+    assert "PRINCELET STREET" in fallbacks
+    assert "PRINCELET STREET, LONDON" in fallbacks
+    session = FakeSession([
+        FakeResponse(200, []),
+        FakeResponse(200, []),
+        FakeResponse(200, [_result()]),
+    ])
+    pins = ocr_anchor.resolve_pins(
+        bundle.queries, bundle.country_priors,
+        fallbacks=bundle.fallbacks, session=session)
+    assert pins
+    assert pins[0].query == "PRINCELET STREET, LONDON"
+    assert pins[0].score < 1.0
+
+
+def test_postcode_tail_confusions_are_repaired():
+    for tail, expected in (
+        ("EL", "PRINCELET STREET E1"),
+        ("EIL", "PRINCELET STREET E1"),
+        ("N1L", "PRINCELET STREET N1"),
+        ("SW1L", "PRINCELET STREET SW1"),
+    ):
+        bundle = _ocr_clues.extract_clues([f"PRINCELET STREET {tail}"])
+        assert bundle.queries[0] == expected
+
+
+def test_country_and_city_gazetteer_populates_priors_and_query():
+    bundle = _ocr_clues.extract_clues(["LONDON", "UNITED KINGDOM"])
+    assert bundle.country_priors["GB"] >= 1.0
+    assert bundle.queries == ("LONDON",)
+    assert any(clue.kind == "city" and clue.value == "LONDON"
+               and clue.country == "GB" for clue in bundle.clues)
+    assert any(clue.kind == "country" and clue.value == "GB"
+               for clue in bundle.clues)
+
+
+def test_gazetteer_uses_whole_token_boundaries():
+    bundle = _ocr_clues.extract_clues(["LONDONDERRY", "CLONDON", "PARISH"])
+    assert not any(clue.kind == "city" for clue in bundle.clues)
+    assert not any(clue.kind == "country" for clue in bundle.clues)
+
+
+def test_caller_hints_reach_street_fallbacks():
+    bundle = _ocr_clues.extract_clues(
+        ["PRINCELETSTREETEL"], city_hint="London", country_hint="GB")
+    assert bundle.country_priors["GB"] >= 0.9
+    assert "PRINCELET STREET, LONDON" in bundle.fallbacks["PRINCELET STREET E1"]

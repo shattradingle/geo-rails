@@ -11,18 +11,16 @@ from typing import Any
 import numpy as np
 from . import (
     board, chronoloc, cues_auto, geoclip, match, meta, ocr_anchor, overpass,
-    plonk, profile_audio, skyline, street_api, video,
+    plonk, profile_audio, skyline, street_api, video,  # noqa: F401
 )
+from ._solver_support import _candidate_views, _warn, ocr_hints
 from .state import atomic_json
+
 logger = logging.getLogger(__name__)
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"})
 DEFAULT_HEADINGS = (0, 90, 180, 270)
 YOLO_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
 MAX_SWEEP = 6
-def _warn(warnings: list[dict[str, str]], stage: str, exc: BaseException) -> None:
-    message = f"{type(exc).__name__}: {exc}"
-    logger.warning("%s stage degraded: %s", stage, message)
-    warnings.append({"stage": stage, "error": message})
 def _person_mask(image: Path, root: Path) -> tuple[Path, float | None]:
     import onnxruntime as ort
     from . import crops
@@ -215,13 +213,7 @@ def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
     owner: dict[str, str] = {}
     seen: set[str] = set()
     for row in rows[:MAX_SWEEP]:
-        try:
-            views = street_api.fetch_street_views(
-                row["lat"], row["lon"], root / "street" / row["id"],
-                headings=headings, radius_m=60.0)
-        except (OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, f"sweep:{row['id']}", exc)
-            continue
+        views = _candidate_views(row, root, headings, warnings)
         for view in views:
             panoid = view.get("panoid")
             if panoid:
@@ -243,8 +235,8 @@ def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
     return ranking, owner
 def _finish_board(image: Path, root: Path, rows: list[dict[str, Any]],
                   rejected: list[dict[str, Any]], ranking: list[dict[str, Any]],
-                  owner: dict[str, str],
-                  warnings: list[dict[str, str]]) -> tuple[dict[str, Any], str | None]:
+                  owner: dict[str, str], warnings: list[dict[str, str]],
+                  match_decision: str | None = None) -> tuple[dict[str, Any], str | None]:
     ledger = board.Board(root / "board.json")
     for row in rows:
         ledger.add_candidate(row["id"], row["label"], row["lat"], row["lon"],
@@ -263,7 +255,7 @@ def _finish_board(image: Path, root: Path, rows: list[dict[str, Any]],
                                float(entry.get("dinov2_sim") or 0), path,
                                str(entry.get("backend") or ""))
     ledger.save()
-    final = ledger.finalize()
+    final = ledger.finalize(match_decision=match_decision)
     winner = ledger.candidates.get(final["winner"])
     if winner is not None:
         final.update(lat=winner.lat, lon=winner.lon, label=winner.label)
@@ -295,6 +287,17 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
     intake = _intake(media, root, run_ocr=run_ocr, auto_mask=auto_mask,
                      warnings=warnings)
     image = Path(intake["image"])
+    if run_ocr and intake["ocr"] and not intake["pins"]:
+        city, country = ocr_hints(intake["ocr"])
+        if city or country:
+            try:
+                retried = ocr_anchor.extract_and_resolve(
+                    image, city_hint=city, country_hint=country)
+                if retried.get("pins"):
+                    intake["ocr"] = retried
+                    intake["pins"] = list(retried.get("pins") or [])
+            except (OSError, RuntimeError, ValueError) as exc:
+                _warn(warnings, "ocr_hints", exc)
     hotspots, models = _global_priors(image, global_model, 900.0, warnings)
     cues = (_cue_stage(image, warnings) if run_cues
             else {"hard": [], "soft": [], "eliminated": []})
@@ -311,10 +314,11 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
         ranking, owner = _sweep_rank(
             image, rows, root, headings=headings, match_timeout=300.0,
             use_vpr=use_vpr, screen_xfeat=screen_xfeat, warnings=warnings)
-    final, proof = _finish_board(image, root, rows, rejected, ranking, owner, warnings)
     decision = (match.classify_match_decision(ranking) if ranking
                 else {"decision": "ABSTAIN", "tier": "ABSTAIN",
                       "reason": "no swept candidates"})
+    final, proof = _finish_board(image, root, rows, rejected, ranking, owner,
+                                 warnings, decision["decision"])
     payload = {"media": str(media), "image": str(image), "out_dir": str(root),
                "intake": intake, "models": models, "cues": cues,
                "hotspots": hotspots, "candidates": rows,

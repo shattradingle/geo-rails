@@ -64,6 +64,11 @@ def test_tier_classification_and_abstention(tmp_path):
 
     b = board.Board(tmp_path / "board.json")
     _add(b, "weak", 0.4, 1.0)
+    assert b.finalize()["tier"] == "ABSTAIN"
+    assert b.finalize()["abstained"] is True
+    assert b.finalize()["top_hypothesis"] == "weak"
+
+    b.record_evidence("weak", "lightglue_inliers", 5, "weak.png")
     assert b.finalize()["tier"] == "PLAUSIBLE"
 
     _add(b, "strong", 0.8, 1.0, inliers=30, vpr_sim=0.61)
@@ -94,3 +99,23 @@ def test_render_proof_writes_side_by_side_png(tmp_path):
         assert im.height > 240 + 40
     with pytest.raises(FileNotFoundError):
         board.render_proof(tmp_path / "absent.png", rp, out, "bad", {})
+
+
+def test_abstain_match_decision_blocks_pin_lock(tmp_path):
+    b = board.Board(tmp_path / "board.json")
+    _add(b, "looks_right", 0.9, 1.0, inliers=180, vpr_sim=0.9)
+    result = b.finalize(match_decision="ABSTAIN")
+    assert result["tier"] == "ABSTAIN"
+    assert result["abstained"] is True
+    assert result["decision"] == "ABSTAIN"
+    assert result["winner"] is None
+    assert result["top_hypothesis"] == "looks_right"
+
+
+def test_zero_verified_evidence_is_not_plausible(tmp_path):
+    b = board.Board(tmp_path / "board.json")
+    _add(b, "hotspot", 1.0, 0.1)
+    b.record_evidence("hotspot", "vpr_similarity", 0.0, "noise.png")
+    result = b.finalize()
+    assert result["tier"] == "ABSTAIN"
+    assert result["abstained"] is True

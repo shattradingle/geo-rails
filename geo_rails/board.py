@@ -228,7 +228,15 @@ class Board:
         )
         return ranked[:limit]
 
-    def _tier(self, winner: Candidate, active: list[Candidate]) -> str:
+    @staticmethod
+    def _verified(cand: Candidate) -> bool:
+        return cand.inliers > 0 or cand.vpr_sim > 0.0
+
+    def _tier(
+        self, winner: Candidate, active: list[Candidate], match_decision: str | None
+    ) -> str:
+        if match_decision == "ABSTAIN" or not self._verified(winner):
+            return "ABSTAIN"
         if winner.status == "confirmed":
             return "CONFIRMED"
         tight = winner.error_radius_m is not None and winner.error_radius_m <= 20.0
@@ -240,37 +248,36 @@ class Board:
             return "PLAUSIBLE"
         return "ABSTAIN"
 
-    def finalize(self) -> dict[str, Any]:
+    def finalize(self, *, match_decision: str | None = None) -> dict[str, Any]:
         active = [c for c in self.candidates.values() if c.status != "excluded"]
         excluded_count = sum(c.status == "excluded" for c in self.candidates.values())
         open_count = sum(c.status == "open" for c in self.candidates.values())
         if not active:
-            return {
-                "tier": "ABSTAIN",
-                "winner": None,
-                "error_radius_m": None,
-                "open_count": open_count,
-                "excluded_count": excluded_count,
-                "summary": "no candidate survives exclusion; abstain",
-            }
+            return {"tier": "ABSTAIN", "winner": None, "top_hypothesis": None,
+                    "abstained": True, "decision": "ABSTAIN",
+                    "error_radius_m": None, "open_count": open_count,
+                    "excluded_count": excluded_count,
+                    "summary": "no candidate survives exclusion; abstain"}
         winner = max(
             active,
             key=lambda c: (c.probability_share, c.inliers, c.vpr_sim, -len(c.id)),
         )
-        tier = self._tier(winner, active)
+        tier = self._tier(winner, active, match_decision)
+        if tier == "ABSTAIN":
+            return {"tier": "ABSTAIN", "winner": None, "top_hypothesis": winner.id,
+                    "abstained": True, "decision": "ABSTAIN",
+                    "error_radius_m": None, "open_count": open_count,
+                    "excluded_count": excluded_count,
+                    "summary": f"ABSTAIN: no verified visual match for {winner.label} ({winner.id})"}
         radius = winner.error_radius_m
         summary = (
             f"{tier}: {winner.label} ({winner.id}) at {winner.lat:.6f},{winner.lon:.6f}; "
             f"{open_count} open, {excluded_count} excluded"
         )
-        return {
-            "tier": tier,
-            "winner": winner.id,
-            "error_radius_m": radius,
-            "open_count": open_count,
-            "excluded_count": excluded_count,
-            "summary": summary,
-        }
+        return {"tier": tier, "winner": winner.id, "top_hypothesis": winner.id,
+                "abstained": False, "decision": tier, "error_radius_m": radius,
+                "open_count": open_count, "excluded_count": excluded_count,
+                "summary": summary}
 
 
 def _load_image(path: Path | str) -> Image.Image:
@@ -336,5 +343,6 @@ def next_targets(limit: int = 5, *, board: Board | Path | str | None = None) -> 
     return _as_board(board).next_targets(limit)
 
 
-def finalize(*, board: Board | Path | str | None = None) -> dict[str, Any]:
-    return _as_board(board).finalize()
+def finalize(*, board: Board | Path | str | None = None,
+             match_decision: str | None = None) -> dict[str, Any]:
+    return _as_board(board).finalize(match_decision=match_decision)

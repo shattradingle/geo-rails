@@ -260,6 +260,34 @@ def _add_physics_parsers(sub: argparse._SubParsersAction) -> None:
     cues.add_argument("--timeout", type=float, default=900.0)
     cues.set_defaults(func=cmd_cues)
 
+def cmd_investigate(args: argparse.Namespace) -> int:
+    from . import detective
+
+    payload = detective.investigate(
+        args.media, args.out_dir, context=args.context,
+        max_steps=args.max_steps, model_role=args.model_role,
+        free_first=not args.no_free_first)
+    _print({
+        "tier": payload["tier"], "final": payload["final"],
+        "steps": payload["steps"], "model_used": payload["model_used"],
+        "est_cost_usd": payload["est_cost_usd"],
+        "out_dir": payload["out_dir"],
+    })
+    return 0 if payload["tier"] != "ABSTAIN" else 1
+
+
+def _add_detective_parser(sub: argparse._SubParsersAction) -> None:
+    cmd = sub.add_parser("investigate",
+                         help="agentic vision-LLM detective loop")
+    cmd.add_argument("media")
+    cmd.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/investigate"))
+    cmd.add_argument("--context")
+    cmd.add_argument("--max-steps", type=int, default=15)
+    cmd.add_argument("--model-role", default=None)
+    cmd.add_argument("--no-free-first", action="store_true")
+    cmd.set_defaults(func=cmd_investigate)
+
+
 def _add_board_solve_parsers(sub: argparse._SubParsersAction) -> None:
     board_cmd = sub.add_parser("board", help="evidence board state")
     board_cmd.add_argument("--path", default="board.json")
@@ -293,3 +321,4 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     _add_prior_parsers(sub)
     _add_physics_parsers(sub)
     _add_board_solve_parsers(sub)
+    _add_detective_parser(sub)
