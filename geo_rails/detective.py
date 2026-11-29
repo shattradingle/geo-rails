@@ -36,7 +36,9 @@ def parse_action(doc: dict[str, Any]) -> Action:
     action = doc.get("action")
     if not isinstance(action, str) or not action.strip():
         raise ValueError("action must be a non-blank string")
-    args = doc.get("args", {})
+    args = doc.get("args")
+    if args is None:
+        args = {}
     if not isinstance(args, dict):
         raise TypeError("args must be an object")
     thought = doc.get("thought")
