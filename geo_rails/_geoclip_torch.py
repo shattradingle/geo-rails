@@ -208,12 +208,13 @@ def predict_local(
     radius_km: float,
     root: Path,
     candidates: int = 200,
+    model: Any = None,
 ) -> GeoClipResult:
     from .geoclip import cluster_hotspots
 
     started = time.monotonic()
     coords = load_gallery(root)
-    model = COMPONENTS["Model"](root)
+    model = model if model is not None else COMPONENTS["Model"](root)
     image_features = _image_features(model, image_path, root)
     gallery = gallery_features(model, coords, root)
     logit_path = root / LOGIT_SCALE_CACHE

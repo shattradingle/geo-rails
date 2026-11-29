@@ -19,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
 
 __all__ = (
@@ -188,9 +189,20 @@ def parse_pairs(stdout: str, candidates: list[str]) -> dict[str, np.ndarray]:
 
 def _run_xfeat(query: Path, candidates: list[Path], exe: Path, root: Path,
                timeout: float) -> dict[str, np.ndarray]:
+    names = [str(p) for p in candidates]
+    cached = call_aidet(
+        "xfeat",
+        {"query": str(query), "candidates": names, "cache_dir": str(root)},
+        timeout=timeout,
+    )
+    if cached is not None:
+        try:
+            return _parse_pairs(cached, names)
+        except ScreenError:
+            pass  # malformed worker output falls back to the proven worker
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     cmd = [str(exe), "-m", "geo_rails._xfeat_torch", str(query),
-           *map(str, candidates), "--cache-dir", str(root)]
+           *names, "--cache-dir", str(root)]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,
@@ -200,7 +212,7 @@ def _run_xfeat(query: Path, candidates: list[Path], exe: Path, root: Path,
         raise ScreenError(f"XFeat worker exceeded {timeout}s") from exc
     if proc.returncode != 0:
         raise ScreenError(f"XFeat worker rc={proc.returncode}: {proc.stderr.strip()[-300:]}")
-    return parse_pairs(proc.stdout, [str(p) for p in candidates])
+    return parse_pairs(proc.stdout, names)
 
 
 def _rank(pairs: dict[str, np.ndarray], backend: str) -> list[ScreenResult]:

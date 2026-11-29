@@ -95,10 +95,17 @@ def _pair_counts(target: Any, candidate: Any, matcher: Any) -> LightGlueMatch:
     return LightGlueMatch("", int(len(pairs)), _ransac_inliers(*chosen))
 
 
-def run_worker(target: Path, candidates: list[Path], feature: str) -> dict[str, object]:
+def run_worker(
+    target: Path,
+    candidates: list[Path],
+    feature: str,
+    extractor: Any = None,
+    matcher: Any = None,
+) -> dict[str, object]:
     if candidate_feature_error := _validate_feature(feature):
         raise LightGlueError(candidate_feature_error)
-    extractor, matcher = _extractor_and_matcher(feature)
+    if extractor is None or matcher is None:
+        extractor, matcher = _extractor_and_matcher(feature)
     target_features = extractor.extract(_tensor(_load_rgb(target)))
     results: list[dict[str, object]] = []
     for path in candidates:

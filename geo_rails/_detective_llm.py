@@ -20,6 +20,7 @@ from ._detective_llm_io import (
     DEFAULT_TIMEOUT,
     MAX_IMAGE_SIDE,
     LlmError,
+    cooled_down,
     effective_timeout,
     http_chat,
     image_data_url,
@@ -100,10 +101,21 @@ class LlmSession:
     def chain(self) -> list[str]:
         return resolve_chain(self.settings, self.model_role, self.free_first)
 
+    def _skip_cooled(self, chain: list[str]) -> list[str]:
+        # A rate-limited router stays skipped for 10 min so Turn 0 pays 0.00s;
+        # but if every free model is cooling we still probe rather than fail.
+        fresh = [
+            model for model in chain
+            if not (
+                model.partition("/")[0] == "freellmapi" and cooled_down(model)
+            )
+        ]
+        return fresh or chain
+
     def ask_json(self, messages: Sequence[Mapping[str, Any]], images: Sequence[str] = ()) -> dict[str, Any]:
         """Try the chain in order; each model gets one JSON-repair attempt."""
         prepared = attach_images(messages, images)
-        chain = self.chain()
+        chain = self._skip_cooled(self.chain())
         # A dead model stays dead for the rest of this run: retrying a timed-out
         # free model on every turn cost ~55s per turn in live tests.
         if set(chain) <= self.failed_models:

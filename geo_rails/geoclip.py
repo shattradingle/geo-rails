@@ -19,6 +19,7 @@ from typing import Any
 
 import numpy as np
 
+from ._aidet_client import call_aidet
 from ._geoclip_assets import (
     AIDET_PYTHON,
     ASSETS,
@@ -50,14 +51,12 @@ ROOT = Path(__file__).resolve().parents[1]
 EARTH_RADIUS_KM = 6371.0088
 DEFAULT_CANDIDATES = 200
 
-
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Great-circle distance in km, used by the hotspot clusterer."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = p2 - p1, math.radians(lon2 - lon1)
     h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(min(1.0, max(0.0, h))))
-
 
 def _pairwise_km(points: np.ndarray) -> np.ndarray:
     p1 = np.radians(points[:, 0])[:, None]
@@ -66,7 +65,6 @@ def _pairwise_km(points: np.ndarray) -> np.ndarray:
     dl = np.radians(points[:, 1][None, :] - points[:, 1][:, None])
     h = np.sin(dp / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
     return 2 * EARTH_RADIUS_KM * np.arcsin(np.sqrt(np.clip(h, 0.0, 1.0)))
-
 
 def _centroid(points: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
     """Weighted spherical centroid so dateline-adjacent clusters stay sane."""
@@ -84,7 +82,6 @@ def _centroid(points: np.ndarray, weights: np.ndarray) -> tuple[float, float]:
         float(np.degrees(np.arctan2(mean[1], mean[0]))),
     )
 
-
 def _check_cluster_inputs(
     points: np.ndarray, weights: np.ndarray, radius_km: float, max_points: int, top_k: int
 ) -> None:
@@ -100,7 +97,6 @@ def _check_cluster_inputs(
         raise ValueError("longitude out of range")
     if (weights < 0).any() or radius_km <= 0 or max_points < 1 or top_k < 1:
         raise ValueError("weights must be non-negative and radius/limits positive")
-
 
 def cluster_hotspots(
     gps: np.ndarray,
@@ -165,12 +161,10 @@ def cluster_hotspots(
     hotspots.sort(key=lambda h: (-h.probability, -h.count))
     return tuple(hotspots[:top_k])
 
-
 def _torch_components() -> dict[str, Any]:
     from ._geoclip_torch import COMPONENTS
 
     return COMPONENTS
-
 
 def _cached_inference(
     image_path: str | os.PathLike[str], top_k: int, radius_km: float, root: Path
@@ -210,13 +204,11 @@ def _cached_inference(
         hotspots,
     )
 
-
 def _local_stack() -> bool:
     return all(
         importlib.util.find_spec(name) is not None
         for name in ("torch", "transformers", "PIL")
     )
-
 
 def _infer_local(
     image_path: str | os.PathLike[str], top_k: int, radius_km: float, root: Path
@@ -228,6 +220,26 @@ def _infer_local(
 
     return predict_local(image_path, top_k, radius_km, root, DEFAULT_CANDIDATES)
 
+def _predict_worker(
+    image_path: str | os.PathLike[str], top_k: int, radius_km: float,
+    root: Path, timeout: float,
+) -> GeoClipResult | None:
+    """Warm-daemon attempt; None means the caller should run the subprocess."""
+    started = time.monotonic()
+    cached = call_aidet("geoclip", {
+        "image": str(image_path), "top_k": top_k,
+        "radius_km": radius_km, "cache_dir": str(root),
+    }, timeout=timeout)
+    if cached is None:
+        return None
+    try:
+        result = parse_worker_payload(cached)
+    except (TypeError, ValueError):
+        return None  # bad payload must not mask a working subprocess
+    return GeoClipResult(result.image, "aidet-worker",
+                         round(time.monotonic() - started, 2),
+                         result.predictions[:top_k],
+                         result.hotspots[:top_k])
 
 def predict_geoclip(
     image_path: str | os.PathLike[str],
@@ -252,13 +264,16 @@ def predict_geoclip(
         exe = Path(python_exe or AIDET_PYTHON)
         if not exe.is_file():
             raise FileNotFoundError(f"aidet interpreter missing: {exe}")
+        worker = _predict_worker(image_path, top_k, radius_km, root, timeout)
+        if worker is not None:
+            return worker
+        started = time.monotonic()
         cmd = [
             str(exe), "-m", "geo_rails.geoclip", str(image_path),
             "--top-k", str(top_k), "--radius-km", str(radius_km),
             "--json", "--worker", "--cache-dir", str(root),
         ]
         env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
-        started = time.monotonic()
         try:
             proc = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout,
@@ -288,7 +303,6 @@ def predict_geoclip(
         local.hotspots[:top_k],
     )
 
-
 def _print_result(result: GeoClipResult, as_json: bool) -> None:
     if as_json:
         print(json.dumps(result.to_dict()))
@@ -299,7 +313,6 @@ def _print_result(result: GeoClipResult, as_json: bool) -> None:
             f"  {pin.lat:.4f},{pin.lon:.4f}  p={pin.probability:.3f}"
             f"  n={pin.count}"
         )
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GeoCLIP global geolocation")
@@ -326,7 +339,6 @@ def main(argv: list[str] | None = None) -> int:
         raise
     _print_result(result, args.json)
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))

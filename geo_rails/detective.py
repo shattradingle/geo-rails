@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,33 @@ def parse_action(doc: dict[str, Any]) -> Action:
                   action.strip(), args)
 
 
+MAX_BATCH_ACTIONS = 3
+
+
+def parse_actions(doc: dict[str, Any]) -> list[Action]:
+    """Accept one action or an independent 2-3 action batch (never finish)."""
+    raw_actions = doc.get("actions")
+    if raw_actions is None:
+        return [parse_action(doc)]
+    if not isinstance(raw_actions, list) or not raw_actions:
+        raise ValueError("actions must be a non-empty list")
+    if len(raw_actions) > MAX_BATCH_ACTIONS:
+        raise ValueError(
+            f"too many actions: {len(raw_actions)} > {MAX_BATCH_ACTIONS}"
+        )
+    thought = doc.get("thought")
+    base = thought.strip() if isinstance(thought, str) else ""
+    actions: list[Action] = []
+    for item in raw_actions:
+        if not isinstance(item, dict):
+            raise TypeError("each action must be an object")
+        parsed = parse_action({"thought": base, **item})
+        if parsed.action == "finish":
+            raise ValueError("finish cannot be batched")
+        actions.append(parsed)
+    return actions
+
+
 def _offline_settings() -> LlmSettings:
     provider = Provider("freellmapi", "http://127.0.0.1:3001", (), (), {}, {})
     return LlmSettings({"freellmapi": provider}, {"vision": FREE_MODELS},
@@ -60,7 +88,7 @@ def _load_settings(llm_fn: Any) -> LlmSettings:
 
 def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               max_steps: int, history: list[dict[str, Any]],
-              last: dict[str, Any] | None, artifact: str | None) -> tuple[list[dict], list[str]]:
+              last: dict[str, Any] | None, artifacts: list[str]) -> tuple[list[dict], list[str]]:
     system = {"role": "system", "content": prompt.SYSTEM_PROMPT}
     if step == 0:
         text = prompt.initial_text(context, media.to_dict())
@@ -69,22 +97,32 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
             images.append(media.contact_sheet)
     else:
         text = prompt.turn_text(board, step, max_steps, history, last)
-        images = [media.query_image]
-        if artifact:
-            images.append(artifact)
+        images = [media.query_image, *artifacts[-2:]]
     return [system, {"role": "user", "content": text}], images
+
+
+def _execute(actions: list[Action], ctx: ToolContext) -> list[ToolResult]:
+    if len(actions) == 1:
+        return [dispatch(actions[0].action, actions[0].args, ctx)]
+    # Board methods hold their own lock, so only the network/torch waits overlap.
+    with ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS) as pool:
+        futures = [
+            pool.submit(dispatch, action.action, action.args, ctx)
+            for action in actions
+        ]
+        return [future.result() for future in futures]
 
 
 def _run_turn(session: LlmSession, media: MediaInfo, context: str | None,
               board: Board, ctx: ToolContext, step: int, max_steps: int,
               history: list[dict[str, Any]], last: dict[str, Any] | None,
-              artifact: str | None) -> tuple[Action, ToolResult, dict[str, Any]]:
-    messages, images = _messages(media, context, board, step, max_steps, history, last,
-                                 artifact)
+              artifacts: list[str]) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
+    messages, images = _messages(media, context, board, step, max_steps, history,
+                                 last, artifacts)
     doc = session.ask_json(messages, images)
-    action = parse_action(doc)
-    result = dispatch(action.action, action.args, ctx)
-    return action, result, result.to_dict()
+    actions = parse_actions(doc)
+    results = _execute(actions, ctx)
+    return actions, results, [result.to_dict() for result in results]
 
 
 def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool) -> tuple[str | None, str, str]:
@@ -152,26 +190,26 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     trace: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
     last: dict[str, Any] | None = None
-    artifact: str | None = media.contact_sheet
+    artifacts: list[str] = []
     llm_error = ""
     for step in range(max_steps):
         try:
-            action, result, payload = _run_turn(
+            actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
-                history, last, artifact)
+                history, last, artifacts)
         except (LlmError, ValueError) as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
-        trace.append({"step": step, "thought": action.thought,
-                      "action": action.action, "args": action.args,
-                      "ok": result.ok, "result": payload})
-        history.append({"step": step, "action": action.action, "ok": result.ok,
-                        "thought": action.thought})
-        last = prompt.compact_result(payload)
-        if result.artifacts:
-            artifact = result.artifacts[-1]
+        for action, result, payload in zip(actions, results, payloads, strict=True):
+            trace.append({"step": step, "thought": action.thought,
+                          "action": action.action, "args": action.args,
+                          "ok": result.ok, "result": payload})
+            history.append({"step": step, "action": action.action,
+                            "ok": result.ok, "thought": action.thought})
+        last = prompt.compact_result(payloads[-1])
+        artifacts.extend(result.artifacts[-1] for result in results if result.artifacts)
         board.save()
-        if action.action == "finish":
+        if any(action.action == "finish" for action in actions):
             break
     proposed_id, tier, finish_summary = _proposal(trace, True)
     gate = enforce_proof_gate(board, trace, proposed_id, tier)

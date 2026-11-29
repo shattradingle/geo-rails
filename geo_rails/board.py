@@ -1,14 +1,14 @@
 """Discrete candidate board: evidence, exclusions, scan order and proof images.
 
-Candidates are never averaged into a midpoint.  Exclusion is a one-way operation
-that must cite a real artifact and the area that artifact covers, so a single
-street view cannot quietly eliminate a whole district.
+Exclusion must cite a real artifact and the area it covers. Mutations are locked
+so a parallel multi-tool turn can touch one board from several threads.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import threading
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -20,6 +20,14 @@ from .state import atomic_json
 
 STATUSES = frozenset({"open", "confirmed", "excluded"})
 _DEFAULT_PATH = Path("board.json")
+
+
+def _synchronized(method: Any) -> Any:
+    def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapped
 
 
 @dataclass
@@ -98,7 +106,12 @@ class Board:
         self.path = Path(path)
         self.candidates: dict[str, Candidate] = {}
         self.events: list[dict[str, Any]] = []
+        self._lock = threading.RLock()
         self._load()
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
 
     def _load(self) -> None:
         if not self.path.exists():
@@ -121,6 +134,7 @@ class Board:
             raise TypeError("board.json events must be a list")
         self.events = list(events)
 
+    @_synchronized
     def save(self) -> None:
         payload = {
             "version": 2,
@@ -135,6 +149,7 @@ class Board:
             raise ValueError(f"unknown candidate: {cand_id!r}")
         return cand
 
+    @_synchronized
     def add_candidate(
         self,
         cand_id: str,
@@ -178,6 +193,7 @@ class Board:
         self.save()
         return cand
 
+    @_synchronized
     def record_evidence(
         self, cand_id: str, source: str, score: float, artifact_path: str, note: str = ""
     ) -> Candidate:
@@ -196,6 +212,7 @@ class Board:
         self.save()
         return cand
 
+    @_synchronized
     def confirm_candidate(self, cand_id: str) -> Candidate:
         cand = self._find(cand_id)
         if cand.status == "excluded":
@@ -204,6 +221,7 @@ class Board:
         self.save()
         return cand
 
+    @_synchronized
     def exclude_candidate(
         self, cand_id: str, reason: str, artifact_path: str, covers: str
     ) -> Candidate:
@@ -218,6 +236,7 @@ class Board:
         self.save()
         return cand
 
+    @_synchronized
     def next_targets(self, limit: int = 5) -> list[Candidate]:
         if limit < 0:
             raise ValueError("limit must be >= 0")
@@ -248,6 +267,7 @@ class Board:
             return "PLAUSIBLE"
         return "ABSTAIN"
 
+    @_synchronized
     def finalize(self, *, match_decision: str | None = None) -> dict[str, Any]:
         active = [c for c in self.candidates.values() if c.status != "excluded"]
         excluded_count = sum(c.status == "excluded" for c in self.candidates.values())
@@ -317,32 +337,3 @@ def render_proof(
     out.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out, format="PNG")
     return out
-
-
-def _as_board(board: Board | Path | str | None) -> Board:
-    if isinstance(board, Board):
-        return board
-    return Board(board if board is not None else _DEFAULT_PATH)
-
-
-def add_candidate(cand_id: str, label: str, lat: float, lon: float, probability_share: float = 0.0, scan_cost: float = 1.0, *, board: Board | Path | str | None = None, **kwargs: Any) -> Candidate:
-    return _as_board(board).add_candidate(
-        cand_id, label, lat, lon, probability_share, scan_cost, **kwargs
-    )
-
-
-def record_evidence(cand_id: str, source: str, score: float, artifact_path: str, note: str = "", *, board: Board | Path | str | None = None) -> Candidate:
-    return _as_board(board).record_evidence(cand_id, source, score, artifact_path, note)
-
-
-def exclude_candidate(cand_id: str, reason: str, artifact_path: str, covers: str, *, board: Board | Path | str | None = None) -> Candidate:
-    return _as_board(board).exclude_candidate(cand_id, reason, artifact_path, covers)
-
-
-def next_targets(limit: int = 5, *, board: Board | Path | str | None = None) -> list[Candidate]:
-    return _as_board(board).next_targets(limit)
-
-
-def finalize(*, board: Board | Path | str | None = None,
-             match_decision: str | None = None) -> dict[str, Any]:
-    return _as_board(board).finalize(match_decision=match_decision)

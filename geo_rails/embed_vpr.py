@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
 
 __all__ = (
@@ -183,19 +184,35 @@ def _run(cmd: list[str], *, timeout: float, env: dict[str, str]) -> str:
 
 
 def _run_megaloc(paths: list[Path], exe: Path, root: Path, timeout: float) -> tuple[np.ndarray, str]:
+    names = [str(p) for p in paths]
+    cached = call_aidet("vpr", {"images": names, "cache_dir": str(root)},
+                        timeout=timeout)
+    if cached is not None:
+        try:
+            return _vectors_from_payload(cached, names)
+        except VprError:
+            pass  # corrupt worker result must not mask the live fallback
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     cmd = [str(exe), "-m", "geo_rails._vpr_torch", *map(str, paths),
            "--cache-dir", str(root)]
     stdout = _run(cmd, timeout=timeout, env=env)
-    return parse_worker_output(stdout, [str(p) for p in paths])
+    return parse_worker_output(stdout, names)
 
 
 def _run_dino(paths: list[Path], exe: Path, timeout: float) -> tuple[np.ndarray, str]:
+    names = [str(p) for p in paths]
+    cached = call_aidet("vpr", {"images": names, "backend": "dinov2"},
+                        timeout=timeout)
+    if cached is not None:
+        try:
+            return _vectors_from_payload(cached, names)
+        except VprError:
+            pass
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     cmd = [str(exe), "-m", "geo_rails.embed_dino", *map(str, paths),
            "--model", "dinov2", "--offline"]
     stdout = _run(cmd, timeout=timeout, env=env)
-    return parse_worker_output(stdout, [str(p) for p in paths])
+    return parse_worker_output(stdout, names)
 
 
 def embed_vpr(

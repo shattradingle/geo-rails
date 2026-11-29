@@ -24,10 +24,12 @@ from ._detective_tools_base import (
 )
 from ._detective_tools_lookup import (
     run_crop,
+    run_meta_lookup,
     run_nominatim,
     run_ocr,
     run_prior,
     run_reverse,
+    run_web_search,
 )
 
 __all__ = [
@@ -96,7 +98,8 @@ def run_finish(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
 
 _SIMPLE = {
     "crop": run_crop, "ocr": run_ocr, "nominatim": run_nominatim,
-    "reverse": run_reverse, "exclude": run_exclude,
+    "reverse": run_reverse, "web_search": run_web_search,
+    "meta_lookup": run_meta_lookup, "exclude": run_exclude,
     "add_hypothesis": run_add_hypothesis, "finish": run_finish,
 }
 
