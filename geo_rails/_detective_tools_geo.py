@@ -159,28 +159,55 @@ def run_ring(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                        "count": len(rows)})
 
 
+MAX_SCAN_CELLS = 25
+MIN_SCAN_ZOOM = 12
+
+
+def _scan_with_zoom(
+    args: SatArgs, ctx: ToolContext
+) -> tuple[int, list[dict[str, Any]], str | None]:
+    """Step zoom down until the bbox grid fits; tell the model what ran."""
+    zoom = args.zoom
+    bbox = _bbox_around(args.lat, args.lon, args.radius_m / 1000.0)
+    box = sat_scan.BBox.parse(bbox)
+    while zoom >= MIN_SCAN_ZOOM:
+        try:
+            # Check the grid before fetching/scoring so CLIP never sees a huge set.
+            sat_scan.cell_specs(box, zoom, max_cells=MAX_SCAN_CELLS)
+        except ValueError as exc:
+            if "cells" in str(exc) and zoom > MIN_SCAN_ZOOM:
+                zoom -= 1
+                continue
+            return zoom, [], f"scan: {type(exc).__name__}: {exc}"
+        try:
+            scored = sat_scan.scan_bbox(bbox, zoom=zoom, prompts=args.prompts,
+                                        top_k=5, max_cells=MAX_SCAN_CELLS,
+                                        timeout=ctx.timeout,
+                                        cache_dir=ctx.out_dir / "sat_cache")
+            return zoom, [row.to_dict() for row in scored], None
+        except (RuntimeError, OSError, TimeoutError) as exc:
+            return zoom, [], f"scan: {type(exc).__name__}: {exc}"
+    return zoom, [], "scan: grid too large even at minimum zoom"
+
+
 def run_sat_scan(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_sat(raw)
     artifact = ""
+    effective_zoom = args.zoom
+    cells: list[dict[str, Any]] = []
     scan_error = None
+    if args.prompts:
+        effective_zoom, cells, scan_error = _scan_with_zoom(args, ctx)
     try:
         shot = satellite.stitch_satellite(args.lat, args.lon, ctx.out_dir / "sat",
-                                          zoom=args.zoom, timeout=ctx.timeout)
+                                          zoom=effective_zoom, timeout=ctx.timeout)
         artifact = shot.path
     except (RuntimeError, OSError, TimeoutError) as exc:
-        scan_error = f"tile: {type(exc).__name__}: {exc}"
-    cells = []
-    if args.prompts:
-        try:
-            bbox = _bbox_around(args.lat, args.lon, args.radius_m / 1000.0)
-            scored = sat_scan.scan_bbox(bbox, zoom=args.zoom, prompts=args.prompts,
-                                        top_k=5, timeout=ctx.timeout,
-                                        cache_dir=ctx.out_dir / "sat_cache")
-            cells = [row.to_dict() for row in scored]
-        except (RuntimeError, OSError, TimeoutError, ValueError) as exc:
-            scan_error = f"{scan_error or ''} scan: {type(exc).__name__}: {exc}"
+        tile_error = f"tile: {type(exc).__name__}: {exc}"
+        scan_error = f"{tile_error} {scan_error or ''}".strip()
     payload = {"center": [args.lat, args.lon], "cells": cells,
-               "artifact_image": artifact, "scan_error": scan_error}
+               "artifact_image": artifact, "effective_zoom": effective_zoom,
+               "scan_error": scan_error}
     return ToolResult("sat_scan", bool(artifact or cells), payload,
                       (artifact,) if artifact else ())
 

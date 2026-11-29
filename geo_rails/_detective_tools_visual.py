@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageOps
 
-from . import match, street_api
+from . import geo_math, match, street_api
 from ._detective_tools_base import (
     ToolContext,
     ToolResult,
@@ -21,6 +21,16 @@ from ._detective_tools_base import (
 )
 
 ACTIONS = frozenset({"street", "match"})
+STREET_REUSE_M = 25.0
+STREET_NEXT_HINT = (
+    "Call match with these candidate_images to verify geometrically before "
+    "fetching more street views."
+)
+STREET_REUSE_HINT = (
+    "Street views already fetched here — call match with these candidate_images "
+    "(or crop the building/sign background as query_image) instead of "
+    "re-fetching street views."
+)
 
 
 @dataclass(frozen=True)
@@ -91,8 +101,23 @@ def contact_sheet(paths: list[Path], dest: Path, cols: int = 2,
     return dest
 
 
+def _cached_street(ctx: ToolContext, lat: float, lon: float) -> list[str] | None:
+    # A repeat fetch within 25m burned five turns on P9 without ever matching.
+    for old_lat, old_lon, paths in ctx.street_history:
+        if paths and geo_math.distance_m(lat, lon, old_lat, old_lon) <= STREET_REUSE_M:
+            return paths
+    return None
+
+
 def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_street(raw)
+    cid = args.candidate_id or _candidate_near(ctx, args.lat, args.lon)
+    cached = _cached_street(ctx, args.lat, args.lon)
+    if cached:
+        return ToolResult("street", True, {
+            "candidate_id": cid, "view_paths": cached, "count": len(cached),
+            "reused_cache": True, "hint": STREET_REUSE_HINT,
+            "next_hint": STREET_REUSE_HINT}, (cached[0],))
     out_dir = ctx.out_dir / "street"
     views = street_api.fetch_street_views(
         args.lat, args.lon, out_dir,
@@ -103,7 +128,8 @@ def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if usable:
         artifact = contact_sheet(usable[: args.max_views],
                                  ctx.out_dir / "street_contact_sheet.png")
-    cid = args.candidate_id or _candidate_near(ctx, args.lat, args.lon)
+        ctx.street_history.append(
+            (args.lat, args.lon, [str(path) for path in usable]))
     if not cid:
         cid = upsert_candidate(ctx.board, f"street {args.lat:.5f},{args.lon:.5f}",
                                args.lat, args.lon, "street views fetched")
@@ -112,8 +138,12 @@ def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                                   str(artifact), f"{len(usable)} views inspected")
     slim = [{k: v[k] for k in ("source", "path", "lat", "lon", "heading", "status")}
             for v in views[: args.max_views]]
-    return ToolResult("street", bool(views), {"candidate_id": cid, "views": slim,
-                                               "count": len(views)},
+    payload: dict[str, Any] = {
+        "candidate_id": cid, "views": slim, "count": len(views),
+        "view_paths": [str(path) for path in usable[: args.max_views]]}
+    if usable:
+        payload["next_hint"] = STREET_NEXT_HINT
+    return ToolResult("street", bool(views), payload,
                       (str(artifact),) if artifact else ())
 
 
@@ -126,10 +156,44 @@ def _trim_ranking(ranking: list[dict[str, object]]) -> list[dict[str, object]]:
     return trimmed
 
 
+SELF_MATCH_ERROR = (
+    "query_image must be the original query photo or a crop from crops/, "
+    "not a fetched street/sat image"
+)
+
+
+def _under(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _query_rejection(query: Path, candidates: list[Path],
+                     ctx: ToolContext) -> str | None:
+    """Reject a query that is a candidate or a fetched view, which self-matches."""
+    query = query.resolve()
+    crops = (ctx.out_dir / "crops").resolve()
+    fetched = ((ctx.out_dir / "street").resolve(), (ctx.out_dir / "sat").resolve())
+    if any(_under(query, root) for root in fetched):
+        return SELF_MATCH_ERROR
+    if query in candidates:
+        return SELF_MATCH_ERROR
+    # The original photo is allowed wherever prepare_media stored it.
+    if query != ctx.query_image.resolve() and not _under(query, crops):
+        return SELF_MATCH_ERROR
+    return None
+
+
 def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_match(raw)
-    query = resolve_image(args.query_image, ctx)
-    images = [str(resolve_image(path, ctx)) for path in args.candidate_images]
+    query = resolve_image(args.query_image, ctx).resolve()
+    images = [str(resolve_image(path, ctx).resolve())
+              for path in args.candidate_images]
+    rejection = _query_rejection(query, [Path(image) for image in images], ctx)
+    if rejection:
+        return ToolResult("match", False, {"error": rejection}, ())
     ranking = match.rank_candidates(query, images, timeout=args.timeout)
     top = ranking[0]
     inliers = int(top.get("inliers") or 0)
