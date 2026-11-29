@@ -17,6 +17,7 @@ from ._detective_tools_base import (
     _integer,
     _text,
     next_id,
+    normalize_crop_box,
     resolve_image,
     upsert_candidate,
 )
@@ -68,9 +69,8 @@ def parse_crop(raw: dict[str, Any]) -> CropArgs:
     if not isinstance(box, list) or len(box) != 4:
         raise ValueError("box must be [x1,y1,x2,y2] normalized")
     values = tuple(float(v) for v in box)
-    if any(not 0.0 <= v <= 1.0 for v in values):
-        raise ValueError(f"crop box must be normalized 0..1: {values}")
     x1, y1, x2, y2 = values
+    # Pixel and 0-1000 boxes are normalized in run_crop once image dims exist.
     if x1 >= x2 or y1 >= y2:
         raise ValueError(f"crop box must be ordered: {values}")
     return CropArgs((x1, y1, x2, y2), _text(raw, "label", "crop"),
@@ -106,9 +106,10 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     with Image.open(source) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
     width, height = image.size
-    x1, y1, x2, y2 = args.box
-    box = (int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height))
-    crop = image.crop(box)
+    box = normalize_crop_box(args.box, width, height)
+    x1, y1, x2, y2 = box
+    pixel_box = (int(x1 * width), int(y1 * height), int(x2 * width), int(y2 * height))
+    crop = image.crop(pixel_box)
     scale = min(4.0, max(1.0, 900.0 / max(crop.width, crop.height)))
     crop = crop.resize((int(crop.width * scale), int(crop.height * scale)),
                        Image.Resampling.LANCZOS)
@@ -116,7 +117,7 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     dest = ctx.out_dir / "crops" / f"{safe}_{next_id(ctx.board, 'c')}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)
     crop.save(dest, format="PNG")
-    return ToolResult("crop", True, {"image": str(dest), "box": list(args.box),
+    return ToolResult("crop", True, {"image": str(dest), "box": list(box),
                                      "size": [crop.width, crop.height]}, (str(dest),))
 
 

@@ -48,6 +48,16 @@ Tools (args shapes):
 {TOOL_HELP}
 
 Rules:
+- Context-first: when context names candidate cities/regions and the photo shows a
+  distinctive landmark (TV tower, bridge, stadium, sign), test those regions FIRST
+  via nominatim + overpass_ring + sat_scan + skyline before chasing global plonk/
+  geoclip hotspots in unrelated countries.
+- Match after street: once street returns views near a candidate, immediately call
+  match with those candidate_images (use a building/background crop as query_image
+  if a selfie, person, or lyric overlay covers the foreground). Do not fetch more
+  street views before matching what you already have.
+- Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
+  exhausted, call finish instead of burning remaining steps.
 - CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
   or a pose resection with >=4 landmarks and <=50 m error, or an exact Nominatim
   street hit within 200 m plus >=12 match inliers / inspected street views.

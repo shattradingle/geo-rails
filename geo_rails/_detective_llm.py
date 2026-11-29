@@ -7,8 +7,6 @@ markdown fences and stray prose are repaired once per model before fallback.
 
 from __future__ import annotations
 
-import base64
-import io
 import json
 import os
 from collections.abc import Callable, Mapping, Sequence
@@ -17,18 +15,32 @@ from pathlib import Path
 from typing import Any
 
 import requests
-from PIL import Image
+
+from ._detective_llm_io import (
+    DEFAULT_TIMEOUT,
+    MAX_IMAGE_SIDE,
+    LlmError,
+    effective_timeout,
+    http_chat,
+    image_data_url,
+)
+
+__all__ = [
+    "DEFAULT_TIMEOUT", "FREE_MODELS", "MAX_IMAGE_SIDE", "LlmError",
+    "LlmReply", "LlmSession", "LlmSettings", "Provider", "attach_images",
+    "effective_timeout", "extract_json", "http_chat", "image_data_url",
+    "load_roles", "requests", "resolve_chain",
+]
 
 DEFAULT_ROLES_PATH = Path.home() / ".myday/llm_roles.json"
 FREE_MODELS = ("freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash")
-DEFAULT_TIMEOUT = 120.0
-MAX_IMAGE_SIDE = 1024
+# Measured fastest/most accurate first; the last two were live-tested at ~1.2s.
+PRIORITY_PAID = (
+    "openrouter/z-ai/glm-5.3-flash",
+    "openrouter/qwen/qwen3.8-flash",
+    "openrouter/xiaomi/mimo-v2.6-flash",
+)
 REPAIR_PROMPT = "Return ONLY the corrected JSON object. No prose, no fences."
-
-
-class LlmError(RuntimeError):
-    """Every model in the chain failed or returned unusable JSON."""
-
 
 @dataclass(frozen=True)
 class Provider:
@@ -138,13 +150,14 @@ class LlmSession:
         return content
 
     def _transport(self, model_id: str, messages: list[dict[str, Any]]) -> dict[str, Any]:
+        timeout = effective_timeout(model_id, self.timeout)
         if self.llm_fn is not None:
             try:
-                raw = self.llm_fn(messages, timeout=self.timeout)
+                raw = self.llm_fn(messages, timeout=timeout)
             except (RuntimeError, TimeoutError, OSError, ValueError) as exc:
                 raise LlmError(f"injected llm failed: {exc}") from exc
             return _coerce_reply(raw)
-        return http_chat(self.settings, model_id, messages, self.timeout)
+        return http_chat(self.settings, model_id, messages, timeout)
 
 
 def _coerce_reply(raw: Any) -> dict[str, Any]:
@@ -218,59 +231,6 @@ def attach_images(
     return prepared
 
 
-def image_data_url(path: str | os.PathLike[str], max_side: int = MAX_IMAGE_SIDE) -> str:
-    source = Path(path)
-    if not source.is_file():
-        raise FileNotFoundError(f"image missing: {source}")
-    with Image.open(source) as raw:
-        image = raw.convert("RGB")
-    image.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-    buffer = io.BytesIO()
-    image.save(buffer, format="JPEG", quality=85)
-    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
-    return f"data:image/jpeg;base64,{encoded}"
-
-
-def _read_key(provider: Provider) -> str | None:
-    for name in provider.env_keys:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    for raw_path in provider.key_files:
-        path = raw_path.expanduser()
-        if path.is_file():
-            value = path.read_text(encoding="utf-8").strip()
-            if value:
-                return value
-    return None
-
-
-def http_chat(
-    settings: LlmSettings, model_id: str, messages: list[dict[str, Any]], timeout: float
-) -> dict[str, Any]:
-    provider = settings.provider_for(model_id)
-    model = model_id.partition("/")[2]
-    headers = {"Content-Type": "application/json", **provider.headers}
-    key = _read_key(provider)
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    body = {"model": model, "messages": messages, "temperature": 0.1}
-    try:
-        response = requests.post(provider.base_url, json=body, headers=headers, timeout=timeout)
-    except requests.RequestException as exc:
-        raise LlmError(f"{provider.name} request failed: {exc}") from exc
-    if response.status_code != 200:
-        snippet = response.text[:180].replace("\n", " ")
-        raise LlmError(f"{provider.name} HTTP {response.status_code}: {snippet}")
-    try:
-        doc = response.json()
-    except (ValueError, json.JSONDecodeError) as exc:
-        raise LlmError(f"{provider.name} returned non-JSON: {exc}") from exc
-    if not isinstance(doc, dict):
-        raise LlmError(f"{provider.name} returned a non-object")
-    return doc
-
-
 def load_roles(path: str | os.PathLike[str] | None = None) -> LlmSettings:
     """Strict boundary parse of llm_roles.json; bad rows fail loudly."""
     roles_path = Path(path or os.environ.get("GEO_LLM_ROLES_PATH", DEFAULT_ROLES_PATH)).expanduser()
@@ -333,6 +293,9 @@ def resolve_chain(
         raise ValueError(f"unknown model role: {role_name!r}")
     free = list(FREE_MODELS)
     paid = [model for model in role_models if model not in FREE_MODELS]
+    # Stable priority sort keeps the measured order while unknown extras trail.
+    rank = {model: index for index, model in enumerate(PRIORITY_PAID)}
+    paid.sort(key=lambda model: rank.get(model, len(PRIORITY_PAID)))
     ordered = [*free, *paid] if free_first else [*paid, *free]
     seen: set[str] = set()
     chain: list[str] = []
