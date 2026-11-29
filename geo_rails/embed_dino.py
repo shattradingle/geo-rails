@@ -82,6 +82,29 @@ def _vector(output: object) -> torch.Tensor:
     return hidden[0, 0]
 
 
+def _encode_one(
+    path: Path,
+    repo: str,
+    processor: AutoImageProcessor,
+    model: torch.nn.Module,
+) -> torch.Tensor:
+    try:
+        with Image.open(path) as image:
+            rgb = image.convert("RGB")
+        inputs = processor(images=rgb, return_tensors="pt")
+        with torch.no_grad():
+            if repo.endswith("StreetCLIP"):
+                # transformers 5 returns a BaseModelOutput, not a bare tensor.
+                output = model.get_image_features(**inputs)
+                pooler = getattr(output, "pooler_output", None)
+                if pooler is None:
+                    raise EmbedError("StreetCLIP returned no pooled vision vector")
+                return pooler[0]
+            return _vector(model(**inputs))
+    except (OSError, UnidentifiedImageError, ValueError) as exc:
+        raise EmbedError(f"cannot embed {path}: {exc}") from exc
+
+
 def embed(
     paths: list[Path],
     model_key: str,
@@ -100,22 +123,7 @@ def embed(
         else:
             pending.append((path, cache))
     for path, cache in pending:
-        try:
-            with Image.open(path) as image:
-                rgb = image.convert("RGB")
-            inputs = processor(images=rgb, return_tensors="pt")
-            with torch.no_grad():
-                if repo.endswith("StreetCLIP"):
-                    # transformers 5 returns a BaseModelOutput, not a bare tensor.
-                    output = model.get_image_features(**inputs)
-                    pooler = getattr(output, "pooler_output", None)
-                    if pooler is None:
-                        raise EmbedError("StreetCLIP returned no pooled vision vector")
-                    vector = pooler[0]
-                else:
-                    vector = _vector(model(**inputs))
-        except (OSError, UnidentifiedImageError, ValueError) as exc:
-            raise EmbedError(f"cannot embed {path}: {exc}") from exc
+        vector = _encode_one(path, repo, processor, model)
         vector = vector / vector.norm().clamp_min(1e-12)
         values = vector.detach().cpu().numpy().astype(np.float32)
         _write_cache(cache, values)

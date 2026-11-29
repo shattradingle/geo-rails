@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -19,6 +19,7 @@ import numpy as np
 
 from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
+from .state import atomic_stream
 
 __all__ = (
     "MEGALOC_FILES", "MegaConfig", "VprError", "VprEmbeddings", "cache_dir", "embed_vpr",
@@ -33,6 +34,8 @@ MEGALOC_FILES = {
     "model.safetensors": f"{HF}/model.safetensors",
 }
 DEFAULT_DIM = 8448
+
+logger = logging.getLogger(__name__)
 
 
 class VprError(RuntimeError):
@@ -92,7 +95,7 @@ def cache_dir(path: str | os.PathLike[str] | None = None) -> Path:
     return Path(os.environ.get("GEO_RAILS_VPR_DIR", default))
 
 
-def _fetch(name: str, url: str, dest: Path, root: Path, timeout: float) -> None:
+def _fetch(name: str, url: str, dest: Path, _root: Path, timeout: float) -> None:
     try:
         import requests
     except ImportError as exc:  # pragma: no cover - zero venv ships requests
@@ -101,18 +104,10 @@ def _fetch(name: str, url: str, dest: Path, root: Path, timeout: float) -> None:
         with requests.get(url, stream=True, timeout=timeout) as resp:
             if resp.status_code != 200:
                 raise VprError(f"MegaLoc download {name} HTTP {resp.status_code}")
-            fd, tmp = tempfile.mkstemp(dir=root, prefix=name, suffix=".part")
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    for chunk in resp.iter_content(chunk_size=1 << 20):
-                        if chunk:
-                            handle.write(chunk)
-                if os.path.getsize(tmp) == 0:
-                    raise VprError(f"MegaLoc download {name} was empty")
-                os.replace(tmp, dest)
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+            atomic_stream(
+                dest, resp.iter_content(chunk_size=1 << 20),
+                error=VprError, label=f"MegaLoc download {name}",
+            )
     except (OSError, requests.RequestException) as exc:
         raise VprError(f"MegaLoc weights unavailable: cannot download {name}: {exc}") from exc
 
@@ -190,8 +185,8 @@ def _run_megaloc(paths: list[Path], exe: Path, root: Path, timeout: float) -> tu
     if cached is not None:
         try:
             return _vectors_from_payload(cached, names)
-        except VprError:
-            pass  # corrupt worker result must not mask the live fallback
+        except VprError as exc:
+            logger.debug("aidet MegaLoc payload unusable; live fallback: %s", exc)
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     cmd = [str(exe), "-m", "geo_rails._vpr_torch", *map(str, paths),
            "--cache-dir", str(root)]
@@ -206,8 +201,8 @@ def _run_dino(paths: list[Path], exe: Path, timeout: float) -> tuple[np.ndarray,
     if cached is not None:
         try:
             return _vectors_from_payload(cached, names)
-        except VprError:
-            pass
+        except VprError as exc:
+            logger.debug("aidet DINO payload unusable; live fallback: %s", exc)
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     cmd = [str(exe), "-m", "geo_rails.embed_dino", *map(str, paths),
            "--model", "dinov2", "--offline"]

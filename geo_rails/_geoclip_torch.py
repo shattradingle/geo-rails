@@ -26,7 +26,7 @@ from ._geoclip_assets import (
     image_features_path,
     load_gallery,
 )
-from ._geoclip_types import GeoClipResult, Prediction
+from ._geoclip_types import GeoClipResult
 
 
 class GaussianRFF(nn.Module):
@@ -210,7 +210,7 @@ def predict_local(
     candidates: int = 200,
     model: Any = None,
 ) -> GeoClipResult:
-    from .geoclip import cluster_hotspots
+    from .geoclip import _result_from_probs
 
     started = time.monotonic()
     coords = load_gallery(root)
@@ -226,17 +226,8 @@ def predict_local(
         logits = model.logit_scale.exp() * (image_features @ gallery_features_.T)
         probs = logits.softmax(dim=-1)[0].cpu().numpy()
     chosen = np.argsort(-probs, kind="stable")[: max(candidates, top_k)]
-    predictions = tuple(
-        Prediction(float(coords[i, 0]), float(coords[i, 1]), float(probs[i]))
-        for i in chosen[:top_k]
-    )
-    hotspots = cluster_hotspots(
-        coords[chosen], probs[chosen], radius_km=radius_km, top_k=top_k
-    )
-    return GeoClipResult(
-        str(image_path),
-        "in-process",
-        time.monotonic() - started,
-        predictions,
-        hotspots,
+    return _result_from_probs(
+        image_path, coords, probs, chosen,
+        backend="in-process", started=started, top_k=top_k,
+        radius_km=radius_km,
     )

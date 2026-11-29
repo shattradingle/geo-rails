@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,8 @@ from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
 from .board import Board, render_proof
 from .state import atomic_json
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -103,26 +106,32 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
     return [system, {"role": "user", "content": text}], images
 
 
+def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
+    try:
+        return dispatch(action.action, action.args, ctx)
+    except (OSError, ValueError, RuntimeError, LookupError, TypeError) as exc:
+        logger.warning("action %s raised %s: %s", action.action, type(exc).__name__, exc)
+        return ToolResult(action.action, False, {"error": f"{type(exc).__name__}: {exc}"})
+
+
 def _execute(actions: list[Action], ctx: ToolContext) -> list[ToolResult]:
     if len(actions) == 1:
-        return [dispatch(actions[0].action, actions[0].args, ctx)]
-    # Board methods hold their own lock, so only the network/torch waits overlap.
+        return [_safe_dispatch(actions[0], ctx)]
+    # Board methods hold their own lock; _safe_dispatch keeps trace synced on sibling error.
     with ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS) as pool:
-        futures = [
-            pool.submit(dispatch, action.action, action.args, ctx)
-            for action in actions
-        ]
+        futures = [pool.submit(_safe_dispatch, action, ctx) for action in actions]
         return [future.result() for future in futures]
 
 
 def _run_turn(session: LlmSession, media: MediaInfo, context: str | None,
               board: Board, ctx: ToolContext, step: int, max_steps: int,
-              history: list[dict[str, Any]], last: dict[str, Any] | None,
-              artifacts: list[str]) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
+              budget: int, history: list[dict[str, Any]],
+              last: dict[str, Any] | None, artifacts: list[str]
+              ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
     messages, images = _messages(media, context, board, step, max_steps, history,
                                  last, artifacts)
     doc = session.ask_json(messages, images)
-    actions = parse_actions(doc)
+    actions = parse_actions(doc)[:budget]
     results = _execute(actions, ctx)
     return actions, results, [result.to_dict() for result in results]
 
@@ -167,8 +176,8 @@ def _render_proof(media: MediaInfo, out: Path, gate: dict[str, Any],
             render_proof(media.query_image, artifact, out,
                                f"{gate['tier']} proof", metrics)
             return str(out)
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            logger.debug("proof render failed for %s; summary sheet: %s", artifact, exc)
     lines = [f"{key}: {value}" for key, value in metrics.items()]
     _summary_sheet(Path(media.query_image), out, f"{gate['tier']} proof", lines)
     return str(out)
@@ -195,10 +204,12 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     artifacts: list[str] = []
     llm_error = ""
     for step in range(max_steps):
+        if len(trace) >= max_steps:
+            break
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
-                history, last, artifacts)
+                max_steps - len(trace), history, last, artifacts)
         except (LlmError, ValueError) as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -213,7 +224,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         board.save()
         if any(action.action == "finish" for action in actions):
             break
-    proposed_id, tier, finish_summary = _proposal(trace, True)
+    proposed_id, tier, finish_summary = _proposal(trace, not llm_error)
     gate = enforce_proof_gate(board, trace, proposed_id, tier)
     proof = _render_proof(media, root / "proof.png", gate,
                           finish_summary or str(gate["reasons"]))

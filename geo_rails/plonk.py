@@ -11,9 +11,7 @@ import importlib.util
 import json
 import math
 import os
-import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,14 +21,14 @@ import numpy as np
 from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
 from ._geoclip_types import Hotspot
-from .geoclip import cluster_hotspots
+from .geoclip import cluster_hotspots, run_worker
+from .state import atomic_stream
 
 __all__ = (
     "PLONK_WEIGHTS", "PlonkResult", "cache_dir", "ensure_weights", "euler_step",
     "predict_plonk", "project_sphere", "sample_to_latlon", "scheduler_gammas",
 )
 
-ROOT = Path(__file__).resolve().parents[1]
 REPO = "nicolas-dufour/PLONK_OSV_5M"
 HF = f"https://huggingface.co/{REPO}/resolve/main"
 PLONK_WEIGHTS = {"model.safetensors": f"{HF}/model.safetensors", "config.json": f"{HF}/config.json"}
@@ -65,7 +63,7 @@ def cache_dir(path: str | os.PathLike[str] | None = None) -> Path:
     return Path(os.environ.get("GEO_RAILS_PLONK_DIR", default))
 
 
-def _download(name: str, dest: Path, root: Path, timeout: float) -> None:
+def _download(name: str, dest: Path, _root: Path, timeout: float) -> None:
     try:
         import requests
     except ImportError as exc:  # pragma: no cover - zero venv ships requests
@@ -74,18 +72,10 @@ def _download(name: str, dest: Path, root: Path, timeout: float) -> None:
         with requests.get(PLONK_WEIGHTS[name], stream=True, timeout=timeout) as resp:
             if resp.status_code != 200:
                 raise RuntimeError(f"PLONK download {name} HTTP {resp.status_code}")
-            fd, tmp = tempfile.mkstemp(dir=root, prefix=name, suffix=".part")
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    for chunk in resp.iter_content(chunk_size=1 << 20):
-                        if chunk:
-                            handle.write(chunk)
-                if os.path.getsize(tmp) == 0:
-                    raise RuntimeError(f"PLONK download {name} was empty")
-                os.replace(tmp, dest)
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+            atomic_stream(
+                dest, resp.iter_content(chunk_size=1 << 20),
+                error=RuntimeError, label=f"PLONK download {name}",
+            )
     except (OSError, requests.RequestException) as exc:
         raise RuntimeError(f"PLONK weights unavailable: cannot download {name}: {exc}") from exc
 
@@ -230,17 +220,8 @@ def predict_plonk(
         "--num-samples", str(num_samples), "--num-steps", str(num_steps),
         "--offline",
     ]
-    env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
-    try:
-        proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout,
-            cwd=ROOT, env=env, check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f"PLONK worker exceeded {timeout}s") from exc
-    if proc.returncode != 0:
-        raise RuntimeError(f"PLONK worker rc={proc.returncode}: {proc.stderr.strip()[-300:]}")
-    samples, backend, _ = _parse_worker(proc.stdout)
+    stdout = run_worker(cmd, timeout=timeout, label="PLONK")
+    samples, backend, _ = _parse_worker(stdout)
     weights = np.full(len(samples), 1.0 / len(samples))
     hotspots = cluster_hotspots(samples, weights, radius_km=radius_km, top_k=top_k)
     return PlonkResult(str(image_path), backend, round(time.monotonic() - started, 2), samples, hotspots)

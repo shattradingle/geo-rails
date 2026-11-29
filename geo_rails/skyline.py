@@ -251,6 +251,22 @@ def _night_edge(gradient: np.ndarray, column: int, height: int) -> int:
     return int(np.argmax(gradient[:limit, column]))
 
 
+def _photo_edge(
+    sky: np.ndarray, gradient: np.ndarray, column: int, height: int, night: bool
+) -> int:
+    if night:
+        return _night_edge(gradient, column, height)
+    column_sky = sky[:, max(0, column - 1) : column + 2].mean(axis=1) > 0.5
+    ground_rows = np.flatnonzero(~column_sky)
+    if not ground_rows.size:
+        return 0
+    edge = int(ground_rows[0])
+    for candidate in ground_rows:
+        if candidate + 2 < height and not column_sky[candidate : candidate + 3].any():
+            return int(candidate)
+    return edge
+
+
 def extract_photo_ridge(image_path: str, n_samples: int = 120) -> np.ndarray:
     """Normalized 0..1 skyline height per sampled column (0 ground, 1 top)."""
     if not isinstance(n_samples, int) or n_samples < 2:
@@ -268,18 +284,7 @@ def extract_photo_ridge(image_path: str, n_samples: int = 120) -> np.ndarray:
     columns = np.linspace(0, width - 1, n_samples).round().astype(int)
     rows = np.zeros(n_samples, dtype=np.float64)
     for index, column in enumerate(columns):
-        if night:
-            edge = _night_edge(gradient, column, height)
-        else:
-            column_sky = sky[:, max(0, column - 1) : column + 2].mean(axis=1) > 0.5
-            ground_rows = np.flatnonzero(~column_sky)
-            edge = 0
-            if ground_rows.size:
-                edge = int(ground_rows[0])
-                for candidate in ground_rows:
-                    if candidate + 2 < height and not column_sky[candidate : candidate + 3].any():
-                        edge = int(candidate)
-                        break
+        edge = _photo_edge(sky, gradient, column, height, night)
         low = max(0, edge - 12)
         high = min(height, edge + 13)
         if high > low:

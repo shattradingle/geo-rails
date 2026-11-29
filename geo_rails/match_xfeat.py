@@ -12,7 +12,6 @@ import math
 import os
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +20,7 @@ import numpy as np
 
 from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
+from .state import atomic_stream
 
 __all__ = (
     "XFEAT_FILES", "ScreenError", "ScreenResult", "cache_dir", "ensure_assets",
@@ -62,7 +62,7 @@ def cache_dir(path: str | os.PathLike[str] | None = None) -> Path:
     return Path(os.environ.get("GEO_RAILS_XFEAT_DIR", default))
 
 
-def _fetch(name: str, url: str, dest: Path, root: Path, timeout: float) -> None:
+def _fetch(name: str, url: str, dest: Path, _root: Path, timeout: float) -> None:
     try:
         import requests
     except ImportError as exc:  # pragma: no cover - zero venv ships requests
@@ -71,18 +71,10 @@ def _fetch(name: str, url: str, dest: Path, root: Path, timeout: float) -> None:
         with requests.get(url, stream=True, timeout=timeout) as resp:
             if resp.status_code != 200:
                 raise ScreenError(f"XFeat download {name} HTTP {resp.status_code}")
-            fd, tmp = tempfile.mkstemp(dir=root, prefix=name, suffix=".part")
-            try:
-                with os.fdopen(fd, "wb") as handle:
-                    for chunk in resp.iter_content(chunk_size=1 << 20):
-                        if chunk:
-                            handle.write(chunk)
-                if os.path.getsize(tmp) == 0:
-                    raise ScreenError(f"XFeat download {name} was empty")
-                os.replace(tmp, dest)
-            finally:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
+            atomic_stream(
+                dest, resp.iter_content(chunk_size=1 << 20),
+                error=ScreenError, label=f"XFeat download {name}",
+            )
     except (OSError, requests.RequestException) as exc:
         raise ScreenError(f"XFeat assets unavailable: cannot download {name}: {exc}") from exc
 

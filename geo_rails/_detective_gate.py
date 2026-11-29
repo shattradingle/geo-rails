@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from . import geo_math
@@ -12,6 +13,13 @@ BRIEF_NEAR_M = 150.0
 RING_TOOLS = frozenset({"overpass_ring", "sat_scan", "skyline", "geoclip",
                         "plonk", "nominatim", "street", "add_hypothesis"})
 CONFIRMED, RING, ABSTAIN = "CONFIRMED", "RING", "ABSTAIN"
+
+
+def _finite_num(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    num = float(value)
+    return num if math.isfinite(num) else None
 
 
 def _active(board: Board) -> list[Candidate]:
@@ -39,10 +47,12 @@ def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, st
             continue
         if args.get("candidate_id") != cand.id:
             continue
-        inliers = int(result.get("inliers") or 0)
+        inliers = _finite_num(result.get("inliers"))
+        if inliers is None:
+            continue
         decision = str(result.get("decision") or "")
         artifact = result.get("artifact_image")
-        if decision == "LOCK" or inliers >= 25:
+        if inliers >= 25 or (decision == "LOCK" and inliers >= 12):
             return True, str(artifact) if artifact else None
     return False, None
 
@@ -60,12 +70,14 @@ def _pose_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str
         solved = result.get("solved")
         if not isinstance(solved, dict):
             continue
-        error = solved.get("error_radius_m")
-        lat, lon = solved.get("lat"), solved.get("lon")
-        if not isinstance(error, int | float) or float(error) > 50.0:
+        error = _finite_num(solved.get("error_radius_m"))
+        lat, lon = _finite_num(solved.get("lat")), _finite_num(solved.get("lon"))
+        if error is None or not (0.0 <= error <= 50.0):
             continue
-        if (isinstance(lat, int | float) and isinstance(lon, int | float)
-                and geo_math.distance_m(cand.lat, cand.lon, float(lat), float(lon)) > NEAR_M):
+        if lat is None or lon is None:
+            continue
+        dist = geo_math.distance_m(cand.lat, cand.lon, lat, lon)
+        if not math.isfinite(dist) or dist > NEAR_M:
             continue
         return True, None
     return False, None

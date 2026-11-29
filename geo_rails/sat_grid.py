@@ -265,18 +265,10 @@ def _cells(
 
 
 def _write_png(path: Path, image: np.ndarray) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    ok, encoded = cv2.imencode(".png", image)
-    if not ok:
-        raise SatGridError(f"PNG encode failed: {path}")
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".png", dir=path.parent)
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(encoded.tobytes())
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        satellite.write_png(path, image)
+    except satellite.SatelliteError as exc:
+        raise SatGridError(f"PNG encode failed: {path}") from exc
 
 
 def _safe_name(lat: float, lon: float) -> str:

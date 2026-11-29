@@ -160,7 +160,7 @@ def _raster_stddev(image: np.ndarray) -> float:
     return float(np.std(gray))
 
 
-def _write_png(path: Path, image: np.ndarray) -> None:
+def write_png(path: Path, image: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     ok, encoded = cv2.imencode(".png", image)
     if not ok:
@@ -242,8 +242,8 @@ def _stitch_level(
     name = _safe_name(lat, lon)
     clean_path = root / f"sat_{name}_z{level}.png"
     marked_path = root / f"sat_{name}_z{level}_annotated.png"
-    _write_png(clean_path, clean)
-    _write_png(marked_path, annotate(clean, lat, lon, level, heading))
+    write_png(clean_path, clean)
+    write_png(marked_path, annotate(clean, lat, lon, level, heading))
     height, width = clean.shape[:2]
     return SatResult(
         lat,
