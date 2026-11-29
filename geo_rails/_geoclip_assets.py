@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import os
-import tempfile
 from pathlib import Path
 
 import numpy as np
+
+from .state import atomic_stream
 
 try:
     import requests
@@ -38,40 +39,37 @@ def cache_dir(path: str | os.PathLike[str] | None = None) -> Path:
     )
 
 
+def _cached(path: Path) -> bool:
+    return path.is_file() and path.stat().st_size > 0
+
+
+def _fetch_asset(name: str, url: str, dest: Path, _root: Path, timeout: float) -> None:
+    try:
+        with requests.get(url, stream=True, timeout=timeout) as resp:
+            if resp.status_code != 200:
+                raise RuntimeError(f"GeoCLIP download {name} HTTP {resp.status_code}")
+            atomic_stream(
+                dest, resp.iter_content(chunk_size=1 << 20),
+                error=RuntimeError, label=f"GeoCLIP download {name}",
+            )
+    except requests.RequestException as exc:
+        raise RuntimeError(
+            f"GeoCLIP weights unavailable offline; cannot download {name}: {exc}"
+        ) from exc
+
+
 def ensure_weights(
     path: str | os.PathLike[str] | None = None, *, timeout: float = 20.0
 ) -> Path:
     """Download the four official files atomically; raise clearly when offline."""
     root = cache_dir(path)
     root.mkdir(parents=True, exist_ok=True)
-    for name, url in ASSETS.items():
-        dest = root / name
-        if dest.is_file() and dest.stat().st_size > 0:
-            continue
-        if requests is None:
-            raise RuntimeError("GeoCLIP weights unavailable offline; requests missing")
-        try:
-            with requests.get(url, stream=True, timeout=timeout) as resp:
-                if resp.status_code != 200:
-                    raise RuntimeError(
-                        f"GeoCLIP download {name} HTTP {resp.status_code}"
-                    )
-                fd, tmp = tempfile.mkstemp(dir=root, prefix=name, suffix=".part")
-                try:
-                    with os.fdopen(fd, "wb") as fh:
-                        for chunk in resp.iter_content(chunk_size=1 << 20):
-                            if chunk:
-                                fh.write(chunk)
-                    if os.path.getsize(tmp) == 0:
-                        raise RuntimeError(f"GeoCLIP download {name} was empty")
-                    os.replace(tmp, dest)
-                finally:
-                    if os.path.exists(tmp):
-                        os.unlink(tmp)
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                f"GeoCLIP weights unavailable offline; cannot download {name}: {exc}"
-            ) from exc
+    pending = [(name, url) for name, url in ASSETS.items()
+               if not _cached(root / name)]
+    if pending and requests is None:
+        raise RuntimeError("GeoCLIP weights unavailable offline; requests missing")
+    for name, url in pending:
+        _fetch_asset(name, url, root / name, root, timeout)
     return root
 
 

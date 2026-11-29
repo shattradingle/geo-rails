@@ -1,10 +1,11 @@
-"""Atomic JSON state writes shared by the CLI and the loop runner."""
+"""Atomic state and stream writes shared by the CLI, loop and downloaders."""
 
 from __future__ import annotations
 
 import json
 import os
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 
 
@@ -15,6 +16,28 @@ def atomic_json(path: Path, payload: object) -> None:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle, indent=2)
         os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def atomic_stream(
+    dest: Path,
+    chunks: Iterable[bytes],
+    *,
+    error: type[Exception],
+    label: str,
+) -> None:
+    """Write a downloaded stream atomically; an empty payload is a hard error."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{dest.stem}.", suffix=".part", dir=dest.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            for chunk in chunks:
+                handle.write(chunk)
+        if os.path.getsize(tmp) == 0:
+            raise error(f"{label} was empty")
+        os.replace(tmp, dest)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)

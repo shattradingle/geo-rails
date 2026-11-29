@@ -161,9 +161,24 @@ def cluster_hotspots(
     hotspots.sort(key=lambda h: (-h.probability, -h.count))
     return tuple(hotspots[:top_k])
 
-def _torch_components() -> dict[str, Any]:
-    from ._geoclip_torch import COMPONENTS
+def _result_from_probs(image_path: str | os.PathLike[str], coords: np.ndarray,
+                       probs: np.ndarray, chosen: np.ndarray, *,
+                       backend: str, started: float, top_k: int,
+                       radius_km: float) -> GeoClipResult:
+    predictions = tuple(
+        Prediction(float(coords[i, 0]), float(coords[i, 1]), float(probs[i]))
+        for i in chosen[:top_k]
+    )
+    hotspots = cluster_hotspots(
+        coords[chosen], probs[chosen], radius_km=radius_km, top_k=top_k
+    )
+    return GeoClipResult(str(image_path), backend, time.monotonic() - started,
+                         predictions, hotspots)
 
+
+def _torch_components() -> dict[str, Any]:
+    """Expose the aidet-venv torch stack for the determinism regression test."""
+    from ._geoclip_torch import COMPONENTS
     return COMPONENTS
 
 def _cached_inference(
@@ -189,26 +204,12 @@ def _cached_inference(
     probs = np.exp(logits)
     probs /= probs.sum()
     chosen = np.argsort(-probs, kind="stable")[: max(DEFAULT_CANDIDATES, top_k)]
-    predictions = tuple(
-        Prediction(float(coords[i, 0]), float(coords[i, 1]), float(probs[i]))
-        for i in chosen[:top_k]
-    )
-    hotspots = cluster_hotspots(
-        coords[chosen], probs[chosen], radius_km=radius_km, top_k=top_k
-    )
-    return GeoClipResult(
-        str(image_path),
-        "cached-npy",
-        time.monotonic() - started,
-        predictions,
-        hotspots,
-    )
+    return _result_from_probs(image_path, coords, probs, chosen, backend="cached-npy",
+                              started=started, top_k=top_k, radius_km=radius_km)
 
 def _local_stack() -> bool:
-    return all(
-        importlib.util.find_spec(name) is not None
-        for name in ("torch", "transformers", "PIL")
-    )
+    return all(importlib.util.find_spec(name) is not None
+               for name in ("torch", "transformers", "PIL"))
 
 def _infer_local(
     image_path: str | os.PathLike[str], top_k: int, radius_km: float, root: Path
@@ -240,6 +241,20 @@ def _predict_worker(
                          round(time.monotonic() - started, 2),
                          result.predictions[:top_k],
                          result.hotspots[:top_k])
+
+def run_worker(cmd: list[str], *, timeout: float, label: str) -> str:
+    """Run a one-shot aidet worker; return stdout or raise a labelled error."""
+    env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              cwd=ROOT, env=env, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(f"{label} worker exceeded {timeout}s") from exc
+    if proc.returncode != 0:
+        raise RuntimeError(f"{label} worker rc={proc.returncode}: "
+                           f"{proc.stderr.strip()[-300:]}")
+    return proc.stdout
+
 
 def predict_geoclip(
     image_path: str | os.PathLike[str],
@@ -273,19 +288,9 @@ def predict_geoclip(
             "--top-k", str(top_k), "--radius-km", str(radius_km),
             "--json", "--worker", "--cache-dir", str(root),
         ]
-        env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
-        try:
-            proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout,
-                cwd=ROOT, env=env, check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise TimeoutError(f"geoclip worker exceeded {timeout}s") from exc
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"geoclip worker rc={proc.returncode}: {proc.stderr.strip()[-300:]}"
-            )
-        result = parse_worker_output(proc.stdout)
+        result = parse_worker_output(
+            run_worker(cmd, timeout=timeout, label="geoclip")
+        )
         return GeoClipResult(
             result.image,
             "aidet-subprocess",

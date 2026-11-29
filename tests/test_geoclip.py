@@ -254,6 +254,25 @@ def test_ensure_weights_http_error_leaves_no_partial(tmp_path, monkeypatch):
     assert list(tmp_path.glob("*.part")) == []
 
 
+def test_ensure_weights_rejects_empty_download(tmp_path, monkeypatch):
+    class Reply:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def iter_content(self, chunk_size):
+            return iter(())
+
+    monkeypatch.setattr(_geoclip_assets.requests, "get", lambda *_a, **_k: Reply())
+    with pytest.raises(RuntimeError, match="was empty"):
+        geoclip.ensure_weights(tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
 def test_load_gallery_rejects_malformed_csv(tmp_path, monkeypatch):
     (tmp_path / "coordinates_100K.csv").write_text("LAT,LON\n1,2,3\n")
     monkeypatch.setattr(_geoclip_assets, "ensure_weights", lambda _p: tmp_path)

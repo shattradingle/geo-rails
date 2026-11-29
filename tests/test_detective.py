@@ -610,3 +610,86 @@ def test_batch_rejects_finish_and_oversize(tmp_path: Path, photo: Path,
     assert "finish cannot be batched" in payload["error"]
     with pytest.raises(ValueError, match="too many actions"):
         detective.parse_actions({"actions": [{"action": "crop", "args": {}}] * 4})
+
+
+def test_batched_turns_never_exceed_max_steps(tmp_path: Path, photo: Path,
+                                              settings: LlmSettings,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    batch = json.dumps({"actions": [
+        {"action": "crop", "args": {"box": [0.1, 0.1, 0.3, 0.3]}},
+        {"action": "nominatim", "args": {"query": "x"}},
+        {"action": "crop", "args": {"box": [0.2, 0.2, 0.4, 0.4]}},
+    ]})
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "over"), llm_fn=lambda _m, **_: batch,
+        settings=settings, max_steps=4,
+    )
+    assert payload["steps"] == 4
+    assert len(payload["trace"]) == 4
+    assert "error" not in payload
+
+
+def test_batch_larger_than_total_budget_truncates_cleanly(
+    tmp_path: Path, photo: Path, settings: LlmSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    batch = json.dumps({"actions": [
+        {"action": "crop", "args": {"box": [0.1, 0.1, 0.3, 0.3]}},
+        {"action": "nominatim", "args": {"query": "x"}},
+        {"action": "crop", "args": {"box": [0.2, 0.2, 0.4, 0.4]}},
+    ]})
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "cap"), llm_fn=lambda _m, **_: batch,
+        settings=settings, max_steps=2,
+    )
+    assert payload["steps"] == 2
+    assert [entry["action"] for entry in payload["trace"]] == ["crop", "nominatim"]
+    assert "error" not in payload
+
+
+def test_proof_gate_rejects_nan_bool_and_zero_inlier_lock(tmp_path: Path) -> None:
+    board = Board(tmp_path / "board.json")
+    cid = "h01"
+    board.add_candidate(cid, "Target", 51.5, -0.07, 1.0)
+    landmarks = [{"x": 0.1, "y": 0.2, "lat": 51.5, "lon": -0.07}] * 4
+    for bad_solved in [
+        {"error_radius_m": float("nan"), "lat": 51.5, "lon": -0.07},
+        {"error_radius_m": True, "lat": 51.5, "lon": -0.07},
+        {"error_radius_m": 10.0, "lat": float("nan"), "lon": -0.07},
+        {"error_radius_m": 10.0, "lat": None, "lon": None},
+        {"error_radius_m": -5.0, "lat": 51.5, "lon": -0.07},
+    ]:
+        trace = [{"action": "pose", "ok": True, "args": {"landmarks": landmarks},
+                  "result": {"solved": bad_solved}}]
+        gate = enforce_proof_gate(board, trace, cid, "CONFIRMED")
+        assert gate["tier"] != "CONFIRMED", bad_solved
+    lock_zero = [{"action": "match", "ok": True, "args": {"candidate_id": cid},
+                  "result": {"decision": "LOCK", "inliers": 0}}]
+    assert enforce_proof_gate(board, lock_zero, cid, "CONFIRMED")["tier"] != "CONFIRMED"
+
+
+def test_parallel_batch_sibling_crash_preserves_trace(
+    tmp_path: Path, photo: Path, settings: LlmSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def flaky_dispatch(name: str, args: dict, ctx: ToolContext) -> ToolResult:
+        if name == "nominatim":
+            raise RuntimeError("boom")
+        return ToolResult(name, True, {"ok": True})
+
+    monkeypatch.setattr(detective, "dispatch", flaky_dispatch)
+    batch = json.dumps({"actions": [
+        {"action": "crop", "args": {"box": [0.1, 0.1, 0.3, 0.3]}},
+        {"action": "nominatim", "args": {"query": "x"}},
+    ]})
+    turns = iter([batch, json.dumps({"action": "finish", "args": {"proposed_tier": "ABSTAIN"}})])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "crash"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=4,
+    )
+    assert "error" not in payload
+    assert [(e["action"], e["ok"]) for e in payload["trace"][:2]] == [
+        ("crop", True), ("nominatim", False),
+    ]
