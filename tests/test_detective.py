@@ -514,3 +514,99 @@ def test_sat_scan_caps_grid_at_25_cells(ctx: ToolContext,
     assert result.payload["effective_zoom"] == 15
     assert scans == [(15, 25)]
     assert stitched == [15]
+
+
+def test_cooldown_persists_and_is_skipped(settings: LlmSettings,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    llm_io.record_failure("freellmapi/gemini-3.8-flash")
+    assert llm_io.cooldown_path().is_file()
+    assert llm_io.cooled_down("freellmapi/gemini-3.8-flash")
+    called: list[str] = []
+
+    def fake_chat(_settings, model_id, _messages, _timeout):
+        called.append(model_id)
+        return reply(action("finish", proposed_tier="ABSTAIN"))
+
+    monkeypatch.setattr(llm_mod, "http_chat", fake_chat)
+    session = LlmSession(settings, "vision", True)
+    session.ask_json([{"role": "user", "content": "go"}])
+    assert called
+    assert "freellmapi/gemini-3.8-flash" not in called
+
+
+def test_all_cooled_free_models_are_tried_anyway(settings: LlmSettings,
+                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    for model_id in ("freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash"):
+        llm_io.record_failure(model_id)
+    called: list[str] = []
+
+    def fake_chat(_settings, model_id, _messages, _timeout):
+        called.append(model_id)
+        return reply(action("finish", proposed_tier="ABSTAIN"))
+
+    monkeypatch.setattr(llm_mod, "http_chat", fake_chat)
+    session = LlmSession(settings, "other", True)
+    session.ask_json([{"role": "user", "content": "go"}])
+    assert called[0] == "freellmapi/gemini-3.8-flash"
+
+
+def test_429_records_cooldown(settings: LlmSettings,
+                              monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_io.requests, "post",
+                        lambda *_a, **_k: _FakeResponse(429, "rate limited"))
+    with pytest.raises(LlmError):
+        llm_io.http_chat(settings, "freellmapi/glm-5.3-flash", [], 30.0)
+    assert llm_io.cooled_down("freellmapi/glm-5.3-flash")
+
+
+def test_batch_actions_run_concurrently(tmp_path: Path, photo: Path,
+                                        settings: LlmSettings,
+                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time as clock
+
+    active = {"now": 0, "peak": 0}
+    guard = threading.Lock()
+
+    def fake(name: str, raw: dict, ctx: ToolContext) -> ToolResult:
+        with guard:
+            active["now"] += 1
+            active["peak"] = max(active["peak"], active["now"])
+        clock.sleep(0.15)
+        with guard:
+            active["now"] -= 1
+        return ToolResult(name, True, {"action": name}, (str(ctx.query_image),))
+
+    monkeypatch.setattr(detective, "dispatch", fake)
+    batch = json.dumps({"thought": "independent lookups", "actions": [
+        {"action": "crop", "args": {"box": [0.1, 0.1, 0.3, 0.3], "label": "tower"}},
+        {"action": "nominatim", "args": {"query": "Vilnius TV Tower"}},
+        {"action": "plonk", "args": {"image": "query"}},
+    ]})
+    turns = iter([batch, action("finish", proposed_tier="ABSTAIN")])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "batch"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=4,
+    )
+    assert payload["steps"] == 4
+    assert [entry["action"] for entry in payload["trace"]] == [
+        "crop", "nominatim", "plonk", "finish",
+    ]
+    assert active["peak"] == 3
+
+
+def test_batch_rejects_finish_and_oversize(tmp_path: Path, photo: Path,
+                                           settings: LlmSettings,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    bad = json.dumps({"actions": [
+        {"action": "finish", "args": {"proposed_tier": "ABSTAIN"}},
+        {"action": "crop", "args": {"box": [0.1, 0.1, 0.3, 0.3]}},
+    ]})
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "bad"), llm_fn=lambda _m, **_: bad,
+        settings=settings, max_steps=2,
+    )
+    assert "finish cannot be batched" in payload["error"]
+    with pytest.raises(ValueError, match="too many actions"):
+        detective.parse_actions({"actions": [{"action": "crop", "args": {}}] * 4})

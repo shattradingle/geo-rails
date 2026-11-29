@@ -11,6 +11,7 @@ import contextlib
 import os
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -286,6 +287,45 @@ def search(
                 browser.close()
     except (PlaywrightError, PlaywrightTimeoutError, OSError) as exc:
         raise ReverseError(f"{config.name} reverse search failed: {exc}") from exc
+
+
+def aggregate_hits(
+    items: Iterable[dict[str, Any]], limit: int = MAX_HITS
+) -> list[dict[str, str]]:
+    """Merge engine rows into one URL-deduped list for the detective."""
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        url = item.get("url")
+        title = item.get("title")
+        if not isinstance(url, str) or not isinstance(title, str):
+            continue
+        if not url.startswith(("http://", "https://")) or url in seen:
+            continue
+        seen.add(url)
+        snippet = item.get("snippet")
+        engine = item.get("engine")
+        merged.append({
+            "title": title[:300],
+            "url": url,
+            "snippet": snippet[:500] if isinstance(snippet, str) else "",
+            "engine": engine if isinstance(engine, str) else "unknown",
+        })
+        if len(merged) >= limit:
+            break
+    return merged
+
+
+def yandex_reverse(image_path: str | os.PathLike[str], timeout: float = 15.0) -> Any:
+    """Public direct-HTTP Yandex entry (delegates to the pure parser module)."""
+    from ._reverse_engines import yandex_reverse as _yandex
+    return _yandex(image_path, timeout=timeout)
+
+
+def lens_reverse(image_path: str | os.PathLike[str], timeout: float = 15.0) -> Any:
+    """Public direct-HTTP Google Lens entry."""
+    from ._reverse_engines import lens_reverse as _lens
+    return _lens(image_path, timeout=timeout)
 
 
 def search_all(

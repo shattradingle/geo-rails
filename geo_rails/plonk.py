@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ._aidet_client import call_aidet
 from ._geoclip_assets import AIDET_PYTHON
 from ._geoclip_types import Hotspot
 from .geoclip import cluster_hotspots
@@ -141,14 +142,7 @@ def scheduler_gammas(num_steps: int) -> np.ndarray:
     return np.clip(raw / (v_end - v_start), 1e-9, 1.0)
 
 
-def _parse_worker(stdout: str) -> tuple[np.ndarray, str, float]:
-    lines = [line for line in stdout.splitlines() if line.strip()]
-    if not lines:
-        raise ValueError("PLONK worker printed nothing")
-    try:
-        payload = json.loads(lines[-1])
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"PLONK worker output not JSON: {exc}") from exc
+def _parse_payload(payload: object) -> tuple[np.ndarray, str, float]:
     if not isinstance(payload, dict):
         raise TypeError("PLONK worker payload is not an object")
     raw = payload.get("samples")
@@ -163,6 +157,17 @@ def _parse_worker(stdout: str) -> tuple[np.ndarray, str, float]:
     if isinstance(latency, bool) or not isinstance(latency, (int, float)):
         raise TypeError("PLONK latency is not numeric")
     return samples, str(payload.get("backend", "aidet-plonk")), float(latency)
+
+
+def _parse_worker(stdout: str) -> tuple[np.ndarray, str, float]:
+    lines = [line for line in stdout.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError("PLONK worker printed nothing")
+    try:
+        payload = json.loads(lines[-1])
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"PLONK worker output not JSON: {exc}") from exc
+    return _parse_payload(payload)
 
 
 def _local_stack() -> bool:
@@ -194,6 +199,31 @@ def predict_plonk(
     exe = Path(python_exe or AIDET_PYTHON)
     if not exe.is_file():
         raise FileNotFoundError(f"aidet interpreter missing: {exe}")
+    started = time.monotonic()
+    cached = call_aidet(
+        "plonk",
+        {
+            "image": str(image_path),
+            "weights_dir": str(root),
+            "num_samples": num_samples,
+            "num_steps": num_steps,
+            "seed": 0,
+        },
+        timeout=timeout,
+    )
+    if cached is not None:
+        try:
+            samples, backend, _ = _parse_payload(cached)
+            weights = np.full(len(samples), 1.0 / len(samples))
+            hotspots = cluster_hotspots(
+                samples, weights, radius_km=radius_km, top_k=top_k
+            )
+            return PlonkResult(
+                str(image_path), backend,
+                round(time.monotonic() - started, 2), samples, hotspots,
+            )
+        except (TypeError, ValueError):
+            pass  # transport succeeded but the payload was bad; use subprocess
     cmd = [
         str(exe), "-m", "geo_rails._plonk_torch", str(image_path),
         "--weights", str(root / "model.safetensors"),
@@ -201,7 +231,6 @@ def predict_plonk(
         "--offline",
     ]
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
-    started = time.monotonic()
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,

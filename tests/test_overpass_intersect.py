@@ -1,0 +1,205 @@
+import json
+
+import pytest
+import requests
+
+from geo_rails import geo_math, overpass, overpass_intersect
+from geo_rails._detective_tools import ToolContext, dispatch
+from geo_rails.board import Board
+
+
+def _point(anchor_lat, anchor_lon, bearing, km):
+    return geo_math.step_along_bearing(anchor_lat, anchor_lon, bearing, km * 1000)
+
+
+def _body(points, tag="building"):
+    elements = [
+        {"type": "node", "id": index + 1, "lat": lat, "lon": lon,
+         "tags": {tag: "industrial", "name": f"hit {index + 1}"}}
+        for index, (lat, lon) in enumerate(points)
+    ]
+    return json.dumps({"elements": elements}).encode()
+
+
+def _fetch_for(body):
+    def fetch(_url, _query, _timeout):
+        return 200, body, 0.1
+
+    return fetch
+
+
+def test_build_query_chains_around_sets():
+    query = overpass_intersect.build_query(
+        54.6, 25.2,
+        ["building=industrial|warehouse", "landuse=forest|natural=wood"],
+        200.0, 15.0, 25.0,
+    )
+    assert "[out:json][timeout:25];" in query
+    assert '(around:15000,54.6,25.2)->.a;' in query
+    assert '["building"="industrial"]' in query
+    assert '["building"="warehouse"]' in query
+    assert '(around.a:200)->.b;' in query
+    assert "nwr.a(around.b:200);" in query
+    assert "out center 200;" in query
+
+
+def test_build_query_three_features_intersects_all():
+    query = overpass_intersect.build_query(
+        54.6, 25.2,
+        ["building=industrial", "landuse=forest", "man_made=tower"],
+        150.0, 10.0, 25.0,
+    )
+    assert "(around.a:150)->.b;" in query
+    assert "(around.a:150)->.c;" in query
+    assert "nwr.a(around.b:150)(around.c:150);" in query
+
+
+def test_annulus_filter_keeps_only_inside_ring():
+    anchor = (54.6, 25.2)
+    points = [
+        _point(*anchor, 0.0, 5.0),
+        _point(*anchor, 0.0, 11.0),
+        _point(*anchor, 0.0, 22.0),
+    ]
+    result = overpass_intersect.query_spatial_intersection(
+        *anchor, ["building=industrial", "landuse=forest"],
+        min_km=8.0, max_km=14.0, fetch=_fetch_for(_body(points)),
+        mirrors=("http://x",),
+    )
+    assert result["count"] == 1
+    hit = result["hits"][0]
+    assert 8.0 <= hit["km"] <= 14.0
+    assert hit["km"] == pytest.approx(11.0, abs=0.15)
+    assert hit["tags"]["name"] == "hit 2"
+
+
+def test_bearing_wraps_across_north():
+    anchor = (54.6, 25.2)
+    near = _point(*anchor, 5.0, 10.0)
+    far = _point(*anchor, 90.0, 10.0)
+    result = overpass_intersect.query_spatial_intersection(
+        *anchor, ["building=industrial", "landuse=forest"],
+        bearing_deg=355.0, bearing_tol_deg=20.0, max_km=15.0,
+        fetch=_fetch_for(_body([near, far])), mirrors=("http://x",),
+    )
+    assert result["count"] == 1
+    assert result["hits"][0]["bearing_deg"] == pytest.approx(5.0, abs=1.0)
+
+
+def test_hits_sorted_by_distance_and_limited():
+    anchor = (54.6, 25.2)
+    points = [_point(*anchor, 0.0, 12.0), _point(*anchor, 0.0, 5.0),
+              _point(*anchor, 0.0, 10.0)]
+    result = overpass_intersect.query_spatial_intersection(
+        *anchor, ["building=industrial", "landuse=forest"],
+        max_km=15.0, limit=2, fetch=_fetch_for(_body(points)),
+        mirrors=("http://x",),
+    )
+    assert result["count"] == 2
+    assert [hit["km"] for hit in result["hits"]] == pytest.approx([5.0, 10.0])
+
+
+def test_mirrors_fall_back_after_http_error():
+    seen = []
+
+    def fetch(url, _query, _timeout):
+        seen.append(url)
+        if len(seen) == 1:
+            return 504, b"Gateway timeout", 1.0
+        return 200, _body([_point(54.6, 25.2, 0.0, 5.0)]), 0.2
+
+    result = overpass_intersect.query_spatial_intersection(
+        54.6, 25.2, ["building=industrial", "landuse=forest"],
+        fetch=fetch, mirrors=("http://one", "http://two"),
+    )
+    assert result["count"] == 1
+    assert seen == ["http://one", "http://two"]
+
+
+def test_all_mirrors_fail_raises():
+    def fetch(_url, _query, _timeout):
+        raise requests.Timeout()
+
+    with pytest.raises(overpass_intersect.IntersectError, match="timeout"):
+        overpass_intersect.query_spatial_intersection(
+            54.6, 25.2, ["building=industrial", "landuse=forest"],
+            timeout=3.0, fetch=fetch, mirrors=("http://one",),
+        )
+
+
+def test_malformed_payload_raises():
+    def fetch(_url, _query, _timeout):
+        return 200, b"<html>oops</html>", 1.0
+
+    with pytest.raises(overpass_intersect.IntersectError, match="payload"):
+        overpass_intersect.query_spatial_intersection(
+            54.6, 25.2, ["building=industrial", "landuse=forest"],
+            fetch=fetch, mirrors=("http://x",),
+        )
+
+
+@pytest.mark.parametrize(
+    "features",
+    [[], ["building=industrial"], ["a=b", "c=d", "e=f", "g=h"]],
+)
+def test_feature_count_is_validated(features):
+    with pytest.raises(ValueError, match="features"):
+        overpass_intersect.query_spatial_intersection(
+            54.6, 25.2, features, fetch=_fetch_for(b"{}"), mirrors=("http://x",)
+        )
+
+
+def test_bad_expression_is_rejected():
+    with pytest.raises(ValueError, match="unsafe"):
+        overpass_intersect.parse_expression('building=";out;')
+
+
+def test_detective_dispatch_registers_top_hits(tmp_path, monkeypatch):
+    hits = [
+        {"lat": 54.6 + index * 0.001, "lon": 25.2, "km": 1.0 + index,
+         "bearing_deg": 0.0, "tags": {"name": f"site {index}"}}
+        for index in range(5)
+    ]
+    monkeypatch.setattr(
+        overpass_intersect, "query_spatial_intersection",
+        lambda *_a, **_k: {"ok": True, "count": 5, "hits": hits, "query": "q"},
+    )
+    ctx = ToolContext(
+        tmp_path / "q.jpg", tmp_path, Board(tmp_path / "board.json"), timeout=5.0
+    )
+    result = dispatch(
+        "overpass_intersect",
+        {"anchor_lat": 54.6, "anchor_lon": 25.2,
+         "features": ["building=industrial", "landuse=forest"]},
+        ctx,
+    )
+    assert result.ok
+    assert len(result.payload["hits"]) == 5
+    assert len(result.payload["registered"]) == 3
+    assert len(ctx.board.candidates) == 3
+    assert {c.label for c in ctx.board.candidates.values()} == {
+        "site 0", "site 1", "site 2"
+    }
+
+
+def test_detective_dispatch_no_hits_does_not_register(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        overpass_intersect, "query_spatial_intersection",
+        lambda *_a, **_k: {"ok": True, "count": 0, "hits": [], "query": "q"},
+    )
+    ctx = ToolContext(
+        tmp_path / "q.jpg", tmp_path, Board(tmp_path / "board.json"), timeout=5.0
+    )
+    result = dispatch(
+        "overpass_intersect",
+        {"anchor_lat": 54.6, "anchor_lon": 25.2,
+         "features": ["building=industrial", "landuse=forest"]},
+        ctx,
+    )
+    assert result.ok and result.payload["registered"] == []
+    assert not ctx.board.candidates
+
+
+def test_parse_candidates_still_strict_at_boundary():
+    with pytest.raises(overpass.OverpassParseError):
+        overpass.parse_candidates(b"not-json")

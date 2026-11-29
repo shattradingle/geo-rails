@@ -82,9 +82,14 @@ def _vector(output: object) -> torch.Tensor:
     return hidden[0, 0]
 
 
-def embed(paths: list[Path], model_key: str, offline: bool) -> dict[str, list[float]]:
+def embed(
+    paths: list[Path],
+    model_key: str,
+    offline: bool,
+    loaded: tuple[AutoImageProcessor, torch.nn.Module] | None = None,
+) -> dict[str, list[float]]:
     repo = MODELS[model_key]
-    processor, model = _load(repo, offline)
+    processor, model = loaded if loaded is not None else _load(repo, offline)
     vectors: dict[str, list[float]] = {}
     pending: list[tuple[Path, Path]] = []
     for path in paths:

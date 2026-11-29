@@ -1,0 +1,1211 @@
+{
+  "version": 1,
+  "updated": "2026-11-29",
+  "source": "Curated Rainbolt/Plonkit/Geohints meta; factual cues only, not exhaustive.",
+  "entries": [
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "bollards",
+      "visual_cue": "London cast-iron bollards are black with gold or white bands; elsewhere slim black bollards carry one white reflective band.",
+      "distinguishes_from": ["Ireland", "France", "Netherlands"],
+      "keywords": ["black", "white band", "london"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "bollards",
+      "visual_cue": "Black bollards with a white band and often a yellow reflector; roadside posts are black with white reflector strips.",
+      "distinguishes_from": ["United Kingdom", "France"],
+      "keywords": ["black", "white band", "yellow reflector"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "bollards",
+      "visual_cue": "White roadside delineator with a black band and a reflector near the top.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["white", "black band", "delineator"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "bollards",
+      "visual_cue": "White Leitpfosten delineator with a black band at the top and a small reflector.",
+      "distinguishes_from": ["France", "Poland"],
+      "keywords": ["white", "black band", "leitpfosten"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "bollards",
+      "visual_cue": "White roadside post with a black band; Balearic roads often use low white stone or concrete markers.",
+      "distinguishes_from": ["Italy", "France"],
+      "keywords": ["white", "black band", "balearics"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "bollards",
+      "visual_cue": "White delineator with a black top band and a red reflector.",
+      "distinguishes_from": ["France", "Greece"],
+      "keywords": ["white", "black top", "red reflector"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with red reflectors on the right side of the road and white on the left.",
+      "distinguishes_from": ["Germany", "Belgium"],
+      "keywords": ["white", "red reflector", "right side"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "bollards",
+      "visual_cue": "White roadside posts with red-and-white chevron or reflector bands; dense kerbside bollards in towns.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["white", "red chevron", "reflector"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "bollards",
+      "visual_cue": "White delineator with a black band and red reflector; concrete kilometre posts are white with black text.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["white", "black band", "red reflector"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "bollards",
+      "visual_cue": "Baltic bollard: slim black post with one white reflective band near the top; kilometre posts are black with white numbering.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "black", "one white band", "reflective strip"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "bollards",
+      "visual_cue": "Baltic bollard: black post with two white reflective bands and a rounded white cap; distance posts often have red tops.",
+      "distinguishes_from": ["Lithuania", "Estonia", "Russia"],
+      "keywords": ["baltic", "black", "two white bands", "white cap"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "bollards",
+      "visual_cue": "Baltic bollard: black square-profile post with a broad white upper section; roadside markers are white with black text.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "black", "white upper section", "square"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band; snow poles add red-topped wooden sticks along the verge.",
+      "distinguishes_from": ["Estonia", "Sweden"],
+      "keywords": ["white", "black band", "snow pole"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band and yellow reflector; slim white posts dominate rural roads.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["white", "black band", "yellow reflector"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band and red reflector; guardrail-mounted reflectors are common.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["white", "black band", "red reflector"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "bollards",
+      "visual_cue": "White delineator with a black band; concrete kilometre posts are white with black numerals.",
+      "distinguishes_from": ["Poland", "Slovakia"],
+      "keywords": ["white", "black band", "kilometre post"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "bollards",
+      "visual_cue": "White delineator with a black band; roadside kilometre posts are white with green or black text.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["white", "black band", "kilometre post"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band and red reflector; village roads often have low concrete posts.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["white", "black band", "red reflector"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band; concrete roadside markers are white with blue or black text.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["white", "black band", "concrete marker"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band and red reflector; roadside markers often carry red-and-white stripes.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["white", "black band", "red white stripe"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "bollards",
+      "visual_cue": "Concrete or black steel bollards; roadside delineators are white with a yellow or silver reflector.",
+      "distinguishes_from": ["Canada", "United Kingdom"],
+      "keywords": ["concrete", "steel black", "yellow reflector"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "bollards",
+      "visual_cue": "Concrete or black steel bollards; roadside delineators are white with a yellow reflector and often a black band.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["concrete", "steel black", "yellow reflector"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with a black band and yellow reflector; urban bollards are often slim white or stainless steel.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["white", "black band", "yellow reflector", "stainless"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "bollards",
+      "visual_cue": "White roadside delineator posts with a black band and red or yellow reflector; guide posts are common on rural roads.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["white", "black band", "guide post"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "bollards",
+      "visual_cue": "White delineator posts with black bands and reflectors; urban roads use low concrete or plastic bollards.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["white", "black band", "reflector"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden telegraph poles with crossarms and steel street lamps; London has ornate cast-iron lamp columns.",
+      "distinguishes_from": ["Ireland", "Netherlands"],
+      "keywords": ["wooden", "telegraph", "ornate lamp"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden telegraph poles with crossarms; concrete poles appear in newer suburban estates.",
+      "distinguishes_from": ["United Kingdom"],
+      "keywords": ["wooden", "telegraph", "concrete"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete or wooden poles with compact crossarms; street lamps are often grey steel with curved arms.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["concrete", "wooden", "curved lamp"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden telegraph poles and steel street lamps; overhead cables are common in villages.",
+      "distinguishes_from": ["France", "Poland"],
+      "keywords": ["wooden", "telegraph", "overhead cable"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden or concrete poles; urban lighting often uses ornate black or green cast-iron columns.",
+      "distinguishes_from": ["Italy", "Portugal"],
+      "keywords": ["wooden", "concrete", "ornate lamp"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with multiple crossarms; historic centres use ornate iron lamp posts.",
+      "distinguishes_from": ["Spain", "Greece"],
+      "keywords": ["concrete", "crossarm", "iron lamp"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "utility_poles",
+      "visual_cue": "Steel street lamps and wooden poles in rural areas; dense overhead cable networks in older towns.",
+      "distinguishes_from": ["Belgium", "Germany"],
+      "keywords": ["steel lamp", "wooden", "overhead cable"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden or concrete poles with dense cables; street lamps often hang from catenary wires over the road.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["wooden", "concrete", "catenary"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with round holes and multiple crossarms; wooden poles remain in rural areas.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["concrete", "round holes", "crossarm"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "utility_poles",
+      "visual_cue": "Baltic wooden telegraph poles with crossarms; concrete poles are square with small openings.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "wooden", "crossarm", "concrete square"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "utility_poles",
+      "visual_cue": "Baltic wooden poles with crossarms; concrete poles are common along rural roads.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["baltic", "wooden", "crossarm", "concrete"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "utility_poles",
+      "visual_cue": "Baltic wooden poles with crossarms; square concrete poles appear near newer developments.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "wooden", "crossarm", "concrete square"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden poles with crossarms and dense overhead cables; street lamps are grey steel.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["wooden", "crossarm", "steel lamp"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden poles with crossarms; modern areas use steel lamp posts with clean straight arms.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["wooden", "crossarm", "steel lamp"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden poles with crossarms, often on steep terrain; steel lamps with curved arms in towns.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["wooden", "crossarm", "steep terrain"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with small holes and wooden poles; street lamps are grey steel.",
+      "distinguishes_from": ["Poland", "Germany"],
+      "keywords": ["concrete", "small holes", "wooden"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with distinctive triangular holes; wooden poles appear in villages.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["concrete", "triangular holes", "holey", "wooden"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with rectangular holes and multiple crossarms; wooden poles in rural areas.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["concrete", "rectangular holes", "holey", "crossarm"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with crossarms; urban areas use simple grey steel or concrete lamp posts.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["concrete", "crossarm", "grey lamp"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with multiple crossarms and dense cables; ornate street lamps in historic centres.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["concrete", "crossarm", "ornate lamp"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden utility poles with transformers and crossarms; steel or concrete lamp posts in cities.",
+      "distinguishes_from": ["Canada", "Australia"],
+      "keywords": ["wooden", "transformer", "crossarm"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden utility poles with transformers and crossarms; concrete poles appear in newer suburbs.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["wooden", "transformer", "concrete"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "utility_poles",
+      "visual_cue": "Dense concrete utility poles with many transformers, crossarms and bundled overhead cables.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["concrete", "transformer", "dense cables", "bundled"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "utility_poles",
+      "visual_cue": "Wooden utility poles with crossarms; street lamps are steel with straight or curved arms.",
+      "distinguishes_from": ["New Zealand", "United States"],
+      "keywords": ["wooden", "crossarm", "steel lamp"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "utility_poles",
+      "visual_cue": "Concrete poles with many crossarms and tangled cables; urban lighting is often simple steel.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["concrete", "crossarm", "tangled cables"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; yellow kerb markings and yellow no-parking lines in London.",
+      "distinguishes_from": ["Ireland", "United States"],
+      "keywords": ["white centre", "white edge", "yellow kerb"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; yellow kerb markings similar to the UK but with Irish signage.",
+      "distinguishes_from": ["United Kingdom"],
+      "keywords": ["white centre", "white edge", "yellow kerb"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines on motorways, yellow temporary markings.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings and yellow construction lines.",
+      "distinguishes_from": ["France", "Netherlands"],
+      "keywords": ["white centre", "white edge", "yellow construction"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines, yellow temporary markings on works.",
+      "distinguishes_from": ["Italy", "France"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines, often narrower than northern Europe.",
+      "distinguishes_from": ["Spain", "Greece"],
+      "keywords": ["white centre", "white edge", "narrow lane"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines and red cycle lanes.",
+      "distinguishes_from": ["Belgium", "Germany"],
+      "keywords": ["white centre", "white edge", "red cycle lane"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines, often with yellow temporary markings.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane lines, yellow temporary markings on works.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "road_lines",
+      "visual_cue": "Baltic white centre and edge lines; dashed white lane markings and occasional yellow temporary lines.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "white centre", "white edge", "dashed"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "road_lines",
+      "visual_cue": "Baltic white centre and edge lines; dashed white lane markings, yellow temporary lines.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["baltic", "white centre", "white edge", "dashed"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "road_lines",
+      "visual_cue": "Baltic white centre and edge lines; dashed white lane markings, often with white edge posts.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "white centre", "white edge", "edge post"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines on works.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "road_lines",
+      "visual_cue": "Yellow centre line with white edge lines; dashed white lane markings on wider roads.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["yellow centre", "white edge", "dashed"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines.",
+      "distinguishes_from": ["Poland", "Slovakia"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, often worn and faint.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["white centre", "white edge", "worn"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines on works.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings, yellow temporary lines on works.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["white centre", "white edge", "yellow temporary"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "road_lines",
+      "visual_cue": "Yellow centre line with white edge and lane lines; wide roads and frequent painted arrows.",
+      "distinguishes_from": ["Canada", "United Kingdom"],
+      "keywords": ["yellow centre", "white edge", "wide road"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "road_lines",
+      "visual_cue": "Yellow centre line with white edge and lane lines; bilingual signage and wide roads.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["yellow centre", "white edge", "bilingual"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings and yellow no-overtaking lines.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["white centre", "white edge", "yellow no overtaking"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "road_lines",
+      "visual_cue": "White centre and edge lines; dashed white lane markings and yellow no-overtaking lines.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["white centre", "white edge", "yellow no overtaking"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "road_lines",
+      "visual_cue": "Yellow centre line with white edge lines; dashed white lane markings on urban roads.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["yellow centre", "white edge", "dashed"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "guardrails",
+      "visual_cue": "Galvanised steel W-beam guardrail on short posts; often paired with black-and-white marker posts.",
+      "distinguishes_from": ["Ireland", "France"],
+      "keywords": ["steel", "w beam", "galvanised"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "guardrails",
+      "visual_cue": "Galvanised steel W-beam guardrail; marker posts are black with white reflectors.",
+      "distinguishes_from": ["United Kingdom"],
+      "keywords": ["steel", "w beam", "black white marker"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail with vertical posts; concrete barriers on motorways.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["steel", "w beam", "concrete barrier"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail with close-spaced posts; often on motorway verges.",
+      "distinguishes_from": ["France", "Netherlands"],
+      "keywords": ["steel", "w beam", "close posts"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "guardrails",
+      "visual_cue": "Steel guardrail or concrete barrier; dense marker posts along motorway verges.",
+      "distinguishes_from": ["Belgium", "Germany"],
+      "keywords": ["steel", "concrete barrier", "marker post"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; concrete central barriers on motorways.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["steel", "w beam", "concrete barrier"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "guardrails",
+      "visual_cue": "Baltic steel W-beam guardrail with reflective marker plates; black-and-white posts on rural roads.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "steel", "w beam", "reflective marker"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "guardrails",
+      "visual_cue": "Baltic steel W-beam guardrail and reflective marker posts; forest roads often have wooden barriers.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["baltic", "steel", "w beam", "reflective marker"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "guardrails",
+      "visual_cue": "Baltic steel W-beam guardrail with white-and-black marker posts; concrete barriers on main roads.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "steel", "w beam", "white black marker"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; wooden posts and snow poles along forest roads.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["steel", "w beam", "snow pole"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail with reflective posts; cable barriers on some motorways.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["steel", "w beam", "cable barrier"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; rockfall fences and wooden barriers on mountain roads.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["steel", "w beam", "rockfall"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail with reflective marker plates; concrete barriers on motorways.",
+      "distinguishes_from": ["Poland", "Germany"],
+      "keywords": ["steel", "w beam", "reflective marker"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; dense reflective marker posts along motorways.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["steel", "w beam", "reflective marker"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; concrete barriers and reflective posts on newer roads.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["steel", "w beam", "concrete barrier"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; concrete barriers on mountain roads and motorways.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["steel", "w beam", "concrete barrier"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail; concrete barriers on motorways and mountain roads.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["steel", "w beam", "concrete barrier"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail on wooden posts; cable barriers and concrete Jersey barriers on highways.",
+      "distinguishes_from": ["Canada", "Australia"],
+      "keywords": ["steel", "w beam", "wooden posts", "cable barrier"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail on wooden posts; cable barriers and concrete barriers on highways.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["steel", "w beam", "wooden posts", "cable barrier"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "guardrails",
+      "visual_cue": "Steel guardrail with white-and-black striped posts; concrete barriers in mountainous areas.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["steel", "white black striped", "concrete barrier"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail on wooden or steel posts; wire rope barriers on rural highways.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["steel", "w beam", "wire rope"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "guardrails",
+      "visual_cue": "Steel W-beam guardrail or concrete barrier; often painted white or grey.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["steel", "w beam", "concrete barrier", "painted white"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "license_plates",
+      "visual_cue": "White front plate and yellow rear plate, black characters; optional blue GB band on the left.",
+      "distinguishes_from": ["Ireland", "France", "Netherlands"],
+      "keywords": ["uk", "white front", "yellow rear", "black text"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "license_plates",
+      "visual_cue": "White front and rear plates with black characters; blue EU band with IRL and county code.",
+      "distinguishes_from": ["United Kingdom", "France"],
+      "keywords": ["white front", "white rear", "eu band", "irl", "county"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "license_plates",
+      "visual_cue": "White front and rear plates with black characters; blue EU band with F on the left.",
+      "distinguishes_from": ["Germany", "Italy"],
+      "keywords": ["white front", "white rear", "eu band", "f"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with D and a district seal between letters.",
+      "distinguishes_from": ["France", "Netherlands"],
+      "keywords": ["white", "black text", "eu band", "d", "district seal"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "license_plates",
+      "visual_cue": "White front and rear plates with black characters; blue EU band with E on the left.",
+      "distinguishes_from": ["Italy", "France"],
+      "keywords": ["white", "black text", "eu band", "e"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "license_plates",
+      "visual_cue": "White front and rear plates with black characters; blue bands on both sides, I on the left.",
+      "distinguishes_from": ["Spain", "France"],
+      "keywords": ["white", "black text", "blue both sides", "i"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "license_plates",
+      "visual_cue": "Yellow front and rear plates with black characters; blue EU band with NL.",
+      "distinguishes_from": ["Belgium", "Germany", "United Kingdom"],
+      "keywords": ["yellow", "black text", "eu band", "nl"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "license_plates",
+      "visual_cue": "White plates with red characters; blue EU band with B on the left.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["white", "red text", "eu band", "b"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with PL and a county badge.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["white", "black text", "eu band", "pl"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with LT on the left.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["white", "black text", "eu band", "lt"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with LV on the left.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["white", "black text", "eu band", "lv"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with EST on the left.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["white", "black text", "eu band", "est"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with FIN on the left.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["white", "black text", "eu band", "fin"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with S on the left.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["white", "black text", "eu band", "s"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; no EU blue band, instead a Norwegian flag band on the left.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["white", "black text", "no eu band", "flag"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with CZ on the left.",
+      "distinguishes_from": ["Poland", "Germany"],
+      "keywords": ["white", "black text", "eu band", "cz"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with H on the left.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["white", "black text", "eu band", "h"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with RO on the left.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["white", "black text", "eu band", "ro"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue EU band with GR on the left.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["white", "black text", "eu band", "gr"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "license_plates",
+      "visual_cue": "White plates with black characters; blue band with TR, not an EU band.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["white", "black text", "blue band", "tr"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "license_plates",
+      "visual_cue": "Wide, short, colourful state plates; many states issue only a rear plate.",
+      "distinguishes_from": ["Canada", "Australia"],
+      "keywords": ["wide short", "colourful", "rear only"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "license_plates",
+      "visual_cue": "Wide, short provincial plates, often white or blue; bilingual text in Quebec and New Brunswick.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["wide short", "provincial", "bilingual"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "license_plates",
+      "visual_cue": "White plates with green characters for private cars; yellow plates with black characters for kei cars.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["white", "green text", "yellow", "kei"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "license_plates",
+      "visual_cue": "White or coloured state plates with black or blue characters; front and rear plates in most states.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["white", "state", "front and rear"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "license_plates",
+      "visual_cue": "Mercosur white plates with a blue top band and black characters; front and rear.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["white", "blue top band", "mercosur", "black text"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and yellow backplates; white direction signs.",
+      "distinguishes_from": ["Ireland", "France"],
+      "keywords": ["red triangle", "blue circle", "yellow backplate"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs (unique in Europe), red triangle and blue circle signs; bilingual English/Irish.",
+      "distinguishes_from": ["United Kingdom", "France"],
+      "keywords": ["yellow diamond", "warning", "bilingual irish"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and white rectangular direction signs; priority-to-the-right.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["red triangle", "blue circle", "white direction"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and yellow direction signs on motorways.",
+      "distinguishes_from": ["France", "Netherlands"],
+      "keywords": ["red triangle", "blue circle", "yellow direction"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and white direction signs; town entry signs are white.",
+      "distinguishes_from": ["Italy", "France"],
+      "keywords": ["red triangle", "blue circle", "white direction"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "street_signs",
+      "visual_cue": "Red circle prohibition signs, red triangle warnings and blue circle mandatory signs; white direction signs.",
+      "distinguishes_from": ["Spain", "Greece"],
+      "keywords": ["red circle", "red triangle", "blue circle"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs on motorways.",
+      "distinguishes_from": ["Belgium", "Germany"],
+      "keywords": ["red triangle", "blue circle", "blue direction"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; bilingual place names.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["red triangle", "blue circle", "bilingual"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and green or blue direction signs.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["red triangle", "blue circle", "green direction"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "street_signs",
+      "visual_cue": "Baltic red triangle warnings, blue circle mandatory signs and blue direction signs; Lithuanian place names.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "red triangle", "blue circle"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "street_signs",
+      "visual_cue": "Baltic red triangle warnings, blue circle mandatory signs and blue direction signs; Latvian place names.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["baltic", "red triangle", "blue circle"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "street_signs",
+      "visual_cue": "Baltic red triangle warnings, blue circle mandatory signs and blue direction signs; Estonian place names.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "red triangle", "blue circle"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; bilingual Finnish/Swedish.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["red triangle", "blue circle", "bilingual"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; yellow background on some signs.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["red triangle", "blue circle", "yellow background"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; yellow warning backplates.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["red triangle", "blue circle", "yellow backplate"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and green direction signs.",
+      "distinguishes_from": ["Poland", "Germany"],
+      "keywords": ["red triangle", "blue circle", "green direction"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and green direction signs.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["red triangle", "blue circle", "green direction"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue or green direction signs.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["red triangle", "blue circle", "green direction"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; Greek script.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["red triangle", "blue circle", "greek script"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "street_signs",
+      "visual_cue": "Red triangle warning signs, blue circle mandatory signs and blue direction signs; Turkish script.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["red triangle", "blue circle", "turkish script"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs, green direction signs and red octagonal stop signs; English text.",
+      "distinguishes_from": ["Canada", "Australia"],
+      "keywords": ["yellow diamond", "green direction", "stop octagon"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs, green direction signs and bilingual English/French signs in Quebec.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["yellow diamond", "green direction", "bilingual french"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs with black symbols, blue direction signs and Japanese script.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["yellow diamond", "blue direction", "japanese script"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs, green direction signs and white regulatory signs; English text.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["yellow diamond", "green direction", "white regulatory"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "street_signs",
+      "visual_cue": "Yellow diamond warning signs, blue circle mandatory signs and green or blue direction signs; Portuguese text.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["yellow diamond", "blue circle", "portuguese"]
+    },
+    {
+      "country": {"code": "GB", "name": "United Kingdom"},
+      "category": "architecture_roofs",
+      "visual_cue": "Slate roofs, brick terraced houses, prominent chimneys and bay windows; Victorian and stucco London styles.",
+      "distinguishes_from": ["Ireland", "France", "Netherlands"],
+      "keywords": ["slate", "brick terrace", "chimney", "bay window"]
+    },
+    {
+      "country": {"code": "IE", "name": "Ireland"},
+      "category": "architecture_roofs",
+      "visual_cue": "Slate roofs, brick or pebble-dash terraces and chimneys; bungalows with pebble-dash walls.",
+      "distinguishes_from": ["United Kingdom"],
+      "keywords": ["slate", "pebble dash", "brick terrace", "bungalow"]
+    },
+    {
+      "country": {"code": "FR", "name": "France"},
+      "category": "architecture_roofs",
+      "visual_cue": "Terracotta tile roofs, mansard roofs with dormers and pale stone or rendered walls.",
+      "distinguishes_from": ["Germany", "Spain"],
+      "keywords": ["terracotta", "mansard", "dormer"]
+    },
+    {
+      "country": {"code": "DE", "name": "Germany"},
+      "category": "architecture_roofs",
+      "visual_cue": "Steep pitched roofs with dark tiles, dormers and rendered or brick facades.",
+      "distinguishes_from": ["France", "Netherlands"],
+      "keywords": ["steep roof", "dark tile", "dormer"]
+    },
+    {
+      "country": {"code": "ES", "name": "Spain"},
+      "category": "architecture_roofs",
+      "visual_cue": "Terracotta tile roofs and whitewashed walls; flat roofs in southern and Balearic towns.",
+      "distinguishes_from": ["Italy", "Portugal"],
+      "keywords": ["terracotta", "whitewashed", "flat roof", "balearics"]
+    },
+    {
+      "country": {"code": "IT", "name": "Italy"},
+      "category": "architecture_roofs",
+      "visual_cue": "Terracotta tile roofs, flat roofs in the south and ochre or pastel plaster facades.",
+      "distinguishes_from": ["Spain", "Greece"],
+      "keywords": ["terracotta", "flat roof", "pastel"]
+    },
+    {
+      "country": {"code": "NL", "name": "Netherlands"},
+      "category": "architecture_roofs",
+      "visual_cue": "Tall narrow brick houses with steep gable roofs and large windows; stepped and bell gables.",
+      "distinguishes_from": ["Belgium", "Germany"],
+      "keywords": ["brick", "narrow", "steep gable", "stepped gable"]
+    },
+    {
+      "country": {"code": "BE", "name": "Belgium"},
+      "category": "architecture_roofs",
+      "visual_cue": "Brick terraces with stepped gables and steep tiled roofs; rendered townhouses.",
+      "distinguishes_from": ["Netherlands", "France"],
+      "keywords": ["brick", "stepped gable", "steep tile"]
+    },
+    {
+      "country": {"code": "PL", "name": "Poland"},
+      "category": "architecture_roofs",
+      "visual_cue": "Red tile roofs, steep pitches and rendered or brick houses; blocky communist-era flats.",
+      "distinguishes_from": ["Germany", "Czechia"],
+      "keywords": ["red tile", "steep roof", "block flats"]
+    },
+    {
+      "country": {"code": "LT", "name": "Lithuania"},
+      "category": "architecture_roofs",
+      "visual_cue": "Baltic red tile roofs, steep pitches and wooden or brick houses; Soviet-era block flats.",
+      "distinguishes_from": ["Latvia", "Estonia", "Poland"],
+      "keywords": ["baltic", "red tile", "wooden house", "block flats"]
+    },
+    {
+      "country": {"code": "LV", "name": "Latvia"},
+      "category": "architecture_roofs",
+      "visual_cue": "Baltic red tile roofs, steep pitches and wooden houses; ornate Art Nouveau facades in Riga.",
+      "distinguishes_from": ["Lithuania", "Estonia"],
+      "keywords": ["baltic", "red tile", "wooden house", "art nouveau"]
+    },
+    {
+      "country": {"code": "EE", "name": "Estonia"},
+      "category": "architecture_roofs",
+      "visual_cue": "Baltic red tile roofs, steep pitches and wooden houses; limestone and modern glass in Tallinn.",
+      "distinguishes_from": ["Latvia", "Lithuania", "Finland"],
+      "keywords": ["baltic", "red tile", "wooden house", "limestone"]
+    },
+    {
+      "country": {"code": "FI", "name": "Finland"},
+      "category": "architecture_roofs",
+      "visual_cue": "Steep pitched roofs with dark tiles or metal, wooden houses and large windows for light.",
+      "distinguishes_from": ["Sweden", "Estonia"],
+      "keywords": ["steep roof", "dark tile", "wooden house"]
+    },
+    {
+      "country": {"code": "SE", "name": "Sweden"},
+      "category": "architecture_roofs",
+      "visual_cue": "Steep pitched roofs, dark tiles or metal and red-painted wooden houses; large windows.",
+      "distinguishes_from": ["Finland", "Norway"],
+      "keywords": ["steep roof", "red wooden", "large window"]
+    },
+    {
+      "country": {"code": "NO", "name": "Norway"},
+      "category": "architecture_roofs",
+      "visual_cue": "Steep pitched roofs, dark tiles or metal and wooden houses; grass roofs in rural areas.",
+      "distinguishes_from": ["Sweden", "Finland"],
+      "keywords": ["steep roof", "wooden house", "grass roof"]
+    },
+    {
+      "country": {"code": "CZ", "name": "Czechia"},
+      "category": "architecture_roofs",
+      "visual_cue": "Red tile roofs, steep pitches and rendered or brick houses; ornate historic centres.",
+      "distinguishes_from": ["Poland", "Germany"],
+      "keywords": ["red tile", "steep roof", "ornate"]
+    },
+    {
+      "country": {"code": "HU", "name": "Hungary"},
+      "category": "architecture_roofs",
+      "visual_cue": "Red tile roofs with lower pitches, rendered houses and ornate Budapest facades.",
+      "distinguishes_from": ["Romania", "Czechia"],
+      "keywords": ["red tile", "low pitch", "ornate"]
+    },
+    {
+      "country": {"code": "RO", "name": "Romania"},
+      "category": "architecture_roofs",
+      "visual_cue": "Red tile roofs, ornate gables and rendered houses; concrete block flats in cities.",
+      "distinguishes_from": ["Hungary", "Bulgaria"],
+      "keywords": ["red tile", "ornate gable", "block flats"]
+    },
+    {
+      "country": {"code": "GR", "name": "Greece"},
+      "category": "architecture_roofs",
+      "visual_cue": "Flat whitewashed roofs and cubic houses in the islands; terracotta roofs and balconies on the mainland.",
+      "distinguishes_from": ["Italy", "Turkey"],
+      "keywords": ["flat roof", "whitewashed", "cubic house", "balcony"]
+    },
+    {
+      "country": {"code": "TR", "name": "Turkey"},
+      "category": "architecture_roofs",
+      "visual_cue": "Flat roofs and red tile roofs; concrete apartment blocks with balconies and satellite dishes.",
+      "distinguishes_from": ["Greece", "Bulgaria"],
+      "keywords": ["flat roof", "red tile", "apartment block", "balcony"]
+    },
+    {
+      "country": {"code": "US", "name": "United States"},
+      "category": "architecture_roofs",
+      "visual_cue": "Asphalt shingle roofs, wide suburban houses and varied styles; wooden clapboard and brick row houses.",
+      "distinguishes_from": ["Canada", "Australia"],
+      "keywords": ["asphalt shingle", "suburban", "clapboard"]
+    },
+    {
+      "country": {"code": "CA", "name": "Canada"},
+      "category": "architecture_roofs",
+      "visual_cue": "Asphalt shingle roofs with steep pitches, brick or wooden houses and snow-shedding designs.",
+      "distinguishes_from": ["United States"],
+      "keywords": ["asphalt shingle", "steep roof", "snow roof"]
+    },
+    {
+      "country": {"code": "JP", "name": "Japan"},
+      "category": "architecture_roofs",
+      "visual_cue": "Tiled roofs with curved eaves, compact wooden houses and dense apartment blocks.",
+      "distinguishes_from": ["South Korea", "Taiwan"],
+      "keywords": ["tile roof", "curved eave", "compact house"]
+    },
+    {
+      "country": {"code": "AU", "name": "Australia"},
+      "category": "architecture_roofs",
+      "visual_cue": "Corrugated metal or tile roofs, wide verandas and single-storey suburban houses.",
+      "distinguishes_from": ["New Zealand", "United Kingdom"],
+      "keywords": ["corrugated metal", "tile roof", "veranda"]
+    },
+    {
+      "country": {"code": "BR", "name": "Brazil"},
+      "category": "architecture_roofs",
+      "visual_cue": "Terracotta tile roofs, flat concrete roofs and rendered houses; favela brick-and-concrete builds.",
+      "distinguishes_from": ["Argentina", "Portugal"],
+      "keywords": ["terracotta", "flat roof", "rendered", "favela"]
+    }
+  ]
+}

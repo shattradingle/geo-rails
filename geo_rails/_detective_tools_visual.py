@@ -6,8 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw, ImageOps
-
 from . import geo_math, match, street_api
 from ._detective_tools_base import (
     ToolContext,
@@ -19,8 +17,19 @@ from ._detective_tools_base import (
     resolve_image,
     upsert_candidate,
 )
+from ._match_mask import prepare_match_query
+from ._sheets import contact_sheet
+from ._street_walk import (
+    StreetWalkArgs as StreetWalkArgs,
+)
+from ._street_walk import (
+    parse_street_walk as parse_street_walk,
+)
+from ._street_walk import (
+    run_street_walk as run_street_walk,
+)
 
-ACTIONS = frozenset({"street", "match"})
+ACTIONS = frozenset({"street", "match", "street_walk"})
 STREET_REUSE_M = 25.0
 STREET_NEXT_HINT = (
     "Call match with these candidate_images to verify geometrically before "
@@ -48,6 +57,7 @@ class MatchArgs:
     candidate_images: tuple[str, ...]
     candidate_id: str
     timeout: float
+    auto_mask: bool
 
 
 def parse_street(raw: dict[str, Any]) -> StreetArgs:
@@ -66,8 +76,11 @@ def parse_match(raw: dict[str, Any]) -> MatchArgs:
     if not images:
         raise ValueError("candidate_images must not be empty")
     timeout = _number(raw, "timeout", lo=1.0, hi=900.0, default=120.0)
-    return MatchArgs(_text(raw, "query_image", "query"), images,
-                     _text(raw, "candidate_id"), timeout)
+    query = _text(raw, "query_image", "query")
+    auto_mask = raw.get("auto_mask", query == "query")
+    if not isinstance(auto_mask, bool):
+        raise TypeError("auto_mask must be true or false")
+    return MatchArgs(query, images, _text(raw, "candidate_id"), timeout, auto_mask)
 
 
 def _candidate_near(ctx: ToolContext, lat: float, lon: float) -> str:
@@ -79,26 +92,6 @@ def _candidate_near(ctx: ToolContext, lat: float, lon: float) -> str:
         if distance < 0.002 and (best is None or distance < best[0]):
             best = (distance, cand.id)
     return best[1] if best else ""
-
-
-def contact_sheet(paths: list[Path], dest: Path, cols: int = 2,
-                  rows: int = 3) -> Path:
-    if not paths:
-        raise ValueError("contact sheet needs at least one image")
-    tile_w, tile_h = 480, 320
-    sheet = Image.new("RGB", (cols * tile_w, rows * tile_h), (18, 18, 20))
-    draw = ImageDraw.Draw(sheet)
-    for index, path in enumerate(paths[: cols * rows]):
-        with Image.open(path) as opened:
-            image = ImageOps.exif_transpose(opened).convert("RGB")
-        image.thumbnail((tile_w - 8, tile_h - 24), Image.Resampling.LANCZOS)
-        col, row = index % cols, index // cols
-        sheet.paste(image, (col * tile_w + 4, row * tile_h + 4))
-        draw.text((col * tile_w + 6, row * tile_h + tile_h - 18),
-                  f"{index + 1}: {path.name}", fill=(230, 230, 235))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    sheet.save(dest, format="PNG")
-    return dest
 
 
 def _cached_street(ctx: ToolContext, lat: float, lon: float) -> list[str] | None:
@@ -194,7 +187,9 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     rejection = _query_rejection(query, [Path(image) for image in images], ctx)
     if rejection:
         return ToolResult("match", False, {"error": rejection}, ())
-    ranking = match.rank_candidates(query, images, timeout=args.timeout)
+    # Mask only after the anti-self-match guard, so fetched views stay rejected.
+    masked_query = prepare_match_query(query, ctx.out_dir, args.auto_mask)
+    ranking = match.rank_candidates(masked_query, images, timeout=args.timeout)
     top = ranking[0]
     inliers = int(top.get("inliers") or 0)
     decision = str(top.get("decision") or "ABSTAIN")
@@ -217,4 +212,6 @@ def run(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         return run_street(raw, ctx)
     if action == "match":
         return run_match(raw, ctx)
+    if action == "street_walk":
+        return run_street_walk(raw, ctx)
     raise ValueError(f"unknown visual action: {action!r}")

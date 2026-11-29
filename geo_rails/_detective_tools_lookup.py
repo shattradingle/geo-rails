@@ -57,6 +57,20 @@ class PriorArgs:
 
 
 @dataclass(frozen=True)
+class WebSearchArgs:
+    query: str
+    max_results: int
+
+
+@dataclass(frozen=True)
+class MetaLookupArgs:
+    category: str | None
+    keywords: str
+    countries: tuple[str, ...]
+    limit: int
+
+
+@dataclass(frozen=True)
 class NominatimHit:
     lat: float
     lon: float
@@ -98,6 +112,28 @@ def parse_prior(raw: dict[str, Any]) -> PriorArgs:
     top_k = _integer(raw, "top_k", lo=1, hi=20, default=5)
     samples = _integer(raw, "num_samples", lo=1, hi=256, default=64)
     return PriorArgs(_text(raw, "image", "query"), top_k, samples)
+
+
+def parse_web_search(raw: dict[str, Any]) -> WebSearchArgs:
+    query = _text(raw, "query")
+    return WebSearchArgs(query, _integer(raw, "max_results", lo=1, hi=20, default=8))
+
+
+def parse_meta_lookup(raw: dict[str, Any]) -> MetaLookupArgs:
+    category = raw.get("category")
+    if category is not None and not isinstance(category, str):
+        raise TypeError("category must be text or null")
+    keywords = raw.get("keywords", "")
+    if not isinstance(keywords, str):
+        raise TypeError("keywords must be text")
+    raw_countries = raw.get("countries", [])
+    if not isinstance(raw_countries, list) or not all(
+        isinstance(item, str) for item in raw_countries
+    ):
+        raise ValueError("countries must be a list of strings")
+    cat = category.strip() if category and category.strip() else None
+    return MetaLookupArgs(cat, keywords.strip(), tuple(raw_countries),
+                          _integer(raw, "limit", lo=1, hi=50, default=12))
 
 
 def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -187,15 +223,53 @@ def run_ocr(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_image(raw)
     source = resolve_image(args.image, ctx)
+    from . import _reverse_engines, reverse
+    collected: list[dict[str, Any]] = []
+    engines: list[dict[str, Any]] = []
+    for result in _reverse_engines.reverse_engines(source, timeout=ctx.timeout):
+        engines.append({"engine": result.engine, "status": result.status,
+                        "count": len(result.hits), "detail": result.detail})
+        for hit in result.hits:
+            collected.append({"title": hit.title, "url": hit.url,
+                              "snippet": hit.snippet, "engine": result.engine})
+    # Bing is the legacy Playwright rail; its failure must not discard direct hits.
     try:
-        from . import reverse
-        results = reverse.search_all(source, ctx.out_dir / "reverse",
-                                     engines=("bing", "yandex"), timeout=ctx.timeout)
-    except (ImportError, RuntimeError, OSError, TimeoutError) as exc:
-        return ToolResult("reverse", False, {"image": str(source)},
-                          error=f"{type(exc).__name__}: {exc}")
-    return ToolResult("reverse", bool(results), {"image": str(source),
-                                                 "results": results})
+        bing = reverse.search("bing", source, ctx.out_dir / "reverse",
+                              timeout=ctx.timeout)
+    except (ImportError, reverse.ReverseError, OSError, RuntimeError) as exc:
+        engines.append({"engine": "bing", "status": "error", "count": 0,
+                        "detail": str(exc)})
+    else:
+        engines.append({"engine": "bing", "status": bing.status,
+                        "count": len(bing.results), "detail": bing.detail})
+        for hit in bing.results:
+            collected.append({"title": hit.title, "url": hit.url,
+                              "snippet": "", "engine": "bing"})
+    hits = reverse.aggregate_hits(collected)
+    return ToolResult("reverse", bool(hits), {"image": str(source),
+                                              "results": hits,
+                                              "engines": engines})
+
+
+def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_web_search(raw)
+    from . import web_search
+    payload = web_search.search_web_text(
+        args.query, max_results=args.max_results,
+        timeout=min(ctx.timeout, 20.0),
+    )
+    return ToolResult("web_search", bool(payload.get("ok")), payload,
+                      error=payload.get("error"))
+
+
+def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
+    args = parse_meta_lookup(raw)
+    from . import meta_lookup
+    payload = meta_lookup.lookup_meta(
+        category=args.category, keywords=args.keywords,
+        countries=list(args.countries), limit=args.limit,
+    )
+    return ToolResult("meta_lookup", bool(payload.get("ok")), payload)
 
 
 def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:

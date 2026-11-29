@@ -143,25 +143,27 @@ def normalize_crop_box(
 
 
 def next_id(board: Board, prefix: str = "h") -> str:
-    index = 1
-    while f"{prefix}{index:02d}" in board.candidates:
-        index += 1
-    return f"{prefix}{index:02d}"
+    with board.lock:
+        index = 1
+        while f"{prefix}{index:02d}" in board.candidates:
+            index += 1
+        return f"{prefix}{index:02d}"
 
 
 def upsert_candidate(board: Board, label: str, lat: float, lon: float,
                      evidence: str, cand_id: str = "") -> str:
     """Reuse a coordinate within 15 m instead of flooding the board."""
-    for cand in board.candidates.values():
-        close = abs(cand.lat - lat) < 0.00015 and abs(cand.lon - lon) < 0.00015
-        if close and cand.status != "excluded":
-            if evidence:
-                board.record_evidence(cand.id, "agent", 1.0, evidence, evidence)
-            return cand.id
-    cid = cand_id or next_id(board)
-    board.add_candidate(cid, label, lat, lon, probability_share=1.0, covers=label)
-    if evidence:
-        board.record_evidence(cid, "agent", 1.0, evidence, evidence)
-    return cid
+    with board.lock:
+        for cand in board.candidates.values():
+            close = abs(cand.lat - lat) < 0.00015 and abs(cand.lon - lon) < 0.00015
+            if close and cand.status != "excluded":
+                if evidence:
+                    board.record_evidence(cand.id, "agent", 1.0, evidence, evidence)
+                return cand.id
+        cid = cand_id or next_id(board)
+        board.add_candidate(cid, label, lat, lon, probability_share=1.0, covers=label)
+        if evidence:
+            board.record_evidence(cid, "agent", 1.0, evidence, evidence)
+        return cid
 
 

@@ -9,8 +9,12 @@ from typing import Any
 
 from . import chronoloc, geo_math, overpass, pose, sat_scan, satellite, skyline
 from ._detective_tools_base import ToolContext, ToolResult, _integer, _number, _str_list
+from ._detective_tools_spatial import run_overpass_intersect, run_sat_grid
 
-ACTIONS = frozenset({"overpass_ring", "sat_scan", "skyline", "sun", "pose"})
+ACTIONS = frozenset({
+    "overpass_ring", "overpass_intersect", "sat_grid", "sat_scan", "skyline",
+    "sun", "pose",
+})
 
 
 @dataclass(frozen=True)
@@ -259,8 +263,11 @@ def run_pose(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 def run(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    handlers = {"overpass_ring": run_ring, "sat_scan": run_sat_scan,
-                "skyline": run_skyline, "sun": run_sun, "pose": run_pose}
+    handlers = {
+        "overpass_ring": run_ring, "overpass_intersect": run_overpass_intersect,
+        "sat_grid": run_sat_grid, "sat_scan": run_sat_scan,
+        "skyline": run_skyline, "sun": run_sun, "pose": run_pose,
+    }
     handler = handlers.get(action)
     if handler is None:
         raise ValueError(f"unknown geo action: {action!r}")

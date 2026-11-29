@@ -1,0 +1,161 @@
+"""Walk a short series of Street View stops forward along a bearing."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import geo_math, street_api
+from ._detective_tools_base import (
+    ToolContext,
+    ToolResult,
+    _number,
+    upsert_candidate,
+)
+from ._sheets import contact_sheet
+
+STREET_WALK_RADIUS_M = 60.0
+STREET_WALK_NEXT_HINT = (
+    "Walk stops are on the contact sheet. Call match with the best 1-2 "
+    "candidate_images (use crop for the exact storefront) before walking further."
+)
+
+
+@dataclass(frozen=True)
+class StreetWalkArgs:
+    lat: float
+    lon: float
+    bearing_deg: float
+    steps: int
+    step_m: float
+    headings: tuple[float, ...] | None
+
+
+@dataclass(frozen=True)
+class WalkView:
+    source: str
+    path: str
+    lat: float
+    lon: float
+    heading: float
+    panoid: str | None
+    status: str
+
+
+def _clamped_int(raw: dict[str, Any], key: str, *, lo: int, hi: int,
+                 default: int) -> int:
+    value = raw.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{key} must be an integer")
+    return min(max(value, lo), hi)
+
+
+def _clamped_number(raw: dict[str, Any], key: str, *, lo: float, hi: float,
+                    default: float) -> float:
+    return min(max(_number(raw, key, default=default), lo), hi)
+
+
+def _walk_headings(raw: dict[str, Any]) -> tuple[float, ...] | None:
+    value = raw.get("headings")
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(v, int) and not isinstance(v, bool) for v in value
+    ):
+        raise ValueError("headings must be a list of integers")
+    return tuple(float(v % 360) for v in value) or None
+
+
+def parse_street_walk(raw: dict[str, Any]) -> StreetWalkArgs:
+    return StreetWalkArgs(
+        _number(raw, "lat", lo=-90, hi=90),
+        _number(raw, "lon", lo=-180, hi=180),
+        _number(raw, "bearing_deg", lo=0.0, hi=360.0),
+        _clamped_int(raw, "steps", lo=1, hi=5, default=3),
+        _clamped_number(raw, "step_m", lo=15.0, hi=100.0, default=30.0),
+        _walk_headings(raw),
+    )
+
+
+def _walk_view(raw: dict[str, Any]) -> WalkView:
+    path, status = raw.get("path"), raw.get("status")
+    if not isinstance(path, str) or not isinstance(status, str):
+        raise TypeError("street view row needs path and status text")
+    panoid = raw.get("panoid")
+    return WalkView(
+        str(raw.get("source") or ""), path,
+        float(raw.get("lat") or 0.0), float(raw.get("lon") or 0.0),
+        float(raw.get("heading") or 0.0),
+        panoid if isinstance(panoid, str) else None, status)
+
+
+def _walk_stop(args: StreetWalkArgs, step: int, headings: tuple[float, ...],
+               root: Path, seen: set[str]) -> tuple[
+                   tuple[float, float], list[Path], list[str]]:
+    lat, lon = geo_math.step_along_bearing(
+        args.lat, args.lon, args.bearing_deg, args.step_m * step)
+    views = street_api.fetch_street_views(
+        lat, lon, root, headings=headings, radius_m=STREET_WALK_RADIUS_M)
+    paths: list[Path] = []
+    labels: list[str] = []
+    for raw in views:
+        view = _walk_view(raw)
+        key = view.panoid or view.path
+        if key in seen:
+            continue
+        seen.add(key)
+        if view.status == "ok" and Path(view.path).is_file():
+            paths.append(Path(view.path))
+            labels.append(
+                f"S{step} {lat:.5f},{lon:.5f} h{view.heading:.0f} "
+                f"{Path(view.path).name}")
+    return (lat, lon), paths, labels
+
+
+def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_street_walk(raw)
+    headings = args.headings or (
+        args.bearing_deg, (args.bearing_deg + 90) % 360,
+        (args.bearing_deg + 270) % 360)
+    root = ctx.out_dir / "street_walk"
+    seen: set[str] = set()
+    points: list[dict[str, float]] = []
+    view_paths: list[Path] = []
+    labels: list[str] = []
+    errors: list[str] = []
+    for step in range(1, args.steps + 1):
+        try:
+            (lat, lon), paths, step_labels = _walk_stop(
+                args, step, headings, root, seen)
+        except (street_api.StreetApiError, ValueError, OSError) as exc:
+            # One dead pano must not hide the stops that did return.
+            errors.append(f"step {step}: {exc}")
+            continue
+        points.append({"step": step, "lat": lat, "lon": lon})
+        view_paths.extend(paths)
+        labels.extend(step_labels)
+    if not view_paths and errors:
+        raise street_api.StreetApiError("; ".join(errors))
+    artifact: Path | None = None
+    if view_paths:
+        cols = min(3, len(view_paths))
+        artifact = contact_sheet(
+            view_paths, ctx.out_dir / "street_walk_sheet.png", cols=cols,
+            rows=math.ceil(len(view_paths) / cols), labels=labels)
+    cid = upsert_candidate(
+        ctx.board, f"street walk {args.lat:.5f},{args.lon:.5f}",
+        args.lat, args.lon, "street walk started")
+    if artifact and cid in ctx.board.candidates:
+        ctx.board.record_evidence(
+            cid, "street_walk_views", float(len(view_paths)), str(artifact),
+            f"{args.steps} steps showed {len(view_paths)} unique views")
+    return ToolResult("street_walk", bool(view_paths), {
+        "candidate_id": cid, "bearing_deg": args.bearing_deg,
+        "step_m": args.step_m, "headings": list(headings), "points": points,
+        "count": len(view_paths),
+        "view_paths": [str(path) for path in view_paths],
+        "next_hint": STREET_WALK_NEXT_HINT,
+        **({"errors": errors} if errors else {}),
+    }, (str(artifact),) if artifact else ())

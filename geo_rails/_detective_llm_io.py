@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
+import tempfile
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -24,10 +28,76 @@ IMAGE_JPEG_QUALITY = 80
 REASONING_MAX_TOKENS = 320
 FREE_LLM_PROVIDER = "freellmapi"
 FREE_LLM_TIMEOUT_CAP = 10.0
+COOLDOWN_SECONDS = 600.0
+DEFAULT_COOLDOWN_PATH = Path("/tmp/geo_rails_llm_cooldown.json")
 
 
 class LlmError(RuntimeError):
     """Every model in the chain failed or returned unusable JSON."""
+
+
+@dataclass(frozen=True)
+class LlmCooldown:
+    """Model slug -> epoch seconds until which that slug is skipped."""
+
+    until: dict[str, float]
+
+
+def cooldown_path() -> Path:
+    return Path(os.environ.get("GEO_LLM_COOLDOWN_PATH", DEFAULT_COOLDOWN_PATH))
+
+
+def read_cooldown(path: Path | None = None) -> LlmCooldown:
+    # A missing or corrupt cache is not a failure: the next call simply probes.
+    try:
+        raw = json.loads((path or cooldown_path()).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return LlmCooldown({})
+    if not isinstance(raw, dict):
+        return LlmCooldown({})
+    until: dict[str, float] = {}
+    for key, value in raw.items():
+        if isinstance(key, str) and isinstance(value, (int, float)) \
+                and not isinstance(value, bool):
+            until[key] = float(value)
+    return LlmCooldown(until)
+
+
+def write_cooldown(state: LlmCooldown, path: Path | None = None) -> None:
+    target = path or cooldown_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.stem}.", suffix=".json",
+                               dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(state.until, handle)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def cooled_down(model_id: str, *, now: float | None = None,
+                path: Path | None = None) -> bool:
+    until = read_cooldown(path).until.get(model_id)
+    return until is not None and until > (time.time() if now is None else now)
+
+
+def record_failure(model_id: str, *, now: float | None = None,
+                   path: Path | None = None) -> None:
+    stamp = time.time() if now is None else now
+    until = dict(read_cooldown(path).until)
+    until = {key: value for key, value in until.items() if value > stamp}
+    until[model_id] = stamp + COOLDOWN_SECONDS
+    write_cooldown(LlmCooldown(until), path)
+
+
+def _record_if_free(model_id: str, status: int | None = None) -> None:
+    if model_id.partition("/")[0] != FREE_LLM_PROVIDER:
+        return
+    if status is not None and status != 429 and status < 500:
+        return
+    record_failure(model_id)
 
 
 def effective_timeout(model_id: str, timeout: float) -> float:
@@ -89,14 +159,19 @@ def http_chat(
         headers["Authorization"] = f"Bearer {key}"
     timeout = effective_timeout(model_id, timeout)
     body = _request_body(provider.name, model, messages)
-    response = _post(provider, body, headers, timeout)
-    # Some endpoints reject the reasoning field outright; one retry preserves
-    # the fast GLM path elsewhere without burning the turn.
-    if response.status_code == 400 and "reasoning" in response.text.lower():
-        body = dict(body)
-        body.pop("reasoning", None)
+    try:
         response = _post(provider, body, headers, timeout)
+        # Some endpoints reject the reasoning field outright; one retry preserves
+        # the fast GLM path elsewhere without burning the turn.
+        if response.status_code == 400 and "reasoning" in response.text.lower():
+            body = dict(body)
+            body.pop("reasoning", None)
+            response = _post(provider, body, headers, timeout)
+    except LlmError:
+        _record_if_free(model_id)
+        raise
     if response.status_code != 200:
+        _record_if_free(model_id, response.status_code)
         snippet = response.text[:180].replace("\n", " ")
         raise LlmError(f"{provider.name} HTTP {response.status_code}: {snippet}")
     try:

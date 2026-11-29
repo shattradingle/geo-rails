@@ -17,15 +17,20 @@ TOOLS = {
     "crop": '{"box":[x1,y1,x2,y2],"label":"street_sign","image":"query"}',
     "ocr": '{"image":"query","city_hint":"...","country_hint":"..."}',
     "nominatim": '{"query":"Princelet Street, London","countrycodes":"gb","limit":5}',
+    "web_search": '{"query":"\\"COLD\\" \\"Princelet Street\\" London","max_results":6}',
+    "meta_lookup": '{"category":"bollards","keywords":"baltic two white bands","countries":["LT","LV","EE"],"limit":8}',
     "reverse": '{"image":"<crop_or_query>"}',
     "plonk": '{"image":"query","num_samples":64}',
     "geoclip": '{"image":"query","top_k":5}',
     "overpass_ring": '{"lat":54.6,"lon":25.2,"min_km":8,"max_km":14,"query_tags":["building=warehouse"]}',
+    "overpass_intersect": '{"anchor_lat":54.6,"anchor_lon":25.2,"features":["building=industrial|warehouse","landuse=forest|natural=wood"],"within_m":200,"min_km":8,"max_km":14}',
+    "sat_grid": '{"lat":54.6,"lon":25.2,"radius_m":2500,"grid_size":4}',
     "sat_scan": '{"lat":54.6,"lon":25.2,"radius_m":1500,"prompts":["white warehouse"],"zoom":17}',
     "skyline": '{"lat":54.6,"lon":25.2,"radius_km":30}',
     "sun": '{"lat":54.6,"lon":25.2,"timestamp_utc":"2024-06-01T12:00:00Z"}',
     "street": '{"lat":54.6,"lon":25.2,"radius_m":120,"max_views":6}',
-    "match": '{"query_image":"query","candidate_images":["..."],"candidate_id":"h01"}',
+    "street_walk": '{"lat":54.6,"lon":25.2,"bearing_deg":90,"steps":3,"step_m":30}',
+    "match": '{"query_image":"query","candidate_images":["..."],"candidate_id":"h01","auto_mask":true}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
     "exclude": '{"candidate_id":"h01","reason":"wrong roofline","artifact":"...","covers":"..."}',
     "add_hypothesis": '{"lat":54.6,"lon":25.2,"label":"...","evidence":"..."}',
@@ -41,7 +46,9 @@ road markings, sun and shadows, terrain.
 
 Work in short loops. Each reply MUST be one JSON object:
 {{"thought": "one concise sentence", "action": "tool_name", "args": {{...}}}}
-Use exactly one action per turn. Prefer tight crops before guessing places.
+Use one action per turn by default. For 2-3 independent lookups (e.g. crop +
+nominatim + plonk) you may reply with "actions": [{{"action": "...", "args": {{...}}}}, ...] instead.
+Prefer tight crops before guessing places.
 A crop/satellite/street contact sheet becomes an image you can inspect next turn.
 
 Tools (args shapes):
@@ -50,8 +57,12 @@ Tools (args shapes):
 Rules:
 - Context-first: when context names candidate cities/regions and the photo shows a
   distinctive landmark (TV tower, bridge, stadium, sign), test those regions FIRST
-  via nominatim + overpass_ring + sat_scan + skyline before chasing global plonk/
-  geoclip hotspots in unrelated countries.
+  via nominatim + overpass_intersect + sat_grid + skyline before chasing global
+  plonk/geoclip hotspots in unrelated countries. Prefer sat_grid over CPU
+  sat_scan for visual aerial scouting; zoom into a labeled cell (e.g. C2) next.
+  overpass_intersect finds OSM features co-located around an anchor in one query.
+- Walk the block: if a street view is 20-70 m from the exact door, use street_walk
+  along the facade bearing instead of re-fetching the same pano.
 - Match after street: once street returns views near a candidate, immediately call
   match with those candidate_images (use a building/background crop as query_image
   if a selfie, person, or lyric overlay covers the foreground). Do not fetch more
@@ -69,13 +80,20 @@ Rules:
 
 def initial_text(context: str | None, media: dict[str, Any]) -> str:
     lines = ["Turn 0: visually decompose the attached photo."]
+    lines.append(
+        "Rainbolt checklist (fastest eliminators first): driving side -> sun and "
+        "shadow direction -> bollards and utility poles -> road-line colour and "
+        "dash pattern -> plates and script -> vegetation and architecture/roofs."
+    )
     if media.get("kind") == "video":
         lines.append(
             f"Video frames: {media.get('frames_seen', 0)}; a contact sheet is attached."
         )
     lines.append(
         "List concrete anchors, then call ONE tool (often a tight crop of a sign "
-        "or a distant tower, or nominatim if text is directly readable)."
+        "or a distant tower, or nominatim if text is directly readable). "
+        "Use web_search for shop names/graffiti/posters and meta_lookup for "
+        "granular country cues that vision models miss."
     )
     if context:
         lines.append(f"User context: {context}")
@@ -115,7 +133,7 @@ def turn_text(
     return (
         "Continue the investigation. Current state JSON:\n"
         + json.dumps(payload, default=str)[:8000]
-        + "\nReply with ONE JSON action object."
+        + "\nReply with ONE JSON action object (or an \"actions\" batch of 2-3)."
     )
 
 
@@ -124,6 +142,7 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
     keep = (
         "ok", "action", "error", "candidates", "decision", "inliers", "score",
         "views", "artifact_image", "lines", "hotspots", "cells", "profile",
+        "hits", "registered", "results", "entries", "engines",
         "tier", "solved", "check", "count",
     )
     trimmed = {key: result[key] for key in keep if key in result}
