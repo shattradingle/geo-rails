@@ -7,6 +7,7 @@ domain/IO failure, so missing weights or an offline host never kill a run.
 from __future__ import annotations
 
 import logging
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -14,6 +15,7 @@ from . import cues_auto, geoclip, ocr_anchor, plonk
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._match_mask import prepare_match_query
+from ._ocr_clues import extract_clues
 from .board import Board
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,39 @@ WORKERS = 4
 OCR_TOP_LINES = 15
 TOP_HOTSPOTS = 5
 RAIL_TIMEOUT_S = 15.0
+MIN_OCR_CONF = 0.40
+MIN_ALNUM_CHARS = 2
+_REPEATED_WORD = re.compile(r"\b(\w{2,})\b(?:[\s,.;:!?-]+\1\b){2,}",
+                            re.IGNORECASE)
+_WRAPPED_SUBTITLE = re.compile(r"^\([^()]{3,60}\)$")
+_MUSIC_CHROME = re.compile(
+    r"^(original sound|add a comment|add yours|now playing|for you)\b",
+    re.IGNORECASE)
+
+
+def _is_overlay_line(text: str) -> bool:
+    """Detect lyric runs and player chrome that carry no physical location."""
+    clean = " ".join(text.split())
+    return bool(
+        _REPEATED_WORD.search(clean)
+        or _WRAPPED_SUBTITLE.match(clean)
+        or _MUSIC_CHROME.match(clean)
+    )
+
+
+def _near_overlay(box: list[Any], overlay_boxes: list[list[Any]]) -> bool:
+    if len(box) != 4:
+        return False
+    x1, y1, x2, y2 = (float(v) for v in box)
+    for other in overlay_boxes:
+        if len(other) != 4:
+            continue
+        ox1, oy1, ox2, oy2 = (float(v) for v in other)
+        x_gap = max(ox1 - x2, x1 - ox2, 0.0)
+        y_gap = max(oy1 - y2, y1 - oy2, 0.0)
+        if x_gap <= 80.0 and y_gap <= 150.0:
+            return True
+    return False
 
 
 def _ocr_worker(ctx: ToolContext) -> dict[str, Any]:
@@ -34,9 +69,37 @@ def _ocr_worker(ctx: ToolContext) -> dict[str, Any]:
          "box": list(line.box)}
         for line in lines
     ]
-    rows.sort(key=lambda row: row["confidence"], reverse=True)
-    return {"ok": True, "lines": rows[:OCR_TOP_LINES],
-            "count": len(rows), "empty": not rows}
+    usable: list[dict[str, Any]] = []
+    overlays: list[dict[str, Any]] = []
+    ignored = 0
+    for row in rows:
+        text = str(row["text"])
+        if (float(row["confidence"]) < MIN_OCR_CONF
+                or sum(ch.isalnum() for ch in text) < MIN_ALNUM_CHARS):
+            ignored += 1
+            continue
+        # A lyric overlay is not physical text; keep it separate from the
+        # no-text gate so street/shop signs still count as usable OCR.
+        if _is_overlay_line(text) and not extract_clues([text]).clues:
+            overlays.append(row)
+            continue
+        usable.append(row)
+    if overlays:
+        ov_boxes = [row["box"] for row in overlays]
+        kept: list[dict[str, Any]] = []
+        for row in usable:
+            text = str(row["text"])
+            if _near_overlay(row["box"], ov_boxes) and not extract_clues([text]).clues:
+                overlays.append(row)
+            else:
+                kept.append(row)
+        usable = kept
+    usable.sort(key=lambda row: row["confidence"], reverse=True)
+    overlays.sort(key=lambda row: row["confidence"], reverse=True)
+    return {"ok": True, "lines": usable[:OCR_TOP_LINES],
+            "overlay_lines": overlays[:OCR_TOP_LINES],
+            "count": len(usable), "ignored_count": ignored,
+            "empty": not usable}
 
 
 def _cues_worker(ctx: ToolContext) -> dict[str, Any]:

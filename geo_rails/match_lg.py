@@ -23,6 +23,8 @@ DEFAULT_FEATURE = "superpoint"
 MAX_SIDE = 800
 RANSAC_PX = 5.0
 MIN_MATCHES = 8
+_DARK_LUMA = 80.0
+CLAHE_INLIERS_FLOOR = 20
 
 
 class LightGlueError(RuntimeError):
@@ -81,6 +83,15 @@ def _extractor_and_matcher(feature: str) -> tuple[Any, Any]:
     return extractor, matcher
 
 
+def _clahe_rgb(rgb: np.ndarray) -> np.ndarray:
+    """Boost local contrast on the L channel only, leaving colour intact."""
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    lum, a_chan, b_chan = cv2.split(lab)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    merged = cv2.merge((clahe.apply(lum), a_chan, b_chan))
+    return cv2.cvtColor(merged, cv2.COLOR_LAB2RGB)
+
+
 def _pair_counts(target: Any, candidate: Any, matcher: Any) -> LightGlueMatch:
     import torch
 
@@ -106,12 +117,28 @@ def run_worker(
         raise LightGlueError(candidate_feature_error)
     if extractor is None or matcher is None:
         extractor, matcher = _extractor_and_matcher(feature)
-    target_features = extractor.extract(_tensor(_load_rgb(target)))
+    target_rgb = _load_rgb(target)
+    target_features = extractor.extract(_tensor(target_rgb))
+    target_is_dark = float(target_rgb.mean()) < _DARK_LUMA
+    clahe_target: Any = None
     results: list[dict[str, object]] = []
     for path in candidates:
         try:
-            candidate = extractor.extract(_tensor(_load_rgb(path)))
+            candidate_rgb = _load_rgb(path)
+            candidate = extractor.extract(_tensor(candidate_rgb))
             matched = _pair_counts(target_features, candidate, matcher)
+            if target_is_dark and matched.inliers < CLAHE_INLIERS_FLOOR:
+                if clahe_target is None:
+                    clahe_target = extractor.extract(
+                        _tensor(_clahe_rgb(target_rgb)))
+                boosted_candidate = (
+                    extractor.extract(_tensor(_clahe_rgb(candidate_rgb)))
+                    if float(candidate_rgb.mean()) < _DARK_LUMA
+                    else candidate
+                )
+                boosted = _pair_counts(clahe_target, boosted_candidate, matcher)
+                if (boosted.inliers, boosted.matches) > (matched.inliers, matched.matches):
+                    matched = boosted
         except (OSError, RuntimeError, cv2.error) as exc:
             results.append(
                 asdict(LightGlueMatch(str(path), 0, 0, f"{type(exc).__name__}: {exc}"))

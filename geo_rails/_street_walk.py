@@ -15,6 +15,7 @@ from ._detective_tools_base import (
     upsert_candidate,
 )
 from ._sheets import contact_sheet
+from ._street_render import next_seq, stage_views
 
 STREET_WALK_RADIUS_M = 60.0
 STREET_WALK_NEXT_HINT = (
@@ -31,6 +32,8 @@ class StreetWalkArgs:
     steps: int
     step_m: float
     headings: tuple[float, ...] | None
+    pitch: float = 0.0
+    fov: float = 90.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,8 @@ def parse_street_walk(raw: dict[str, Any]) -> StreetWalkArgs:
         _clamped_int(raw, "steps", lo=1, hi=5, default=3),
         _clamped_number(raw, "step_m", lo=15.0, hi=100.0, default=30.0),
         _walk_headings(raw),
+        _clamped_number(raw, "pitch", lo=-45.0, hi=45.0, default=0.0),
+        _clamped_number(raw, "fov", lo=20.0, hi=120.0, default=90.0),
     )
 
 
@@ -91,13 +96,25 @@ def _walk_view(raw: dict[str, Any]) -> WalkView:
         panoid if isinstance(panoid, str) else None, status)
 
 
+def _stage_walk_views(args: StreetWalkArgs, lat: float, lon: float,
+                      headings: tuple[float, ...], root: Path,
+                      walk_idx: int, step: int) -> list[dict[str, Any]]:
+    lens = {} if (args.pitch, args.fov) == (0.0, 90.0) else {
+        "pitch": args.pitch, "fov": args.fov}
+    return stage_views(
+        root, f"_w{walk_idx:02d}_s{step}", f"w{walk_idx:02d}_s{step}_",
+        lambda stage: street_api.fetch_street_views(
+            lat, lon, stage, headings=headings,
+            radius_m=STREET_WALK_RADIUS_M, **lens))
+
+
 def _walk_stop(args: StreetWalkArgs, step: int, headings: tuple[float, ...],
-               root: Path, seen: set[str]) -> tuple[
+               root: Path, seen: set[str], walk_idx: int,
+               view_coords: dict[str, tuple[float, float]]) -> tuple[
                    tuple[float, float], list[Path], list[str]]:
     lat, lon = geo_math.step_along_bearing(
         args.lat, args.lon, args.bearing_deg, args.step_m * step)
-    views = street_api.fetch_street_views(
-        lat, lon, root, headings=headings, radius_m=STREET_WALK_RADIUS_M)
+    views = _stage_walk_views(args, lat, lon, headings, root, walk_idx, step)
     paths: list[Path] = []
     labels: list[str] = []
     for raw in views:
@@ -107,10 +124,12 @@ def _walk_stop(args: StreetWalkArgs, step: int, headings: tuple[float, ...],
             continue
         seen.add(key)
         if view.status == "ok" and Path(view.path).is_file():
-            paths.append(Path(view.path))
+            resolved = Path(view.path)
+            view_coords[str(resolved.resolve())] = (view.lat, view.lon)
+            paths.append(resolved)
             labels.append(
                 f"S{step} {lat:.5f},{lon:.5f} h{view.heading:.0f} "
-                f"{Path(view.path).name}")
+                f"{resolved.name}")
     return (lat, lon), paths, labels
 
 
@@ -120,6 +139,7 @@ def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         args.bearing_deg, (args.bearing_deg + 90) % 360,
         (args.bearing_deg + 270) % 360)
     root = ctx.out_dir / "street_walk"
+    walk_idx = next_seq(root, "w")
     seen: set[str] = set()
     points: list[dict[str, float]] = []
     view_paths: list[Path] = []
@@ -128,7 +148,7 @@ def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     for step in range(1, args.steps + 1):
         try:
             (lat, lon), paths, step_labels = _walk_stop(
-                args, step, headings, root, seen)
+                args, step, headings, root, seen, walk_idx, ctx.view_coords)
         except (street_api.StreetApiError, ValueError, OSError) as exc:
             # One dead pano must not hide the stops that did return.
             errors.append(f"step {step}: {exc}")

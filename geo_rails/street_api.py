@@ -24,6 +24,7 @@ from ._street_render import (
     _image_ok,
     _save_ok,
     equirect_to_perspective,
+    zoom_center,
 )
 from .geo_math import distance_m
 
@@ -138,9 +139,10 @@ def _gsv_image(session: requests.Session, meta: GsvMeta, heading: float, pitch: 
     except (requests.RequestException, StreetApiError):
         pass  # thumbnail host 403/blank: try the legacy ggpht tile below
     try:
-        return _fetch_image(session, ggpht_url(meta.lat, meta.lon, heading, DEFAULT_W, DEFAULT_H, pitch=pitch), ggpht_headers())
+        fallback = _fetch_image(session, ggpht_url(meta.lat, meta.lon, heading, DEFAULT_W, DEFAULT_H, pitch=pitch), ggpht_headers())
     except (requests.RequestException, StreetApiError):
         return None
+    return zoom_center(fallback, fov)
 def fetch_gsv_pano_views(session: requests.Session, meta: GsvMeta, out_dir: Path, headings: list[float], seen_panoids: set[str] | None = None, origin: tuple[float, float] | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[StreetView]:
     """Render one panorama; a shared seen set dedupes adjacent pins on the same pano."""
     if seen_panoids is not None:
@@ -165,7 +167,7 @@ def _ggpht_views(session: requests.Session, lat: float, lon: float, out_dir: Pat
         except (requests.RequestException, StreetApiError):
             continue
         target = out_dir / f"ggpht_{int(heading)}{suffix}.jpg"
-        if _save_ok(target, image):
+        if _save_ok(target, zoom_center(image, fov)):
             views.append(_view("gsv", target, lat, lon, heading, None, None, (lat, lon)))
     return views
 def fetch_gsv_views(session: requests.Session, lat: float, lon: float, out_dir: Path, headings: list[float], radius_m: float, *, pitch: float = 0.0, fov: float = 90.0) -> list[StreetView]:
