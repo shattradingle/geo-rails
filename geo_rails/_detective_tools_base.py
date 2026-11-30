@@ -134,9 +134,31 @@ QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
 IMAGE_DIRS = ("", "street", "crops", "street_walk", "sat", "frames")
 
 
+def _resolve_crop_alias(raw: str, ctx: ToolContext) -> Path | None:
+    if not raw.lower().startswith("crop:"):
+        return None
+    stem = Path(raw.split(":", 1)[1].strip()).name
+    if not stem:
+        return None
+    crops = ctx.out_dir / "crops"
+    if not crops.is_dir():
+        return None
+    for direct in (crops / stem, crops / f"{stem}.png"):
+        if direct.is_file():
+            return direct
+    matches = sorted(
+        (p for p in crops.glob(f"{stem}_c*.png") if p.is_file()),
+        key=lambda p: p.stat().st_mtime,
+    )
+    return matches[-1] if matches else None
+
+
 def resolve_image(raw_image: str, ctx: ToolContext) -> Path:
     """Resolve a tool image, also accepting bare names from contact-sheet labels."""
     raw = raw_image.strip()
+    aliased = _resolve_crop_alias(raw, ctx)
+    if aliased is not None:
+        return aliased
     name = Path(raw).name
     lowered = name.lower()
     if lowered in QUERY_ALIASES or name == ctx.query_image.name:
@@ -226,8 +248,8 @@ def has_evidence_source(cand: object, prefix: str) -> bool:
 
 def confirm_ready_payload(ctx: ToolContext, candidate_id: str, inliers: int,
                           decision: str) -> dict[str, Any]:
-    """Nominatim hit + >=12 geometric inliers is enough for a finish call."""
-    if not (inliers >= 12 or decision != "ABSTAIN"):
+    """Nominatim hit + non-ABSTAIN >=12 geometric inliers is finish-ready."""
+    if decision == "ABSTAIN" or inliers < 12:
         return {}
     target = candidate_id
     if not target:

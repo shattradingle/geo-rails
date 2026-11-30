@@ -272,9 +272,23 @@ def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
     return ToolResult("meta_lookup", bool(payload.get("ok")), payload)
 
 
+MIN_PRIOR_SIDE = 160
+MAX_PRIOR_ASPECT = 2.5
+
+
 def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:
     args = parse_prior(raw)
     source = resolve_image(args.image, ctx)
+    with Image.open(source) as probe:
+        width, height = probe.size
+    aspect = max(width / max(height, 1), height / max(width, 1))
+    if min(width, height) < MIN_PRIOR_SIDE or aspect > MAX_PRIOR_ASPECT:
+        return ToolResult(action, False, {
+            "error": (
+                f"{action} skipped narrow/tiny crop ({width}x{height}); "
+                "use full 'query' or a >=160px near-square crop"
+            ),
+        })
     if action == "plonk":
         from . import plonk
         result = plonk.predict_plonk(source, num_samples=args.num_samples,

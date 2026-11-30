@@ -302,3 +302,71 @@ def test_eval_blind_handles_missing_prediction_and_bad_row(tmp_path: Path) -> No
     broken.write_text("{not json\n")
     with pytest.raises(ValueError, match="broken.jsonl:1"):
         module.load_manifest(broken)
+
+
+def test_parse_actions_unwraps_wrapped_actions_batch() -> None:
+    from geo_rails import detective
+
+    actions = detective.parse_actions({
+        "thought": "parallel lookup",
+        "action": "actions",
+        "args": {"actions": [
+            {"action": "nominatim", "args": {"query": "X"}},
+            {"action": "sun", "args": {"lat": 51.5, "lon": -0.1}},
+        ]},
+    })
+    assert [a.action for a in actions] == ["nominatim", "sun"]
+
+
+def test_resolve_image_handles_crop_prefix_and_prior_rejects_strip(
+        ctx: ToolContext) -> None:
+    from PIL import Image
+
+    from geo_rails._detective_tools import dispatch
+    from geo_rails._detective_tools_base import resolve_image
+
+    crops = ctx.out_dir / "crops"
+    crops.mkdir(parents=True, exist_ok=True)
+    target = crops / "query_sign_wall_c01.png"
+    Image.new("RGB", (530, 120), (20, 30, 40)).save(target)
+    assert resolve_image("crop:query_sign_wall", ctx) == target
+    res = dispatch("geoclip", {"image": "crop:query_sign_wall", "top_k": 5}, ctx)
+    assert not res.ok
+    assert "narrow/tiny crop" in res.payload["error"]
+
+
+def test_abstain_match_blocks_confirm_ready_and_nominatim_proof(
+        ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    from geo_rails._detective_gate import enforce_proof_gate
+
+    ctx.board.add_candidate("h02", "Kirkgate, Leeds", 53.795, -1.535, 1.0)
+    ctx.board.record_evidence("h02", "agent", 1.0, "nominatim:Kirkgate", "nominatim:Kirkgate")
+    candidate = _png(ctx.out_dir / "street" / "wide.jpg")
+    monkeypatch.setattr(visual, "prepare_match_query", lambda p, _o, auto=True: p)
+    monkeypatch.setattr(visual, "_zoomed_views", lambda *_a: [])
+    monkeypatch.setattr(visual.match, "rank_candidates", lambda _q, images, **_k: [
+        {"path": images[0], "dinov2_sim": 0.12, "inliers": 14,
+         "combined_score": 0.28, "decision": "ABSTAIN"}])
+    res = dispatch("match", {"query_image": "query", "candidate_images": [str(candidate)],
+                             "candidate_id": "h02"}, ctx)
+    assert "confirm_ready" not in res.payload
+    trace = [
+        {"action": "nominatim", "ok": True, "result": {"candidates": [{"candidate_id": "h02"}]}},
+        {"action": "street", "ok": True, "result": {"candidate_id": "h02", "count": 6}},
+        {"action": "match", "ok": False, "args": {"candidate_id": "h02"}, "result": res.payload},
+    ]
+    gate = enforce_proof_gate(ctx.board, trace, "h02", "CONFIRMED")
+    assert gate["tier"] != "CONFIRMED" and gate["downgraded"] is True
+
+
+def test_ocr_worker_drops_google_watermark_into_overlays(
+        ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
+    from geo_rails import _detective_intake as intake_mod
+    from geo_rails import ocr_anchor
+
+    monkeypatch.setattr(intake_mod.ocr_anchor, "ocr_image", lambda _p: (
+        ocr_anchor.OcrLine("@202600gle", 0.96, (10, 10, 100, 30), "rapid"),
+    ))
+    payload = intake_mod._ocr_worker(ctx)
+    assert payload["lines"] == [] and payload["empty"] is True
+    assert [row["text"] for row in payload["overlay_lines"]] == ["@202600gle"]

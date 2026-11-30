@@ -56,6 +56,10 @@ MAX_BATCH_ACTIONS = 3
 def parse_actions(doc: dict[str, Any]) -> list[Action]:
     """Accept one action or an independent 2-3 action batch (never finish)."""
     raw_actions = doc.get("actions")
+    if raw_actions is None and doc.get("action") == "actions":
+        args = doc.get("args")
+        if isinstance(args, dict) and "actions" in args:
+            raw_actions = args.get("actions")
     if raw_actions is None:
         return [parse_action(doc)]
     if not isinstance(raw_actions, list) or not raw_actions:

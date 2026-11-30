@@ -106,22 +106,25 @@ def _nominatim_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool
 
 
 def _has_confirming_visual(trace: list[dict[str, Any]], cand: Candidate) -> bool:
+    match_attempted = False
+    street_seen = False
     for entry in trace:
-        if not entry.get("ok"):
-            continue
-        result = entry.get("result")
-        if not isinstance(result, dict):
-            continue
+        action = entry.get("action")
         args = entry.get("args")
-        if (entry.get("action") == "match" and isinstance(args, dict)
-                and args.get("candidate_id") == cand.id
-                and int(result.get("inliers") or 0) >= 12):
-            return True
-        if (entry.get("action") == "street"
+        result = entry.get("result")
+        if action == "match" and isinstance(args, dict) and args.get("candidate_id") == cand.id:
+            match_attempted = True
+            if isinstance(result, dict):
+                inliers = int(result.get("inliers") or 0)
+                decision = str(result.get("decision") or "ABSTAIN")
+                if inliers >= 25 or (inliers >= 12 and decision != "ABSTAIN"):
+                    return True
+        if (entry.get("ok") and action == "street" and isinstance(result, dict)
                 and result.get("candidate_id") == cand.id
                 and int(result.get("count") or 0) > 0):
-            return True
-    return False
+            street_seen = True
+    # Never rubber-stamp a failed (ABSTAIN) geometric match just because street views exist.
+    return street_seen and not match_attempted
 
 
 def _ring_support(trace: list[dict[str, Any]], board: Board) -> list[str]:
