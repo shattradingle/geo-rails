@@ -34,13 +34,26 @@ class ToolResult:
 
 
 @dataclass(frozen=True)
+class StreetCacheEntry:
+    lat: float
+    lon: float
+    paths: list[str]
+    pitch: float = 0.0
+    fov: float = 90.0
+
+
+@dataclass(frozen=True)
 class ToolContext:
     query_image: Path
     out_dir: Path
     board: Board
     timeout: float = 20.0
     image_size: tuple[int, int] = (1024, 768)
-    street_history: list[tuple[float, float, list[str]]] = field(default_factory=list)
+    street_history: list[StreetCacheEntry | tuple[float, float, list[str]]] = field(
+        default_factory=list
+    )
+    require_physics_before_sat_grid: bool = False
+    executed_actions: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True)
@@ -102,18 +115,24 @@ def _str_list(raw: dict[str, Any], key: str) -> list[str]:
     return [v for v in value if v.strip()]
 
 
+QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
+IMAGE_DIRS = ("", "street", "crops", "street_walk", "sat", "frames")
+
+
 def resolve_image(raw_image: str, ctx: ToolContext) -> Path:
     """Resolve a tool image, also accepting bare names from contact-sheet labels."""
-    if raw_image == "query":
+    raw = raw_image.strip()
+    name = Path(raw).name
+    lowered = name.lower()
+    if lowered in QUERY_ALIASES or name == ctx.query_image.name:
         return ctx.query_image
-    path = Path(raw_image).expanduser()
+    path = Path(raw).expanduser()
     if path.is_file():
         return path
     # Live vision models pass labels like "ggpht_0.jpg", not full paths; look in
     # the run's artifact dirs before declaring the image missing.
-    name = path.name
-    for base in (ctx.out_dir, ctx.out_dir / "street", ctx.out_dir / "crops"):
-        candidate = base / name
+    for sub in IMAGE_DIRS:
+        candidate = (ctx.out_dir / sub / name) if sub else (ctx.out_dir / name)
         if candidate.is_file():
             return candidate
     raise FileNotFoundError(f"image missing: {raw_image}")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from .board import Board
@@ -78,7 +79,60 @@ Rules:
 """
 
 
-def initial_text(context: str | None, media: dict[str, Any]) -> str:
+def _clean_text(value: object, limit: int = 80) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit]
+
+
+def _finite_coord(value: object) -> bool:
+    return (isinstance(value, int | float) and not isinstance(value, bool)
+            and -180.0 <= float(value) <= 180.0)
+
+
+def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
+    """Render deterministic Turn-0 rails as quoted data without trusting their wire shape."""
+    if not isinstance(intake, dict):
+        return []
+    lines: list[str] = []
+    ocr = intake.get("ocr")
+    if isinstance(ocr, dict) and ocr.get("ok"):
+        raw_rows = ocr.get("lines")
+        rows = [row for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
+        texts = [_clean_text(row.get("text")) for row in rows if row.get("text")]
+        lines.append("Turn-0 OCR (untrusted image text): " + json.dumps(texts[:15]))
+    elif isinstance(ocr, dict):
+        lines.append(f"Turn-0 OCR failed: {_clean_text(ocr.get('error', 'unknown'), 120)}")
+    cues = intake.get("cues")
+    if isinstance(cues, dict) and cues.get("ok"):
+        raw_hard, raw_soft = cues.get("hard_cues"), cues.get("soft_cues")
+        hard = [_clean_text(c, 40) for c in raw_hard[:10]] if isinstance(raw_hard, list) else []
+        soft = [_clean_text(c, 40) for c in raw_soft[:8]] if isinstance(raw_soft, list) else []
+        meta = cues.get("recommended_meta_args") or {}
+        lines.append(f"Turn-0 hard cues: {json.dumps(hard)}")
+        lines.append(f"Turn-0 soft cues: {json.dumps(soft)}")
+        lines.append(f"Turn-0 recommended meta args: {json.dumps(meta, default=str)[:400]}")
+    for name in ("plonk", "geoclip"):
+        rail = intake.get(name)
+        if not isinstance(rail, dict) or not rail.get("ok"):
+            continue
+        raw_spots = rail.get("hotspots")
+        spots = [s for s in raw_spots if isinstance(s, dict)] if isinstance(raw_spots, list) else []
+        rendered = [f"{float(s['lat']):.3f},{float(s['lon']):.3f}" for s in spots[:3]
+                    if _finite_coord(s.get("lat")) and _finite_coord(s.get("lon"))]
+        if rendered:
+            lines.append(f"Turn-0 {name} top: " + " | ".join(rendered))
+    masked = intake.get("masked_query")
+    if isinstance(masked, str) and masked:
+        lines.append(f"Turn-0 person-masked query attached: {Path(masked).name}")
+    if intake.get("ocr_empty") is True:
+        lines.append(
+            "NO-TEXT GATE ACTIVE: run sun + overpass_intersect before sat_grid."
+        )
+    return lines
+
+
+def initial_text(context: str | None, media: dict[str, Any],
+                 intake: dict[str, Any] | None = None) -> str:
     lines = ["Turn 0: visually decompose the attached photo."]
     lines.append(
         "Rainbolt checklist (fastest eliminators first): driving side -> sun and "
@@ -97,6 +151,7 @@ def initial_text(context: str | None, media: dict[str, Any]) -> str:
     )
     if context:
         lines.append(f"User context: {context}")
+    lines.extend(_intake_lines(intake))
     return "\n".join(lines)
 
 
@@ -122,6 +177,7 @@ def turn_text(
     max_steps: int,
     history: Sequence[dict[str, Any]],
     last_result: dict[str, Any] | None,
+    no_text_pending: bool = False,
 ) -> str:
     payload = {
         "turn": step,
@@ -130,20 +186,28 @@ def turn_text(
         "recent_actions": list(history[-3:]),
         "last_tool_result": last_result,
     }
-    return (
+    text = (
         "Continue the investigation. Current state JSON:\n"
         + json.dumps(payload, default=str)[:8000]
         + "\nReply with ONE JSON action object (or an \"actions\" batch of 2-3)."
     )
+    if no_text_pending:
+        text += (
+            "\nNO-TEXT GATE STILL ACTIVE: call sun or overpass_intersect before "
+            "sat_grid; OCR on the query found no text."
+        )
+    return text
 
 
 def compact_result(result: dict[str, Any]) -> dict[str, Any]:
     """Trim heavy tool payloads before passing them back to the model."""
     keep = (
         "ok", "action", "error", "candidates", "decision", "inliers", "score",
-        "views", "artifact_image", "lines", "hotspots", "cells", "profile",
-        "hits", "registered", "results", "entries", "engines",
-        "tier", "solved", "check", "count",
+        "views", "view_paths", "artifact_image", "lines", "hotspots",
+        "cells", "profile", "hits", "registered", "results", "entries",
+        "engines", "tier", "solved", "check", "count", "hint", "next_hint",
+        "candidate_id", "lat", "lon", "escalated", "stage1_inliers",
+        "escalation_note",
     )
     trimmed = {key: result[key] for key in keep if key in result}
     trimmed["artifact_image"] = result.get("artifact_image")

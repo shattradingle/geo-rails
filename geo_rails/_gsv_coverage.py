@@ -24,7 +24,7 @@ COVERAGE_URL = (
 )
 GGPHT_URL = (
     "https://geo0.ggpht.com/cbk?cb_client=maps_sv.tactile&output=thumbnail"
-    "&ll={lat},{lon}&w={w}&h={h}&yaw={yaw}&pitch=0"
+    "&ll={lat},{lon}&w={w}&h={h}&yaw={yaw}&pitch={pitch:.0f}"
 )
 
 
@@ -81,8 +81,10 @@ def coverage_available(
     return parse_coverage(reply.text)
 
 
-def ggpht_url(lat: float, lon: float, heading: float, w: int, h: int) -> str:
-    return GGPHT_URL.format(lat=lat, lon=lon, yaw=heading % 360.0, w=w, h=h)
+def ggpht_url(lat: float, lon: float, heading: float, w: int, h: int, *,
+              pitch: float = 0.0) -> str:
+    return GGPHT_URL.format(lat=lat, lon=lon, yaw=heading % 360.0, w=w, h=h,
+                            pitch=pitch)
 
 
 def ggpht_headers() -> dict[str, str]:

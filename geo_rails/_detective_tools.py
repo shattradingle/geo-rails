@@ -104,23 +104,33 @@ _SIMPLE = {
 }
 
 
+_EXTRA_ERRORS = (LookupError, ArithmeticError, UnicodeError)
+
+
 def dispatch(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not isinstance(raw, dict):
         return ToolResult(action or "unknown", False, {}, error="args must be an object")
     handler = _SIMPLE.get(action)
     try:
         if action in {"plonk", "geoclip"}:
-            return run_prior(raw, ctx, action)
-        if handler is not None:
-            return handler(raw, ctx)
-        from . import _detective_tools_geo as geo
-        if action in geo.ACTIONS:
-            return geo.run(action, raw, ctx)
-        from . import _detective_tools_visual as visual
-        if action in visual.ACTIONS:
-            return visual.run(action, raw, ctx)
-    except ERRORS as exc:
+            result = run_prior(raw, ctx, action)
+        elif handler is not None:
+            result = handler(raw, ctx)
+        else:
+            result = _dispatch_rare(action, raw, ctx)
+    except (*ERRORS, *_EXTRA_ERRORS) as exc:
         return ToolResult(action, False, {}, error=f"{type(exc).__name__}: {exc}")
-    except Exception as exc:  # noqa: BLE001 - tool boundary; one bad tool must not kill the run
-        return ToolResult(action, False, {}, error=f"{type(exc).__name__}: {exc}")
+    if result.ok:
+        ctx.executed_actions.add(action)
+    return result
+
+
+def _dispatch_rare(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    """Geo/visual handlers are imported lazily to keep this module cheap."""
+    from . import _detective_tools_geo as geo
+    if action in geo.ACTIONS:
+        return geo.run(action, raw, ctx)
+    from . import _detective_tools_visual as visual
+    if action in visual.ACTIONS:
+        return visual.run(action, raw, ctx)
     return ToolResult(action or "unknown", False, {}, error=f"unknown action: {action!r}")

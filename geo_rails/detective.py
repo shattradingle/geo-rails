@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw
 
 from . import _detective_prompt as prompt
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
+from ._detective_intake import run_turn0_intake
 from ._detective_llm import (
     FREE_MODELS,
     LlmError,
@@ -93,17 +94,29 @@ def _load_settings(llm_fn: Any) -> LlmSettings:
 
 def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               max_steps: int, history: list[dict[str, Any]],
-              last: dict[str, Any] | None, artifacts: list[str]) -> tuple[list[dict], list[str]]:
+              last: dict[str, Any] | None, artifacts: list[str],
+              intake: dict[str, Any] | None = None,
+              no_text_pending: bool = False) -> tuple[list[dict], list[str]]:
     system = {"role": "system", "content": prompt.SYSTEM_PROMPT}
     if step == 0:
-        text = prompt.initial_text(context, media.to_dict())
+        text = prompt.initial_text(context, media.to_dict(), intake=intake)
         images = [media.query_image]
         if media.contact_sheet:
             images.append(media.contact_sheet)
+        masked = (intake or {}).get("masked_query")
+        if isinstance(masked, str) and Path(masked).is_file():
+            if Path(masked).resolve() != Path(media.query_image).resolve():
+                images.append(Path(masked))
     else:
-        text = prompt.turn_text(board, step, max_steps, history, last)
+        text = prompt.turn_text(board, step, max_steps, history, last,
+                                no_text_pending=no_text_pending)
         images = [media.query_image, *artifacts[-2:]]
     return [system, {"role": "user", "content": text}], images
+
+
+def _no_text_pending(ctx: ToolContext) -> bool:
+    return ctx.require_physics_before_sat_grid and ctx.executed_actions.isdisjoint(
+        {"sun", "overpass_intersect"})
 
 
 def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
@@ -126,10 +139,11 @@ def _execute(actions: list[Action], ctx: ToolContext) -> list[ToolResult]:
 def _run_turn(session: LlmSession, media: MediaInfo, context: str | None,
               board: Board, ctx: ToolContext, step: int, max_steps: int,
               budget: int, history: list[dict[str, Any]],
-              last: dict[str, Any] | None, artifacts: list[str]
+              last: dict[str, Any] | None, artifacts: list[str],
+              intake: dict[str, Any] | None = None
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
     messages, images = _messages(media, context, board, step, max_steps, history,
-                                 last, artifacts)
+                                 last, artifacts, intake, _no_text_pending(ctx))
     doc = session.ask_json(messages, images)
     actions = parse_actions(doc)[:budget]
     results = _execute(actions, ctx)
@@ -186,10 +200,12 @@ def _render_proof(media: MediaInfo, out: Path, gate: dict[str, Any],
 def investigate(media_path: str, out_dir: str, context: str | None = None,
                 max_steps: int = 15, model_role: str | None = None,
                 free_first: bool = True, llm_fn: Any = None,
-                settings: LlmSettings | None = None) -> dict[str, Any]:
+                settings: LlmSettings | None = None,
+                auto_intake: bool | None = None) -> dict[str, Any]:
     """Run the bounded loop, then let code (not the model) decide the tier."""
     if not 1 <= max_steps <= 60:
         raise ValueError("max_steps must be in 1..60")
+    run_intake = (llm_fn is None) if auto_intake is None else auto_intake
     root = Path(out_dir).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     media = prepare_media(media_path, root)
@@ -198,6 +214,12 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
                          free_first, llm_fn=llm_fn)
     ctx = ToolContext(Path(media.query_image), root, board,
                       image_size=(media.width, media.height))
+    intake: dict[str, Any] | None = None
+    if run_intake:
+        intake = run_turn0_intake(media, board, ctx)
+        if intake.get("ocr_empty") is True:
+            ctx = replace(ctx, require_physics_before_sat_grid=True)
+        board.save()
     trace: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
     last: dict[str, Any] | None = None
@@ -209,7 +231,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
-                max_steps - len(trace), history, last, artifacts)
+                max_steps - len(trace), history, last, artifacts, intake)
         except (LlmError, ValueError) as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -241,6 +263,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         "est_cost_usd": round(session.est_cost_usd, 6),
         "out_dir": str(root), "board": str(root / "board.json"),
         "proof_png": proof, "llm_errors": session.errors,
+        "intake": intake,
     }
     if llm_error:
         payload["error"] = llm_error
