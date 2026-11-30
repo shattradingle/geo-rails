@@ -33,6 +33,7 @@ TOOLS = {
     "street_walk": '{"lat":54.6,"lon":25.2,"bearing_deg":90,"steps":3,"step_m":30}',
     "match": '{"query_image":"query","candidate_images":["..."],"candidate_id":"h01","auto_mask":true}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
+    "triangulate": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2},{"name":"hall","px":300,"py":410,"lat":54.61,"lon":25.19}]}',
     "exclude": '{"candidate_id":"h01","reason":"wrong roofline","artifact":"...","covers":"..."}',
     "add_hypothesis": '{"lat":54.6,"lon":25.2,"label":"...","evidence":"..."}',
     "finish": '{"candidate_id":"h01","summary":"...","proposed_tier":"CONFIRMED"}',
@@ -70,6 +71,10 @@ Rules:
   match with those candidate_images (use a building/background crop as query_image
   if a selfie, person, or lyric overlay covers the foreground). Do not fetch more
   street views before matching what you already have.
+- If match returns confirm_ready or a Nominatim hit reaches 12+ inliers, stop
+  walking and call finish CONFIRMED with that candidate_id.
+- Off-road vista with 2-3 landmark bearings: call triangulate, then sat_grid on the
+  returned point. A 2-3 ray fix can never grant CONFIRMED on its own.
 - Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
   exhausted, call finish instead of burning remaining steps.
 - CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
@@ -237,7 +242,7 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
         "cells", "profile", "hits", "registered", "results", "entries",
         "engines", "tier", "solved", "check", "count", "hint", "next_hint",
         "candidate_id", "lat", "lon", "escalated", "stage1_inliers",
-        "escalation_note",
+        "escalation_note", "confirm_ready", "proposed_tier", "reused_cache",
     )
     trimmed = {key: result[key] for key in keep if key in result}
     trimmed["artifact_image"] = result.get("artifact_image")

@@ -4,6 +4,9 @@ Six or more landmarks get an algebraic DLT initialisation; fewer fall back to a
 multi-start search.  The final pose is refined by Levenberg-Marquardt, then
 checked by leave-one-out (a misidentified building shows up as a bad drop) and
 Monte Carlo pixel jitter.
+
+Two-to-three ray bearing triangulation lives in ``_triangulate`` and is
+re-exported here so callers only need the pose module.
 """
 
 from __future__ import annotations
@@ -13,6 +16,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+
+from ._triangulate import BearingRay, triangulate_bearings
+
+__all__ = ["BearingRay", "triangulate_bearings"]
 
 _M_PER_DEG_LAT = 110_574.0
 _M_PER_DEG_LON = 111_320.0

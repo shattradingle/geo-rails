@@ -11,7 +11,8 @@ from .board import Board, Candidate
 NEAR_M = 200.0
 BRIEF_NEAR_M = 150.0
 RING_TOOLS = frozenset({"overpass_ring", "sat_scan", "skyline", "geoclip",
-                        "plonk", "nominatim", "street", "add_hypothesis"})
+                        "plonk", "nominatim", "street", "add_hypothesis",
+                        "triangulate"})
 CONFIRMED, RING, ABSTAIN = "CONFIRMED", "RING", "ABSTAIN"
 
 

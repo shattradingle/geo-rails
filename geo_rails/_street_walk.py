@@ -11,6 +11,7 @@ from . import geo_math, street_api
 from ._detective_tools_base import (
     ToolContext,
     ToolResult,
+    WalkCacheEntry,
     _number,
     upsert_candidate,
 )
@@ -18,6 +19,11 @@ from ._sheets import contact_sheet
 from ._street_render import next_seq, stage_views
 
 STREET_WALK_RADIUS_M = 60.0
+WALK_REUSE_M = 15.0
+WALK_REUSE_DEG = 10.0
+# Single-step walks stay re-stageable (v5 contract); multi-step repeats burned
+# turns on p9_v8 and are the ones worth caching.
+WALK_CACHE_MIN_STEPS = 2
 STREET_WALK_NEXT_HINT = (
     "Walk stops are on the contact sheet. Call match with the best 1-2 "
     "candidate_images (use crop for the exact storefront) before walking further."
@@ -133,11 +139,63 @@ def _walk_stop(args: StreetWalkArgs, step: int, headings: tuple[float, ...],
     return (lat, lon), paths, labels
 
 
+def _walk_cache(ctx: ToolContext, args: StreetWalkArgs) -> WalkCacheEntry | None:
+    """A repeat multi-step walk from the same stop must not refetch panoramas."""
+    if args.steps < WALK_CACHE_MIN_STEPS:
+        return None
+    for entry in ctx.walk_history:
+        if (entry.steps, entry.step_m, entry.pitch, entry.fov) != (
+                args.steps, args.step_m, args.pitch, args.fov):
+            continue
+        if entry.paths and geo_math.distance_m(
+                args.lat, args.lon, entry.lat, entry.lon) <= WALK_REUSE_M:
+            turn = abs((args.bearing_deg - entry.bearing_deg + 180.0) % 360.0 - 180.0)
+            if turn <= WALK_REUSE_DEG:
+                return entry
+    return None
+
+
+def _cache_hint(entry: WalkCacheEntry, cid: str) -> str:
+    opposite = (entry.bearing_deg + 180.0) % 360.0
+    orthogonal = (entry.bearing_deg + 90.0) % 360.0
+    return (
+        f"Already walked this exact stop; reused {len(entry.paths)} cached views. "
+        f"Try the opposite street axis (bearing {opposite:.0f}) or the orthogonal "
+        f"axis (bearing {orthogonal:.0f}). If these views match, call match with "
+        f"candidate_id {cid} instead of walking again."
+    )
+
+
+def _reused_walk(entry: WalkCacheEntry, args: StreetWalkArgs,
+                 headings: tuple[float, ...], ctx: ToolContext) -> ToolResult:
+    cid = upsert_candidate(
+        ctx.board, f"street walk {entry.lat:.5f},{entry.lon:.5f}",
+        entry.lat, entry.lon, "street walk cache reuse")
+    paths = list(entry.paths)
+    sheet = entry.sheet
+    if sheet is None or not Path(sheet).is_file():
+        cols = min(3, len(paths))
+        sheet = str(contact_sheet(
+            [Path(path) for path in paths],
+            ctx.out_dir / "street_walk_reuse.png", cols=cols,
+            rows=math.ceil(len(paths) / cols),
+            labels=[Path(path).name for path in paths]))
+    return ToolResult("street_walk", True, {
+        "candidate_id": cid, "bearing_deg": args.bearing_deg,
+        "step_m": args.step_m, "headings": list(headings),
+        "points": [], "count": len(paths), "view_paths": paths,
+        "reused_cache": True, "next_hint": _cache_hint(entry, cid),
+    }, (sheet,) if sheet else ())
+
+
 def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_street_walk(raw)
     headings = args.headings or (
         args.bearing_deg, (args.bearing_deg + 90) % 360,
         (args.bearing_deg + 270) % 360)
+    cached = _walk_cache(ctx, args)
+    if cached is not None:
+        return _reused_walk(cached, args, headings, ctx)
     root = ctx.out_dir / "street_walk"
     walk_idx = next_seq(root, "w")
     seen: set[str] = set()
@@ -171,6 +229,11 @@ def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         ctx.board.record_evidence(
             cid, "street_walk_views", float(len(view_paths)), str(artifact),
             f"{args.steps} steps showed {len(view_paths)} unique views")
+    if view_paths:
+        ctx.walk_history.append(WalkCacheEntry(
+            args.lat, args.lon, args.bearing_deg, args.steps, args.step_m,
+            args.pitch, args.fov, [str(path) for path in view_paths],
+            str(artifact) if artifact else None))
     return ToolResult("street_walk", bool(view_paths), {
         "candidate_id": cid, "bearing_deg": args.bearing_deg,
         "step_m": args.step_m, "headings": list(headings), "points": points,

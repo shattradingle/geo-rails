@@ -8,12 +8,19 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import chronoloc, geo_math, overpass, pose, sat_scan, satellite, skyline
-from ._detective_tools_base import ToolContext, ToolResult, _integer, _number, _str_list
+from ._detective_tools_base import (
+    ToolContext,
+    ToolResult,
+    _integer,
+    _number,
+    _str_list,
+    upsert_candidate,
+)
 from ._detective_tools_spatial import run_overpass_intersect, run_sat_grid
 
 ACTIONS = frozenset({
     "overpass_ring", "overpass_intersect", "sat_grid", "sat_scan", "skyline",
-    "sun", "pose",
+    "sun", "pose", "triangulate",
 })
 
 
@@ -58,6 +65,15 @@ class PoseArgs:
     candidate_id: str | None
     init_lat: float | None
     init_lon: float | None
+
+
+@dataclass(frozen=True)
+class TriangulateArgs:
+    rays: tuple[object, ...]
+    width: int
+    height: int
+    hfov_deg: float
+    candidate_id: str | None
 
 
 def parse_ring(raw: dict[str, Any]) -> RingArgs:
@@ -132,6 +148,23 @@ def parse_pose(raw: dict[str, Any], ctx: ToolContext) -> PoseArgs:
         cand.strip() if isinstance(cand, str) else None,
         None if init_lat is None else float(init_lat),
         None if init_lon is None else float(init_lon),
+    )
+
+
+def parse_triangulate(raw: dict[str, Any], ctx: ToolContext) -> TriangulateArgs:
+    rows = raw.get("rays", raw.get("landmarks"))
+    if not isinstance(rows, list) or not 2 <= len(rows) <= 3:
+        raise ValueError("triangulate needs 2 or 3 rays")
+    width, height = raw.get("width", ctx.image_size[0]), raw.get("height", ctx.image_size[1])
+    if isinstance(width, bool) or isinstance(height, bool):
+        raise TypeError("width/height must be integers")
+    cand = raw.get("candidate_id")
+    if cand is not None and not isinstance(cand, str):
+        raise ValueError("candidate_id must be text")
+    return TriangulateArgs(
+        tuple(rows), int(width), int(height),
+        _number(raw, "hfov_deg", lo=5.0, hi=170.0, default=60.0),
+        cand.strip() if isinstance(cand, str) else None,
     )
 
 
@@ -262,11 +295,35 @@ def run_pose(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                                    "candidate_id": args.candidate_id})
 
 
+def run_triangulate(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_triangulate(raw, ctx)
+    solved = pose.triangulate_bearings(args.rays, args.width, args.height,
+                                       hfov_deg=args.hfov_deg)
+    radius = float(solved["error_radius_m"])
+    label = f"triangulated {solved['lat']:.5f},{solved['lon']:.5f}"
+    cid = upsert_candidate(ctx.board, label, solved["lat"], solved["lon"],
+                           "triangulate: 2-3 landmark bearing fix",
+                           error_radius_m=radius)
+    ctx.board.record_evidence(cid, "triangulate_error_m", radius, "triangulate",
+                              f"{len(args.rays)}-ray crossing "
+                              f"{solved['crossing_deg']} deg")
+    ok = radius <= 50.0
+    return ToolResult("triangulate", ok, {
+        "ok": ok, "solved": solved, "candidate_id": cid,
+        "next_hint": (
+            f"{len(args.rays)}-ray fix at {solved['lat']:.5f},{solved['lon']:.5f} "
+            f"(radius {radius:.0f} m). Pick the exact plot with sat_grid; this "
+            "fix cannot grant CONFIRMED (that needs >=4 landmark resection)."
+        ),
+    })
+
+
 def run(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     handlers = {
         "overpass_ring": run_ring, "overpass_intersect": run_overpass_intersect,
         "sat_grid": run_sat_grid, "sat_scan": run_sat_scan,
         "skyline": run_skyline, "sun": run_sun, "pose": run_pose,
+        "triangulate": run_triangulate,
     }
     handler = handlers.get(action)
     if handler is None:

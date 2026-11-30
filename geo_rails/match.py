@@ -32,15 +32,24 @@ def inlier_score(inliers: int) -> float:
 
 
 def classify_match_decision(ranked: list[dict[str, object]]) -> dict[str, object]:
-    """Apply the abstention gate before anyone turns a score into a pin."""
+    """Apply the abstention gate before anyone turns a score into a pin.
+
+    Twelve inliers with a clear margin may pass even when daytime DINOv2 is weak.
+    """
     if not ranked:
         return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": 0.0, "top1_inliers": 0, "top1_sim": 0.0, "reason": "no candidates"}
     top1, top2 = ranked[0], ranked[1] if len(ranked) > 1 else {}
     top1_inliers = int(top1.get("inliers") or 0)
     top1_sim = float(top1.get("dinov2_sim") or 0.0)
     margin = max(0.0, float(top1.get("combined_score") or 0.0) - float(top2.get("combined_score") or 0.0))
-    if (top1_inliers < 20 and top1_sim < 0.55) or (margin < 0.04 and top1_inliers < 35):
-        reason = "low inliers + weak semantic" if top1_sim < 0.55 else "flat margin with weak geometry"
+    if top1_inliers < 12:
+        reason = "fewer than 12 geometric inliers"
+        return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": round(margin, 6), "top1_inliers": top1_inliers, "top1_sim": top1_sim, "reason": reason}
+    if top1_sim < 0.55 and margin < 0.04:
+        reason = "low inliers + weak semantic"
+        return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": round(margin, 6), "top1_inliers": top1_inliers, "top1_sim": top1_sim, "reason": reason}
+    if margin < 0.04 and top1_inliers < 35:
+        reason = "flat margin with weak geometry"
         return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": round(margin, 6), "top1_inliers": top1_inliers, "top1_sim": top1_sim, "reason": reason}
     if top1_inliers >= 120 and top1_sim >= 0.78 and margin >= 0.08:
         tier = "CONFIRMED"
@@ -111,8 +120,7 @@ def _match_gray(target: np.ndarray, candidate: np.ndarray, detector: cv2.Feature
 
 def geometric_score(target_path: str | os.PathLike[str], candidate_path: str | os.PathLike[str]) -> tuple[int, int]:
     """Return (RANSAC inliers, ratio-test good matches) for one pair."""
-    detector = _detector()
-    return _match_gray(_gray(target_path), _gray(candidate_path), detector)
+    return _match_gray(_gray(target_path), _gray(candidate_path), _detector())
 
 
 def _worker_payload(stdout: str) -> dict[str, object]:

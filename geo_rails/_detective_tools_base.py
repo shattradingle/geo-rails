@@ -43,6 +43,19 @@ class StreetCacheEntry:
 
 
 @dataclass(frozen=True)
+class WalkCacheEntry:
+    lat: float
+    lon: float
+    bearing_deg: float
+    steps: int
+    step_m: float
+    pitch: float
+    fov: float
+    paths: list[str]
+    sheet: str | None = None
+
+
+@dataclass(frozen=True)
 class ToolContext:
     query_image: Path
     out_dir: Path
@@ -52,6 +65,7 @@ class ToolContext:
     street_history: list[StreetCacheEntry | tuple[float, float, list[str]]] = field(
         default_factory=list
     )
+    walk_history: list[WalkCacheEntry] = field(default_factory=list)
     require_physics_before_sat_grid: bool = False
     executed_actions: set[str] = field(default_factory=set)
     view_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
@@ -171,7 +185,8 @@ def next_id(board: Board, prefix: str = "h") -> str:
 
 
 def upsert_candidate(board: Board, label: str, lat: float, lon: float,
-                     evidence: str, cand_id: str = "") -> str:
+                     evidence: str, cand_id: str = "",
+                     error_radius_m: float | None = None) -> str:
     """Reuse a coordinate within 15 m instead of flooding the board."""
     with board.lock:
         for cand in board.candidates.values():
@@ -179,11 +194,56 @@ def upsert_candidate(board: Board, label: str, lat: float, lon: float,
             if close and cand.status != "excluded":
                 if evidence:
                     board.record_evidence(cand.id, "agent", 1.0, evidence, evidence)
+                if error_radius_m is not None:
+                    cand.error_radius_m = float(error_radius_m)
+                    board.save()
                 return cand.id
         cid = cand_id or next_id(board)
-        board.add_candidate(cid, label, lat, lon, probability_share=1.0, covers=label)
+        board.add_candidate(cid, label, lat, lon, probability_share=1.0,
+                            covers=label, error_radius_m=error_radius_m)
         if evidence:
             board.record_evidence(cid, "agent", 1.0, evidence, evidence)
         return cid
 
 
+def has_evidence_source(cand: object, prefix: str) -> bool:
+    """True when a board candidate already carries e.g. a nominatim lookup."""
+    evidence = getattr(cand, "evidence", None)
+    if not isinstance(evidence, list):
+        return False
+    wanted = prefix.lower()
+    for row in evidence:
+        if not isinstance(row, dict):
+            continue
+        for key in ("source", "artifact_path", "note"):
+            value = row.get(key)
+            if isinstance(value, str) and value.lower().startswith(wanted):
+                return True
+    return False
+
+
+
+
+def confirm_ready_payload(ctx: ToolContext, candidate_id: str, inliers: int,
+                          decision: str) -> dict[str, Any]:
+    """Nominatim hit + >=12 geometric inliers is enough for a finish call."""
+    if not (inliers >= 12 or decision != "ABSTAIN"):
+        return {}
+    target = candidate_id
+    if not target:
+        hits = [cand.id for cand in ctx.board.candidates.values()
+                if cand.status != "excluded"
+                and has_evidence_source(cand, "nominatim")]
+        if len(hits) != 1:
+            return {}
+        target = hits[0]
+    if not has_evidence_source(ctx.board.candidates.get(target), "nominatim"):
+        return {}
+    return {
+        "confirm_ready": True, "proposed_tier": "CONFIRMED",
+        "next_hint": (
+            f"Nominatim hit {target} now has {inliers} geometric inliers; call "
+            f"finish with candidate_id {target}, proposed_tier CONFIRMED instead "
+            "of walking or matching the same views again."
+        ),
+    }
