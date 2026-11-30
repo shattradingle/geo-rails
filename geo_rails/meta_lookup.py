@@ -19,6 +19,21 @@ CATEGORIES = (
     "bollards", "utility_poles", "road_lines", "guardrails",
     "license_plates", "street_signs", "architecture_roofs",
 )
+CATEGORY_SYNONYMS = {
+    "guardrail": "guardrails", "guard_rail": "guardrails",
+    "crash_barrier": "guardrails", "pole": "utility_poles",
+    "poles": "utility_poles", "utility_pole": "utility_poles",
+    "telephone_pole": "utility_poles", "plate": "license_plates",
+    "plates": "license_plates", "sign": "street_signs",
+    "signs": "street_signs", "street_sign": "street_signs",
+    "roof": "architecture_roofs", "roofs": "architecture_roofs",
+    "road_line": "road_lines", "bollard": "bollards",
+}
+# cue_auto emits snake_case values; glued spellings would otherwise miss.
+KEYWORD_SYNONYMS = {
+    "wbeam": "w beam", "boxbeam": "box beam", "wirerope": "wire rope",
+    "wire_rope": "wire rope", "w_beam": "w beam", "box_beam": "box beam",
+}
 COUNTRY_ALIASES = {
     "gb": ("gb", "uk", "united kingdom", "britain", "great britain"),
     "ie": ("ie", "irl", "ireland", "eire"),
@@ -116,6 +131,22 @@ def _tokens(text: str) -> tuple[str, ...]:
     return tuple(t for t in re.split(r"[^a-z0-9]+", text.lower()) if t)
 
 
+def _canonical_category(category: str) -> str:
+    key = re.sub(r"[^a-z0-9]+", "_", category.strip().lower()).strip("_")
+    chosen = key if key in CATEGORIES else CATEGORY_SYNONYMS.get(key)
+    if chosen is None:
+        raise ValueError(f"unknown category {category!r}; use {CATEGORIES}")
+    return chosen
+
+
+def _normalise_keywords(keywords: str) -> str:
+    lowered = keywords.lower()
+    for glued, spaced in KEYWORD_SYNONYMS.items():
+        lowered = re.sub(rf"(?<![a-z0-9]){re.escape(glued)}(?![a-z0-9])",
+                         spaced, lowered)
+    return lowered
+
+
 def _aliases(code: str) -> tuple[str, ...]:
     return COUNTRY_ALIASES.get(code.lower(), (code.lower(),))
 
@@ -151,10 +182,8 @@ def lookup_meta(category: str | None = None, keywords: str = "",
         raise ValueError(f"limit must be an integer 1..{MAX_LIMIT}")
     wanted = None
     if category is not None and category.strip():
-        wanted = category.strip().lower()
-        if wanted not in CATEGORIES:
-            raise ValueError(f"unknown category {category!r}; use {CATEGORIES}")
-    terms = _tokens(keywords)
+        wanted = _canonical_category(category)
+    terms = _tokens(_normalise_keywords(keywords))
     wanted_countries = tuple(
         country.strip().lower() for country in (countries or []) if country.strip()
     )

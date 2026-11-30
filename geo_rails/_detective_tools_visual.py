@@ -16,6 +16,7 @@ from ._detective_tools_base import (
     _number,
     _str_list,
     _text,
+    confirm_ready_payload,
     resolve_image,
     upsert_candidate,
 )
@@ -328,6 +329,8 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "inliers": winner.inliers, "score": winner.score,
         "ranking": _trim_ranking(winner.ranking), **extra,
     }
+    payload.update(confirm_ready_payload(
+        ctx, args.candidate_id, winner.inliers, winner.decision))
     return ToolResult("match", winner.decision != "ABSTAIN", payload,
                       (winner.artifact,))
 

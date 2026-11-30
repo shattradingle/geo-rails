@@ -14,16 +14,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import cv2
-
 from . import meta
+from ._cue_probes import Probe, ProbeError, build_probes
 from ._zeroshot import ZeroShotError, score_prompts, validate_scores
 
 HIGH_SCORE = 0.72
 HIGH_MARGIN = 0.18
 MEDIUM_SCORE = 0.45
 SOFT_WEIGHT = 0.5
-NIGHT_LUMA = 40.0
 Scorer = Callable[[Path, Sequence[str]], Sequence[float]]
 
 PROMPT_TEMPLATES = {
@@ -34,17 +32,30 @@ PROMPT_TEMPLATES = {
     "plates": "a street view photo of a {value} vehicle licence plate",
     "signage": "a street view photo of a {value} road sign",
     "architecture": "a street view photo of {value} buildings",
+    "guardrails": "a street view photo of a {value} guardrail",
+    "surface": "a street view photo of a {value} road surface",
+    "camera_era": "a street view photo taken in {value} conditions",
+}
+
+# These traits are not in meta.TRAIT_KEYS, so they can only ever reweight or
+# trigger a meta_lookup; hard exclusions stay limited to the JSON country book.
+SOFT_VOCABULARY = {
+    "guardrails": ("w_beam", "box_beam", "wire_rope"),
+    "surface": ("smooth_asphalt", "patched_asphalt", "concrete", "gravel",
+                "cobblestone"),
+    "camera_era": ("clear_day", "golden_hour", "overcast", "night"),
+}
+SOFT_TRAITS = frozenset(SOFT_VOCABULARY)
+META_CATEGORY = {
+    "poles": "utility_poles", "guardrails": "guardrails",
+    "plates": "license_plates", "signage": "street_signs",
+    "architecture": "architecture_roofs", "road_lines": "road_lines",
+    "bollards": "bollards",
 }
 
 
 class CueError(ValueError):
     """The image, cue vocabulary, or a cue record is not usable."""
-
-
-@dataclass(frozen=True)
-class Probe:
-    name: str
-    path: Path
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,8 @@ def load_vocabulary(book: meta.MetaBook | None = None) -> dict[str, tuple[str, .
     for key, allowed in rules.london.items():
         if key in values:
             values[key].update(allowed)
+    for key, allowed in SOFT_VOCABULARY.items():
+        values.setdefault(key, set()).update(allowed)
     vocabulary = {
         key: tuple(sorted(allowed))
         for key, allowed in values.items()
@@ -111,45 +124,6 @@ def load_vocabulary(book: meta.MetaBook | None = None) -> dict[str, tuple[str, .
     if not vocabulary:
         raise CueError("furniture_meta.json yielded no cue vocabulary")
     return vocabulary
-
-
-def _write_crop(path: Path, image: object) -> None:
-    ok, encoded = cv2.imencode(".png", image)
-    if not ok:
-        raise CueError(f"cannot encode crop {path}")
-    path.write_bytes(encoded.tobytes())
-
-
-def _night_enhanced(frame: object) -> object:
-    """Lift shadow detail only on genuinely dark frames; daytime crops stay raw."""
-    grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    if float(grey.mean()) >= NIGHT_LUMA:
-        return frame
-    lab = cv2.cvtColor(frame, cv2.COLOR_BGR2LAB)
-    light, a, b = cv2.split(lab)
-    light = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(light)
-    return cv2.cvtColor(cv2.merge((light, a, b)), cv2.COLOR_LAB2BGR)
-
-
-def build_probes(image_path: str | os.PathLike[str], out_dir: Path) -> list[Probe]:
-    """Full frame plus lower-half road/lines and mid-band poles/signs/plates."""
-    source = Path(image_path)
-    if not source.is_file():
-        raise FileNotFoundError(f"image missing: {source}")
-    frame = cv2.imread(str(source))
-    if frame is None:
-        raise CueError(f"cannot read image: {source}")
-    frame = _night_enhanced(frame)
-    height, width = frame.shape[:2]
-    road = frame[height // 2 :, :]
-    mid = frame[height // 4 : (3 * height) // 4, :]
-    full_path, road_path, mid_path = (
-        out_dir / "full.png", out_dir / "road.png", out_dir / "mid.png"
-    )
-    _write_crop(full_path, frame)
-    _write_crop(road_path, road)
-    _write_crop(mid_path, mid)
-    return [Probe("full", full_path), Probe("road", road_path), Probe("mid", mid_path)]
 
 
 def _groups(
@@ -208,16 +182,34 @@ def _detections(
         score, crop = ranked[0][1]
         second = ranked[1][1][0] if len(ranked) > 1 else 0.0
         margin = max(score - second, 0.0)
-        if score < MEDIUM_SCORE:
+        if score < MEDIUM_SCORE or margin <= 0.0:
             continue
+        is_soft = trait in SOFT_TRAITS
         detection = Detection(
-            trait, ranked[0][0], score, margin, crop, _log_odds(score)
+            trait, ranked[0][0], score, margin, crop,
+            SOFT_WEIGHT if is_soft else _log_odds(score),
         )
-        if score >= HIGH_SCORE and margin >= HIGH_MARGIN:
+        if not is_soft and score >= HIGH_SCORE and margin >= HIGH_MARGIN:
             hard.append(detection)
         else:
             soft.append(detection)
     return hard, soft, raw
+
+
+def _meta_calls(detections: Sequence[Detection]) -> list[dict[str, str]]:
+    """Map cue traits onto plonkit categories so the next lookup is direct."""
+    calls: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for detection in detections:
+        category = META_CATEGORY.get(detection.trait)
+        if category is None:
+            continue
+        keywords = " ".join(detection.value.replace("_", " ").split())
+        if (category, keywords) in seen:
+            continue
+        seen.add((category, keywords))
+        calls.append({"category": category, "keywords": keywords})
+    return calls
 
 
 def extract_visual_cues(
@@ -239,19 +231,26 @@ def extract_visual_cues(
         def active(path: Path, texts: Sequence[str]) -> Sequence[float]:
             return score_prompts(path, texts, timeout=timeout)
     with tempfile.TemporaryDirectory(prefix="cue_probes_") as tmp:
-        probes = build_probes(source, Path(tmp))
+        try:
+            probes = build_probes(source, Path(tmp))
+        except ProbeError as exc:
+            raise CueError(str(exc)) from exc
         best = _best_scores(probes, prompts, groups, active)
     hard, soft, raw = _detections(best)
+    calls = _meta_calls([*hard, *soft])
     recommended: dict[str, object] = {
         "cues": [f"{d.trait}:{d.value}" for d in hard],
         "soft_cues": [
             {"cue": f"{d.trait}:{d.value}", "weight": round(d.weight, 4)}
             for d in soft
         ],
+        "meta_calls": calls,
+        "categories": sorted({call["category"] for call in calls}),
     }
-    return CueExtraction(
-        str(source), tuple(hard), tuple(soft), raw, recommended
-    )
+    if calls:
+        recommended["category"] = calls[0]["category"]
+        recommended["keywords"] = calls[0]["keywords"]
+    return CueExtraction(str(source), tuple(hard), tuple(soft), raw, recommended)
 
 
 def _coerce_detection(cue: object) -> Detection:
@@ -259,7 +258,8 @@ def _coerce_detection(cue: object) -> Detection:
         return cue
     if isinstance(cue, str):
         trait, value = meta.parse_cue(cue)
-        return Detection(trait, value, 0.0, 0.0, "", 1.0)
+        weight = SOFT_WEIGHT if trait in SOFT_TRAITS else 1.0
+        return Detection(trait, value, 0.0, 0.0, "", weight)
     if isinstance(cue, Mapping):
         trait, value = cue.get("trait"), cue.get("value")
         weight = cue.get("weight", 1.0)
@@ -271,7 +271,10 @@ def _coerce_detection(cue: object) -> Detection:
             raise CueError(f"cue weight is not numeric: {weight!r}")
         if not math.isfinite(weight):
             raise CueError(f"cue weight is not finite: {weight!r}")
-        return Detection(trait.strip(), value.strip(), 0.0, 0.0, "", float(weight))
+        clean_trait = trait.strip()
+        if "weight" not in cue and clean_trait in SOFT_TRAITS:
+            weight = SOFT_WEIGHT
+        return Detection(clean_trait, value.strip(), 0.0, 0.0, "", float(weight))
     raise CueError(f"unsupported cue record: {cue!r}")
 
 
