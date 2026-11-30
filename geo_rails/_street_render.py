@@ -6,7 +6,9 @@ import io
 import math
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
@@ -51,6 +53,68 @@ def _save_ok(target: Path, image: Image.Image) -> bool:
         if os.path.exists(tmp):
             os.unlink(tmp)
     return True
+
+
+def next_seq(out_dir: Path, prefix: str) -> int:
+    """Return the next 1-based sequence for files named ``<prefix>NN_*``."""
+    if not out_dir.is_dir():
+        return 1
+    head = len(prefix)
+    seqs = [int(entry.name[head:head + 2]) for entry in out_dir.iterdir()
+            if entry.name.startswith(prefix)
+            and entry.name[head:head + 2].isdigit()]
+    return max(seqs, default=0) + 1
+
+
+def stage_views(out_dir: Path, stage_name: str, prefix: str,
+                fetch: Callable[[Path], list[dict[str, Any]]]
+                ) -> list[dict[str, Any]]:
+    """Fetch into a private stage, then prefix-move files up to ``out_dir``."""
+    stage = out_dir / stage_name
+    stage.mkdir(parents=True, exist_ok=True)
+    try:
+        views = fetch(stage)
+        moved: dict[Path, Path] = {}
+        for src in stage.iterdir():
+            if src.is_file():
+                dest = out_dir / f"{prefix}{src.name}"
+                src.replace(dest)
+                moved[src.resolve()] = dest
+        for view in views:
+            raw_path = view.get("path")
+            if isinstance(raw_path, str):
+                moved_path = moved.get(Path(raw_path).resolve())
+                if moved_path is not None:
+                    view["path"] = str(moved_path)
+    finally:
+        # Leave externally-created paths alone; only clean an empty private stage.
+        if stage.is_dir() and not any(stage.iterdir()):
+            stage.rmdir()
+    return views
+
+
+def zoom_center(image: Image.Image, fov: float,
+                base_fov: float = 90.0) -> Image.Image:
+    """Center-crop a rectilinear frame to emulate a narrower lens.
+
+    ggpht tiles are rendered at a fixed base FOV, so a requested narrower FOV
+    must be simulated by cropping the projection centre.
+    """
+    if not 10.0 <= fov <= 150.0:
+        raise ValueError(f"fov must be within 10..150: {fov}")
+    if not 10.0 <= base_fov <= 150.0:
+        raise ValueError(f"base_fov must be within 10..150: {base_fov}")
+    if fov >= base_fov - 5.0:
+        return image
+    scale = math.tan(math.radians(fov / 2.0)) / math.tan(
+        math.radians(base_fov / 2.0))
+    width, height = image.size
+    box_w, box_h = width * scale, height * scale
+    left, top = round((width - box_w) / 2.0), round((height - box_h) / 2.0)
+    right = min(width, max(left + 1, round((width + box_w) / 2.0)))
+    bottom = min(height, max(top + 1, round((height + box_h) / 2.0)))
+    crop = image.crop((left, top, right, bottom))
+    return crop.resize(image.size, Image.Resampling.LANCZOS)
 
 
 def equirect_to_perspective(image: np.ndarray, yaw_deg: float,

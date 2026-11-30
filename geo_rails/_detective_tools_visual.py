@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +21,9 @@ from ._detective_tools_base import (
 )
 from ._match_mask import prepare_match_query
 from ._sheets import contact_sheet
+from ._street_render import next_seq, stage_views
 from ._street_walk import StreetWalkArgs, parse_street_walk, run_street_walk
+from ._visual_types import MatchArgs, MatchOutcome, StreetArgs
 
 __all__ = ["ACTIONS", "StreetWalkArgs", "parse_street_walk", "run",
            "run_match", "run_street", "run_street_walk"]
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 ACTIONS = frozenset({"street", "match", "street_walk"})
 STREET_REUSE_M = 25.0
 ESCALATION_PITCH, ESCALATION_FOV = 12.0, 60.0
-ESCALATION_MIN, ESCALATION_MAX = 5, 20
+ESCALATION_MIN, ESCALATION_MAX = 3, 20
 STREET_NEXT_HINT = (
     "Call match with these candidate_images to verify geometrically before "
     "fetching more street views."
@@ -41,35 +42,6 @@ STREET_REUSE_HINT = (
     "(or crop the building/sign background as query_image) instead of "
     "re-fetching street views."
 )
-
-
-@dataclass(frozen=True)
-class StreetArgs:
-    lat: float
-    lon: float
-    radius_m: float
-    max_views: int
-    candidate_id: str
-    pitch: float = 0.0
-    fov: float = 90.0
-
-
-@dataclass(frozen=True)
-class MatchArgs:
-    query_image: str
-    candidate_images: tuple[str, ...]
-    candidate_id: str
-    timeout: float
-    auto_mask: bool
-
-
-@dataclass(frozen=True)
-class MatchOutcome:
-    ranking: list[dict[str, object]]
-    inliers: int
-    decision: str
-    artifact: str
-    score: float
 
 
 def parse_street(raw: dict[str, Any]) -> StreetArgs:
@@ -125,6 +97,17 @@ def _cached_street(ctx: ToolContext, lat: float, lon: float,
     return None
 
 
+def _stage_street_views(args: StreetArgs, out_dir: Path, seq: int,
+                        lens: dict[str, float]) -> list[dict[str, Any]]:
+    """Fetch into a private stage so repeated calls cannot clobber each other."""
+    return stage_views(
+        out_dir, f"_s{seq:02d}", f"s{seq:02d}_",
+        lambda stage: street_api.fetch_street_views(
+            args.lat, args.lon, stage,
+            headings=(0, 60, 120, 180, 240, 300), radius_m=args.radius_m,
+            **lens))
+
+
 def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_street(raw)
     cid = args.candidate_id or _candidate_near(ctx, args.lat, args.lon)
@@ -135,23 +118,21 @@ def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
             "reused_cache": True, "hint": STREET_REUSE_HINT,
             "next_hint": STREET_REUSE_HINT}, (cached[0],))
     out_dir = ctx.out_dir / "street"
-    if (args.pitch, args.fov) == (0.0, 90.0):
-        views = street_api.fetch_street_views(
-            args.lat, args.lon, out_dir,
-            headings=(0, 60, 120, 180, 240, 300), radius_m=args.radius_m)
-    else:
-        views = street_api.fetch_street_views(
-            args.lat, args.lon, out_dir,
-            headings=(0, 60, 120, 180, 240, 300), radius_m=args.radius_m,
-            pitch=args.pitch, fov=args.fov)
+    lens = {} if (args.pitch, args.fov) == (0.0, 90.0) else {
+        "pitch": args.pitch, "fov": args.fov}
+    views = _stage_street_views(args, out_dir, next_seq(out_dir, "s"), lens)
     usable = [Path(v["path"]) for v in views
               if v["status"] == "ok" and Path(v["path"]).is_file()]
+    for v in views:
+        if v.get("status") == "ok" and isinstance(v.get("path"), str):
+            ctx.view_coords[str(Path(v["path"]).resolve())] = (
+                float(v.get("lat") or args.lat), float(v.get("lon") or args.lon))
     artifact: Path | None = None
     if usable:
-        lens = "" if (args.pitch, args.fov) == (0.0, 90.0) else (
+        suffix = "" if (args.pitch, args.fov) == (0.0, 90.0) else (
             f"_p{args.pitch:.0f}_f{args.fov:.0f}")
         artifact = contact_sheet(usable[: args.max_views],
-                                 ctx.out_dir / f"street_contact_sheet{lens}.png")
+                                 ctx.out_dir / f"street_contact_sheet{suffix}.png")
         ctx.street_history.append(StreetCacheEntry(
             args.lat, args.lon, [str(path) for path in usable],
             args.pitch, args.fov))
@@ -240,14 +221,22 @@ def _is_query_ref(raw_image: str) -> bool:
     return Path(raw_image.strip()).name.lower() in QUERY_ALIASES
 
 
-def _zoomed_views(ctx: ToolContext, cand: Any) -> list[Path]:
-    if cand is None:
+def _zoomed_views(ctx: ToolContext, cand: Any,
+                  winner_path: str | None = None) -> list[Path]:
+    coords = (ctx.view_coords.get(str(Path(winner_path).resolve()))
+              if winner_path else None)
+    if coords is None and cand is None:
         return []
+    lat, lon = coords if coords is not None else (cand.lat, cand.lon)
+    out_dir = ctx.out_dir / "street"
+    seq = next_seq(out_dir, "z")
     try:
-        views = street_api.fetch_street_views(
-            cand.lat, cand.lon, ctx.out_dir / "street",
-            headings=(0, 60, 120, 180, 240, 300), radius_m=80.0,
-            pitch=ESCALATION_PITCH, fov=ESCALATION_FOV)
+        views = stage_views(
+            out_dir, f"_z{seq:02d}", f"z{seq:02d}_",
+            lambda stage: street_api.fetch_street_views(
+                lat, lon, stage,
+                headings=(0, 60, 120, 180, 240, 300), radius_m=80.0,
+                pitch=ESCALATION_PITCH, fov=ESCALATION_FOV))
     except (street_api.StreetApiError, OSError, ValueError) as exc:
         logger.warning("stage2 street fetch failed: %s: %s",
                        type(exc).__name__, exc)
@@ -259,20 +248,31 @@ def _zoomed_views(ctx: ToolContext, cand: Any) -> list[Path]:
 def _escalate(args: MatchArgs, ctx: ToolContext, masked_query: Path,
               images: list[str], initial: MatchOutcome
               ) -> tuple[MatchOutcome | None, dict[str, Any]]:
-    """Stage 2: zoomed/tilted street views plus the best available crop."""
+    """Stage 2: zoomed/tilted street views against masked query and best crop."""
     cand = ctx.board.candidates.get(args.candidate_id)
     crop = _best_crop(ctx) if _is_query_ref(args.query_image) else None
-    zoomed = _zoomed_views(ctx, cand)
+    zoomed = _zoomed_views(ctx, cand, initial.artifact)
     if crop is None and not zoomed:
         return None, {}
-    esc_query = crop or masked_query
-    esc_images = [str(path) for path in zoomed] or images
-    try:
-        ranking = match.rank_candidates(esc_query, esc_images, timeout=args.timeout)
-    except (OSError, ValueError, RuntimeError, LookupError) as exc:
-        logger.warning("stage2 match failed: %s: %s", type(exc).__name__, exc)
+    esc_images = [str(path) for path in zoomed] or list(images)
+    queries: list[tuple[Path, str]] = []
+    if crop is not None and crop.resolve() != masked_query.resolve():
+        queries.append((crop, "crop"))
+    queries.append((masked_query, "masked_query"))
+    best: MatchOutcome | None = None
+    for query, label in queries:
+        try:
+            ranking = match.rank_candidates(
+                query, esc_images, timeout=args.timeout)
+        except (OSError, ValueError, RuntimeError, LookupError) as exc:
+            logger.warning("stage2 %s match failed: %s: %s",
+                           label, type(exc).__name__, exc)
+            continue
+        outcome = _outcome(ranking, esc_images[0])
+        if best is None or _rank_key(outcome) > _rank_key(best):
+            best = outcome
+    if best is None:
         return None, {}
-    outcome = _outcome(ranking, esc_images[0])
     extra: dict[str, Any] = {
         "escalated": True,
         "stage1_inliers": initial.inliers,
@@ -281,7 +281,7 @@ def _escalate(args: MatchArgs, ctx: ToolContext, masked_query: Path,
             f"{len(zoomed)} tilted views; crop_query={bool(crop)}"
         ),
     }
-    return outcome, extra
+    return best, extra
 
 
 def _record_evidence(ctx: ToolContext, candidate_id: str,

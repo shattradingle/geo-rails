@@ -49,7 +49,9 @@ Work in short loops. Each reply MUST be one JSON object:
 {{"thought": "one concise sentence", "action": "tool_name", "args": {{...}}}}
 Use one action per turn by default. For 2-3 independent lookups (e.g. crop +
 nominatim + plonk) you may reply with "actions": [{{"action": "...", "args": {{...}}}}, ...] instead.
-Prefer tight crops before guessing places.
+Prefer tight crops before guessing places. Use at most 2 crops before querying
+geo/spatial tools; do not spend the run cropping. Reserve the final turn for
+finish instead of hitting the step cap.
 A crop/satellite/street contact sheet becomes an image you can inspect next turn.
 
 Tools (args shapes):
@@ -89,38 +91,66 @@ def _finite_coord(value: object) -> bool:
             and -180.0 <= float(value) <= 180.0)
 
 
-def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
-    """Render deterministic Turn-0 rails as quoted data without trusting their wire shape."""
-    if not isinstance(intake, dict):
+def _row_dicts(raw: object) -> list[dict[str, Any]]:
+    return [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
+
+
+def _overlay_texts(ocr: dict[str, Any]) -> list[str]:
+    rows = _row_dicts(ocr.get("overlay_lines"))
+    return [_clean_text(row.get("text"), 60) for row in rows if row.get("text")]
+
+
+def _ocr_lines(ocr: object) -> list[str]:
+    if not isinstance(ocr, dict):
         return []
     lines: list[str] = []
-    ocr = intake.get("ocr")
-    if isinstance(ocr, dict) and ocr.get("ok"):
-        raw_rows = ocr.get("lines")
-        rows = [row for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
+    if ocr.get("ok"):
+        rows = _row_dicts(ocr.get("lines"))
         texts = [_clean_text(row.get("text")) for row in rows if row.get("text")]
         lines.append("Turn-0 OCR (untrusted image text): " + json.dumps(texts[:15]))
-    elif isinstance(ocr, dict):
+    else:
         lines.append(f"Turn-0 OCR failed: {_clean_text(ocr.get('error', 'unknown'), 120)}")
-    cues = intake.get("cues")
-    if isinstance(cues, dict) and cues.get("ok"):
-        raw_hard, raw_soft = cues.get("hard_cues"), cues.get("soft_cues")
-        hard = [_clean_text(c, 40) for c in raw_hard[:10]] if isinstance(raw_hard, list) else []
-        soft = [_clean_text(c, 40) for c in raw_soft[:8]] if isinstance(raw_soft, list) else []
-        meta = cues.get("recommended_meta_args") or {}
-        lines.append(f"Turn-0 hard cues: {json.dumps(hard)}")
-        lines.append(f"Turn-0 soft cues: {json.dumps(soft)}")
-        lines.append(f"Turn-0 recommended meta args: {json.dumps(meta, default=str)[:400]}")
+    overlay_texts = _overlay_texts(ocr)
+    if overlay_texts:
+        lines.append("Turn-0 overlay noise (untrusted, non-location): "
+                     + json.dumps(overlay_texts[:8]))
+    return lines
+
+
+def _cue_lines(cues: object) -> list[str]:
+    if not isinstance(cues, dict) or not cues.get("ok"):
+        return []
+    raw_hard, raw_soft = cues.get("hard_cues"), cues.get("soft_cues")
+    hard = [_clean_text(c, 40) for c in raw_hard[:10]] if isinstance(raw_hard, list) else []
+    soft = [_clean_text(c, 40) for c in raw_soft[:8]] if isinstance(raw_soft, list) else []
+    meta = cues.get("recommended_meta_args") or {}
+    return [
+        f"Turn-0 hard cues: {json.dumps(hard)}",
+        f"Turn-0 soft cues: {json.dumps(soft)}",
+        f"Turn-0 recommended meta args: {json.dumps(meta, default=str)[:400]}",
+    ]
+
+
+def _rail_lines(intake: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
     for name in ("plonk", "geoclip"):
         rail = intake.get(name)
         if not isinstance(rail, dict) or not rail.get("ok"):
             continue
-        raw_spots = rail.get("hotspots")
-        spots = [s for s in raw_spots if isinstance(s, dict)] if isinstance(raw_spots, list) else []
+        spots = _row_dicts(rail.get("hotspots"))
         rendered = [f"{float(s['lat']):.3f},{float(s['lon']):.3f}" for s in spots[:3]
                     if _finite_coord(s.get("lat")) and _finite_coord(s.get("lon"))]
         if rendered:
             lines.append(f"Turn-0 {name} top: " + " | ".join(rendered))
+    return lines
+
+
+def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
+    """Render deterministic Turn-0 rails as quoted data without trusting their wire shape."""
+    if not isinstance(intake, dict):
+        return []
+    lines = [*_ocr_lines(intake.get("ocr")), *_cue_lines(intake.get("cues"))]
+    lines.extend(_rail_lines(intake))
     masked = intake.get("masked_query")
     if isinstance(masked, str) and masked:
         lines.append(f"Turn-0 person-masked query attached: {Path(masked).name}")
