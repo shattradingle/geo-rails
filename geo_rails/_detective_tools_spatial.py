@@ -69,6 +69,17 @@ def parse_intersect(raw: dict[str, Any]) -> IntersectArgs:
 
 
 def run_sat_grid(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    if ctx.require_physics_before_sat_grid and ctx.executed_actions.isdisjoint(
+        {"sun", "overpass_intersect", "overpass_ring", "nominatim"}
+    ):
+        return ToolResult(
+            "sat_grid", False,
+            {"hint": "Run sun and/or overpass_intersect before sat_grid on no-text images."},
+            error=(
+                "no_text_gate: Turn-0 OCR found no text; run sun and/or "
+                "overpass_intersect first before calling sat_grid"
+            ),
+        )
     args = parse_sat_grid(raw)
     grid = sat_grid.build_sat_grid(
         args.lat, args.lon, args.radius_m, ctx.out_dir,
@@ -106,7 +117,10 @@ def run_overpass_intersect(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         bearing_deg=args.bearing_deg, bearing_tol_deg=args.bearing_tol_deg,
         limit=args.limit, timeout=min(ctx.timeout, 60.0),
     )
-    hits = result["hits"]
+    raw_hits = result.get("hits")
+    if not isinstance(raw_hits, list) or not all(isinstance(h, dict) for h in raw_hits):
+        raise ValueError("overpass_intersect hits must be a list of objects")
+    hits: list[dict[str, Any]] = raw_hits
     registered = _register_hits(ctx, hits) if 0 < len(hits) <= 15 else []
     return ToolResult("overpass_intersect", True,
                       {"center": [args.anchor_lat, args.anchor_lon],
