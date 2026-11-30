@@ -48,8 +48,9 @@ road markings, sun and shadows, terrain.
 
 Work in short loops. Each reply MUST be one JSON object:
 {{"thought": "one concise sentence", "action": "tool_name", "args": {{...}}}}
-Use one action per turn by default. For 2-3 independent lookups (e.g. crop +
-nominatim + plonk) you may reply with "actions": [{{"action": "...", "args": {{...}}}}, ...] instead.
+Use one action per turn by default. To run 2-3 independent lookups at once, emit
+ONLY `{{"thought": "...", "actions": [{{"action": "...", "args": {{...}}}}, ...]}}`
+(never set `"action": "actions"`).
 Prefer tight crops before guessing places. Use at most 2 crops before querying
 geo/spatial tools; do not spend the run cropping. Reserve the final turn for
 finish instead of hitting the step cap.

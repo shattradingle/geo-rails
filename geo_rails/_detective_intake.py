@@ -35,15 +35,20 @@ _WRAPPED_SUBTITLE = re.compile(r"^\([^()]{3,60}\)$")
 _MUSIC_CHROME = re.compile(
     r"^(original sound|add a comment|add yours|now playing|for you)\b",
     re.IGNORECASE)
+_WATERMARK = re.compile(
+    r"^(?:[@©c]?\s*20\d{2}\s*(?:[g6]?[o0]{2}gle|street\s*view|map\s*data)"
+    r"|(?:google|street\s*view|map\s*data)\b)",
+    re.IGNORECASE)
 
 
 def _is_overlay_line(text: str) -> bool:
-    """Detect lyric runs and player chrome that carry no physical location."""
+    """Detect lyric runs, watermarks, and player chrome without location signal."""
     clean = " ".join(text.split())
     return bool(
         _REPEATED_WORD.search(clean)
         or _WRAPPED_SUBTITLE.match(clean)
         or _MUSIC_CHROME.match(clean)
+        or _WATERMARK.match(clean)
     )
 
 
