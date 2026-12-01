@@ -6,6 +6,7 @@ import io
 import math
 import os
 import tempfile
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -55,23 +56,38 @@ def _save_ok(target: Path, image: Image.Image) -> bool:
     return True
 
 
+_STAGE_LOCK = threading.Lock()
+
+
+def _seq_num(name: str, prefix: str) -> int | None:
+    for tag in (prefix, f"_{prefix}"):
+        if name.startswith(tag) and name[len(tag) : len(tag) + 2].isdigit():
+            return int(name[len(tag) : len(tag) + 2])
+    return None
+
+
 def next_seq(out_dir: Path, prefix: str) -> int:
-    """Return the next 1-based sequence for files named ``<prefix>NN_*``."""
-    if not out_dir.is_dir():
-        return 1
-    head = len(prefix)
-    seqs = [int(entry.name[head:head + 2]) for entry in out_dir.iterdir()
-            if entry.name.startswith(prefix)
-            and entry.name[head:head + 2].isdigit()]
-    return max(seqs, default=0) + 1
+    """Return the next 1-based sequence for files/stages matching ``<prefix>NN``."""
+    with _STAGE_LOCK:
+        if not out_dir.is_dir():
+            return 1
+        seqs = [num for entry in out_dir.iterdir()
+                if (num := _seq_num(entry.name, prefix)) is not None]
+        return max(seqs, default=0) + 1
 
 
 def stage_views(out_dir: Path, stage_name: str, prefix: str,
                 fetch: Callable[[Path], list[dict[str, Any]]]
                 ) -> list[dict[str, Any]]:
     """Fetch into a private stage, then prefix-move files up to ``out_dir``."""
-    stage = out_dir / stage_name
-    stage.mkdir(parents=True, exist_ok=True)
+    with _STAGE_LOCK:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stage = out_dir / stage_name
+        bump = 2
+        while stage.exists():
+            stage = out_dir / f"{stage_name}_{bump}"
+            bump += 1
+        stage.mkdir()
     try:
         views = fetch(stage)
         moved: dict[Path, Path] = {}

@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from . import geo_math, match, street_api
+from . import match, street_api
 from ._detective_tools_base import (
     QUERY_ALIASES,
     StreetCacheEntry,
@@ -24,7 +24,16 @@ from ._match_mask import prepare_match_query
 from ._sheets import contact_sheet
 from ._street_render import next_seq, stage_views
 from ._street_walk import StreetWalkArgs, parse_street_walk, run_street_walk
-from ._visual_types import MatchArgs, MatchOutcome, StreetArgs
+from ._visual_types import (
+    MatchArgs,
+    MatchOutcome,
+    StreetArgs,
+    cached_street,
+    candidate_near,
+    fetch_street_with_fallback,
+    maybe_refine_matched_coords,
+    resolve_match_candidates,
+)
 
 __all__ = ["ACTIONS", "StreetWalkArgs", "parse_street_walk", "run",
            "run_match", "run_street", "run_street_walk"]
@@ -51,7 +60,7 @@ def parse_street(raw: dict[str, Any]) -> StreetArgs:
         raise ValueError("candidate_id must be text")
     return StreetArgs(_number(raw, "lat", lo=-90, hi=90),
                       _number(raw, "lon", lo=-180, hi=180),
-                      _number(raw, "radius_m", lo=5.0, hi=500.0, default=120.0),
+                      _number(raw, "radius_m", lo=5.0, hi=3000.0, default=120.0),
                       _integer(raw, "max_views", lo=1, hi=12, default=6),
                       cand.strip() if isinstance(cand, str) else "",
                       _number(raw, "pitch", lo=-45.0, hi=45.0, default=0.0),
@@ -59,43 +68,20 @@ def parse_street(raw: dict[str, Any]) -> StreetArgs:
 
 
 def parse_match(raw: dict[str, Any]) -> MatchArgs:
-    images = tuple(_str_list(raw, "candidate_images"))
-    if not images:
+    raw_images = raw.get("candidate_images")
+    images = () if raw_images is None else tuple(_str_list(raw, "candidate_images"))
+    cand_raw = raw.get("candidate_id")
+    if cand_raw is not None and not isinstance(cand_raw, str):
+        raise ValueError("candidate_id must be text")
+    cand_id = cand_raw.strip() if isinstance(cand_raw, str) else ""
+    if not images and not cand_id:
         raise ValueError("candidate_images must not be empty")
     timeout = _number(raw, "timeout", lo=1.0, hi=900.0, default=120.0)
     query = _text(raw, "query_image", "query")
     auto_mask = raw.get("auto_mask", _is_query_ref(query))
     if not isinstance(auto_mask, bool):
         raise TypeError("auto_mask must be true or false")
-    return MatchArgs(query, images, _text(raw, "candidate_id"), timeout, auto_mask)
-
-
-def _candidate_near(ctx: ToolContext, lat: float, lon: float) -> str:
-    best = None
-    for cand in ctx.board.candidates.values():
-        if cand.status == "excluded":
-            continue
-        distance = abs(cand.lat - lat) + abs(cand.lon - lon)
-        if distance < 0.002 and (best is None or distance < best[0]):
-            best = (distance, cand.id)
-    return best[1] if best else ""
-
-
-def _cached_street(ctx: ToolContext, lat: float, lon: float,
-                   pitch: float, fov: float) -> list[str] | None:
-    # A repeat fetch within 25m burned five turns on P9 without ever matching.
-    for entry in ctx.street_history:
-        if isinstance(entry, StreetCacheEntry):
-            old_lat, old_lon, paths = entry.lat, entry.lon, entry.paths
-            old_pitch, old_fov = entry.pitch, entry.fov
-        else:  # tolerate pre-v4 tuple entries written by older callers
-            old_lat, old_lon, paths = entry
-            old_pitch, old_fov = 0.0, 90.0
-        lens_match = (old_pitch, old_fov) == (pitch, fov)
-        near = geo_math.distance_m(lat, lon, old_lat, old_lon) <= STREET_REUSE_M
-        if paths and lens_match and near:
-            return paths
-    return None
+    return MatchArgs(query, images, cand_id, timeout, auto_mask)
 
 
 def _stage_street_views(args: StreetArgs, out_dir: Path, seq: int,
@@ -109,21 +95,9 @@ def _stage_street_views(args: StreetArgs, out_dir: Path, seq: int,
             **lens))
 
 
-def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    args = parse_street(raw)
-    cid = args.candidate_id or _candidate_near(ctx, args.lat, args.lon)
-    cached = _cached_street(ctx, args.lat, args.lon, args.pitch, args.fov)
-    if cached:
-        return ToolResult("street", True, {
-            "candidate_id": cid, "view_paths": cached, "count": len(cached),
-            "reused_cache": True, "hint": STREET_REUSE_HINT,
-            "next_hint": STREET_REUSE_HINT}, (cached[0],))
-    out_dir = ctx.out_dir / "street"
-    lens = {} if (args.pitch, args.fov) == (0.0, 90.0) else {
-        "pitch": args.pitch, "fov": args.fov}
-    views = _stage_street_views(args, out_dir, next_seq(out_dir, "s"), lens)
-    usable = [Path(v["path"]) for v in views
-              if v["status"] == "ok" and Path(v["path"]).is_file()]
+def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
+                   views: list[dict[str, Any]], usable: list[Path],
+                   used_radius: float) -> ToolResult:
     for v in views:
         if v.get("status") == "ok" and isinstance(v.get("path"), str):
             ctx.view_coords[str(Path(v["path"]).resolve())] = (
@@ -135,11 +109,12 @@ def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         artifact = contact_sheet(usable[: args.max_views],
                                  ctx.out_dir / f"street_contact_sheet{suffix}.png")
         ctx.street_history.append(StreetCacheEntry(
-            args.lat, args.lon, [str(path) for path in usable],
-            args.pitch, args.fov))
-    if not cid:
-        cid = upsert_candidate(ctx.board, f"street {args.lat:.5f},{args.lon:.5f}",
-                               args.lat, args.lon, "street views fetched")
+            args.lat, args.lon, [str(path) for path in usable], args.pitch, args.fov))
+    cid = cid or upsert_candidate(
+        ctx.board, f"street {args.lat:.5f},{args.lon:.5f}",
+        args.lat, args.lon, "street views fetched")
+    if usable and cid:
+        ctx.candidate_views[cid] = [str(path) for path in usable]
     if artifact and cid in ctx.board.candidates:
         ctx.board.record_evidence(cid, "street_views", float(len(usable)),
                                   str(artifact), f"{len(usable)} views inspected")
@@ -148,10 +123,33 @@ def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     payload: dict[str, Any] = {
         "candidate_id": cid, "views": slim, "count": len(views),
         "view_paths": [str(path) for path in usable[: args.max_views]]}
+    if used_radius != args.radius_m:
+        payload["effective_radius_m"] = used_radius
     if usable:
         payload["next_hint"] = STREET_NEXT_HINT
     return ToolResult("street", bool(views), payload,
                       (str(artifact),) if artifact else ())
+
+
+def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    args = parse_street(raw)
+    cid = args.candidate_id or candidate_near(ctx, args.lat, args.lon)
+    cached = cached_street(ctx, args.lat, args.lon, args.pitch, args.fov, STREET_REUSE_M)
+    if cached:
+        if cid:
+            ctx.candidate_views.setdefault(cid, list(cached))
+        return ToolResult("street", True, {
+            "candidate_id": cid, "view_paths": cached, "count": len(cached),
+            "reused_cache": True, "hint": STREET_REUSE_HINT,
+            "next_hint": STREET_REUSE_HINT}, (cached[0],))
+    out_dir = ctx.out_dir / "street"
+    lens = {} if (args.pitch, args.fov) == (0.0, 90.0) else {
+        "pitch": args.pitch, "fov": args.fov}
+    views, used_radius = fetch_street_with_fallback(
+        args, lambda s: _stage_street_views(s, out_dir, next_seq(out_dir, "s"), lens))
+    usable = [Path(v["path"]) for v in views
+              if v["status"] == "ok" and Path(v["path"]).is_file()]
+    return _record_street(args, ctx, cid, views, usable, used_radius)
 
 
 def _trim_ranking(ranking: list[dict[str, object]]) -> list[dict[str, object]]:
@@ -295,13 +293,13 @@ def _record_evidence(ctx: ToolContext, candidate_id: str,
     similarity = float(outcome.ranking[0].get("dinov2_sim") or 0.0)
     ctx.board.record_evidence(candidate_id, "match_vpr_similarity", similarity,
                               outcome.artifact, "semantic similarity")
+    maybe_refine_matched_coords(ctx, candidate_id, outcome)
 
 
 def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_match(raw)
     query = resolve_image(args.query_image, ctx).resolve()
-    images = [str(resolve_image(path, ctx).resolve())
-              for path in args.candidate_images]
+    images, substituted = resolve_match_candidates(args, ctx)
     rejection = _query_rejection(query, [Path(image) for image in images], ctx)
     if rejection:
         return ToolResult("match", False, {"error": rejection}, ())
@@ -309,11 +307,11 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     masked_query = prepare_match_query(query, ctx.out_dir, args.auto_mask)
     ranking = match.rank_candidates(masked_query, images, timeout=args.timeout)
     winner = _outcome(ranking, images[0])
-    extra: dict[str, Any] = {}
+    extra: dict[str, Any] = {"substituted_views": True} if substituted else {}
     if ESCALATION_MIN <= winner.inliers < ESCALATION_MAX and winner.decision != "LOCK":
         escalated, notes = _escalate(args, ctx, masked_query, images, winner)
         if notes:
-            extra = notes
+            extra.update(notes)
         if escalated is not None and _rank_key(escalated) > _rank_key(winner):
             winner = escalated
         cand = ctx.board.candidates.get(args.candidate_id)

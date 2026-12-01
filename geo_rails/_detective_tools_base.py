@@ -69,6 +69,7 @@ class ToolContext:
     require_physics_before_sat_grid: bool = False
     executed_actions: set[str] = field(default_factory=set)
     view_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
+    candidate_views: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -172,6 +172,7 @@ def _reused_walk(entry: WalkCacheEntry, args: StreetWalkArgs,
         ctx.board, f"street walk {entry.lat:.5f},{entry.lon:.5f}",
         entry.lat, entry.lon, "street walk cache reuse")
     paths = list(entry.paths)
+    ctx.candidate_views[cid] = list(paths)
     sheet = entry.sheet
     if sheet is None or not Path(sheet).is_file():
         cols = min(3, len(paths))
@@ -230,10 +231,11 @@ def run_street_walk(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
             cid, "street_walk_views", float(len(view_paths)), str(artifact),
             f"{args.steps} steps showed {len(view_paths)} unique views")
     if view_paths:
+        staged = [str(path) for path in view_paths]
+        ctx.candidate_views[cid] = staged
         ctx.walk_history.append(WalkCacheEntry(
             args.lat, args.lon, args.bearing_deg, args.steps, args.step_m,
-            args.pitch, args.fov, [str(path) for path in view_paths],
-            str(artifact) if artifact else None))
+            args.pitch, args.fov, staged, str(artifact) if artifact else None))
     return ToolResult("street_walk", bool(view_paths), {
         "candidate_id": cid, "bearing_deg": args.bearing_deg,
         "step_m": args.step_m, "headings": list(headings), "points": points,

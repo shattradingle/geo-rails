@@ -22,8 +22,10 @@ import requests
 from PIL import Image, ImageOps
 
 try:  # curl_cffi gives a browser TLS fingerprint when the venv provides it.
+    from curl_cffi import CurlMime
     from curl_cffi import requests as cffi_requests
 except ImportError:  # pragma: no cover - exercised only on slim installs
+    CurlMime = None
     cffi_requests = None
 
 BROWSER_HEADERS = {
@@ -238,9 +240,13 @@ def parse_lens_html(text: str) -> ParsedPage:
 
 def _post(url: str, *, files: dict[str, Any], timeout: float) -> Any:
     """One HTTP boundary so tests can substitute a fake response only here."""
-    if cffi_requests is not None:
+    if cffi_requests is not None and CurlMime is not None:
+        mime = CurlMime()
+        for field, (filename, payload, content_type) in files.items():
+            mime.addpart(name=field, data=payload, filename=filename,
+                         content_type=content_type)
         return cffi_requests.post(
-            url, files=files, headers=BROWSER_HEADERS, timeout=timeout,
+            url, multipart=mime, headers=BROWSER_HEADERS, timeout=timeout,
             impersonate="chrome", allow_redirects=True,
         )
     return requests.post(url, files=files, headers=BROWSER_HEADERS,

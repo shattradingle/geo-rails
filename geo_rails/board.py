@@ -194,6 +194,15 @@ class Board:
         return cand
 
     @_synchronized
+    def refine_location(self, cand_id: str, lat: float, lon: float) -> Candidate:
+        cand = self._find(cand_id)
+        latv, lonv = _number(lat, "lat"), _number(lon, "lon")
+        if not -90.0 <= latv <= 90.0 or not -180.0 <= lonv <= 180.0:
+            raise ValueError(f"lat/lon out of range: {latv},{lonv}")
+        cand.lat, cand.lon = latv, lonv
+        return cand
+
+    @_synchronized
     def record_evidence(
         self, cand_id: str, source: str, score: float, artifact_path: str, note: str = ""
     ) -> Candidate:
