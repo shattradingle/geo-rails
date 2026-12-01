@@ -144,6 +144,31 @@ def test_missing_image_and_engine_isolation(tmp_path, monkeypatch):
     assert [item.status for item in results] == ["ok", "error"]
 
 
+def test_post_uses_curl_mime_when_cffi_available(monkeypatch):
+    calls: list[dict] = []
+
+    class FakeMime:
+        def __init__(self) -> None:
+            self.parts: list[tuple] = []
+
+        def addpart(self, **kwargs) -> None:
+            self.parts.append(kwargs)
+
+    class FakeCffi:
+        @staticmethod
+        def post(url, **kwargs):
+            calls.append({"url": url, **kwargs})
+            return FakeResponse("ok", url=url)
+
+    monkeypatch.setattr(engines, "CurlMime", FakeMime)
+    monkeypatch.setattr(engines, "cffi_requests", FakeCffi)
+    resp = engines._post("https://example.test/up",
+                         files={"upfile": ("q.jpg", b"jpg", "image/jpeg")}, timeout=4.0)
+    assert resp.text == "ok"
+    assert len(calls) == 1 and "files" not in calls[0]
+    assert calls[0]["multipart"].parts[0]["name"] == "upfile"
+
+
 def test_aggregate_hits_dedupes_caps_and_keeps_snippet():
     from geo_rails import reverse
 

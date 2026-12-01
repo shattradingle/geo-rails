@@ -92,10 +92,11 @@ def test_search_web_text_falls_back_to_lite(monkeypatch):
 
 
 def test_search_web_text_reports_network_failure(monkeypatch):
-    def boom(_url: str, _query: str, *, timeout: float) -> FakeResponse:
+    def boom(*_a, **_k) -> FakeResponse:
         raise requests.ConnectionError("offline")
 
     monkeypatch.setattr(web_search, "_post", boom)
+    monkeypatch.setattr(web_search, "_bing_get", boom)
     payload = web_search.search_web_text("anything")
     assert payload["ok"] is False
     assert payload["results"] == []
@@ -105,7 +106,57 @@ def test_search_web_text_reports_network_failure(monkeypatch):
 def test_search_web_text_empty_endpoints(monkeypatch):
     monkeypatch.setattr(web_search, "_post",
                         lambda *_a, **_k: FakeResponse("<html>nothing</html>"))
+    monkeypatch.setattr(web_search, "_bing_get",
+                        lambda *_a, **_k: FakeResponse("<html>nothing</html>"))
     payload = web_search.search_web_text("x")
     assert payload["ok"] is False
     assert payload["count"] == 0
     assert "no parsable results" in payload["error"]
+
+
+def test_parse_bing_results_and_fallback(monkeypatch):
+    import base64
+    b64 = base64.urlsafe_b64encode(b"https://london.example/miriam-moses").decode().rstrip("=")
+    bing_html = (
+        '<li class="b_algo"><h2>'
+        f'<a href="https://www.bing.com/ck/a?!&amp;u=a1{b64}&amp;ntb=1">'
+        "Miriam Moses &amp; plaque</a></h2>"
+        "<p>Blue plaque in Whitechapel, London.</p></li>"
+    )
+    hits = web_search.parse_bing_results(bing_html, limit=5)
+    assert len(hits) == 1
+    assert hits[0].url == "https://london.example/miriam-moses"
+    assert hits[0].title == "Miriam Moses & plaque"
+    assert "Whitechapel" in hits[0].snippet
+
+    monkeypatch.setattr(web_search, "_post",
+                        lambda *_a, **_k: FakeResponse("<html>empty</html>"))
+    monkeypatch.setattr(web_search, "_bing_get",
+                        lambda *_a, **_k: FakeResponse(bing_html))
+    payload = web_search.search_web_text("Meriam Moys plaque")
+    assert payload["ok"] is True
+    assert payload["results"][0]["url"] == "https://london.example/miriam-moses"
+
+
+def test_parse_bing_rejects_no_results_and_retries_unquoted(monkeypatch):
+    no_res = (
+        '<li class="b_no">There are no results for <b>"bad" quote</b></li>'
+        '<li class="b_algo"><h2><a href="https://spam.example/x">Amazon</a></h2></li>'
+    )
+    assert web_search.parse_bing_results(no_res) == []
+    seen: list[str] = []
+
+    def fake_bing(q: str, *, timeout: float) -> FakeResponse:
+        seen.append(q)
+        if '"' in q:
+            return FakeResponse(no_res)
+        return FakeResponse(
+            '<li class="b_algo"><h2><a href="https://real.example/hit">Real</a></h2></li>'
+        )
+
+    monkeypatch.setattr(web_search, "_post", lambda *_a, **_k: FakeResponse("<html></html>"))
+    monkeypatch.setattr(web_search, "_bing_get", fake_bing)
+    payload = web_search.search_web_text('"Kiemelis" tavern Lithuania')
+    assert payload["ok"] is True
+    assert seen == ['"Kiemelis" tavern Lithuania', "Kiemelis tavern Lithuania"]
+    assert payload["results"][0]["url"] == "https://real.example/hit"

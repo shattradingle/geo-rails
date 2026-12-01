@@ -31,7 +31,7 @@ TOOLS = {
     "sun": '{"lat":54.6,"lon":25.2,"timestamp_utc":"2024-06-01T12:00:00Z"}',
     "street": '{"lat":54.6,"lon":25.2,"radius_m":120,"max_views":6}',
     "street_walk": '{"lat":54.6,"lon":25.2,"bearing_deg":90,"steps":3,"step_m":30}',
-    "match": '{"query_image":"query","candidate_images":["..."],"candidate_id":"h01","auto_mask":true}',
+    "match": '{"query_image":"query","candidate_id":"h01"}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
     "triangulate": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2},{"name":"hall","px":300,"py":410,"lat":54.61,"lon":25.19}]}',
     "exclude": '{"candidate_id":"h01","reason":"wrong roofline","artifact":"...","covers":"..."}',
@@ -69,9 +69,10 @@ Rules:
 - Walk the block: if a street view is 20-70 m from the exact door, use street_walk
   along the facade bearing instead of re-fetching the same pano.
 - Match after street: once street returns views near a candidate, immediately call
-  match with those candidate_images (use a building/background crop as query_image
-  if a selfie, person, or lyric overlay covers the foreground). Do not fetch more
-  street views before matching what you already have.
+  match with that candidate_id (candidate_images can be omitted to auto-use
+  fetched views, or use a building/background crop as query_image if a selfie,
+  person, or lyric overlay covers the foreground). Never invent filenames.
+  On rural images, use nominatim + meta_lookup with valid categories.
 - If match returns confirm_ready or a Nominatim hit reaches 12+ inliers, stop
   walking and call finish CONFIRMED with that candidate_id.
 - Off-road vista with 2-3 landmark bearings: call triangulate, then sat_grid on the

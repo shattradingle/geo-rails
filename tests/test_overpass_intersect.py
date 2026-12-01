@@ -34,11 +34,11 @@ def test_build_query_chains_around_sets():
         ["building=industrial|warehouse", "landuse=forest|natural=wood"],
         200.0, 15.0, 25.0,
     )
-    assert "[out:json][timeout:25];" in query
-    assert '(around:15000,54.6,25.2)->.a;' in query
-    assert '["building"="industrial"]' in query
-    assert '["building"="warehouse"]' in query
-    assert '(around.a:200)->.b;' in query
+    assert "[out:json][timeout:25][bbox:" in query
+    assert '(nw["building"="industrial"](around:15000,54.6,25.2);' in query
+    assert 'nw["building"="warehouse"](around:15000,54.6,25.2);)->.a;' in query
+    assert '(nw["landuse"="forest"](around.a:200);' in query
+    assert 'nw["natural"="wood"](around.a:200);)->.b;' in query
     assert "nwr.a(around.b:200);" in query
     assert "out center 200;" in query
 
@@ -49,8 +49,8 @@ def test_build_query_three_features_intersects_all():
         ["building=industrial", "landuse=forest", "man_made=tower"],
         150.0, 10.0, 25.0,
     )
-    assert "(around.a:150)->.b;" in query
-    assert "(around.a:150)->.c;" in query
+    assert 'nw["landuse"="forest"](around.a:150)->.b;' in query
+    assert 'nw["man_made"="tower"](around.a:150)->.c;' in query
     assert "nwr.a(around.b:150)(around.c:150);" in query
 
 

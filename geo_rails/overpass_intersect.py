@@ -19,8 +19,10 @@ from . import geo_math, overpass
 Fetch = Callable[[str, str, float], tuple[int, bytes, float]]
 
 MIRRORS = (
-    overpass.OSM_FR,
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    overpass.OSM_FR,
     "https://overpass-api.de/api/interpreter",
 )
 
@@ -36,10 +38,12 @@ class TagPart:
     key: str
     value: str | None
 
-    def ql(self) -> str:
+    def ql(self, scope: str = "") -> str:
+        # Restrict base element scans to nodes/ways so huge multipolygon relations don't time out Overpass.
+        prefix = "nw" if scope else "nwr"
         if self.value is None:
-            return f'nwr["{self.key}"]'
-        return f'nwr["{self.key}"="{self.value}"]'
+            return f'{prefix}["{self.key}"]{scope}'
+        return f'{prefix}["{self.key}"="{self.value}"]{scope}'
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,12 @@ class TagExpression:
 
     def ql(self) -> str:
         return "".join(part.ql() for part in self.parts)
+
+    def union_ql(self, scope: str) -> str:
+        if len(self.parts) == 1:
+            return self.parts[0].ql(scope)
+        body = "".join(f"{part.ql(scope)};" for part in self.parts)
+        return f"({body})"
 
 
 @dataclass(frozen=True)
@@ -114,6 +124,16 @@ def _validate(
         raise ValueError(f"limit out of range: {limit}")
 
 
+def _bbox_header(anchor_lat: float, anchor_lon: float, max_km: float) -> str:
+    dlat = max_km / 110.574
+    dlon = max_km / (111.320 * max(math.cos(math.radians(anchor_lat)), 0.01))
+    s = max(-90.0, anchor_lat - dlat)
+    n = min(90.0, anchor_lat + dlat)
+    w = max(-180.0, anchor_lon - dlon)
+    e = min(180.0, anchor_lon + dlon)
+    return f"[bbox:{s:.4f},{w:.4f},{n:.4f},{e:.4f}]"
+
+
 def build_query(
     anchor_lat: float,
     anchor_lon: float,
@@ -126,15 +146,16 @@ def build_query(
     expressions = [parse_expression(item) for item in features]
     max_m = int(round(max_km * 1000.0))
     limit_s = max(1, min(60, int(math.ceil(timeout))))
-    lines = [f"[out:json][timeout:{limit_s}];"]
+    bbox = _bbox_header(anchor_lat, anchor_lon, max_km)
+    lines = [f"[out:json][timeout:{limit_s}]{bbox};"]
     first = expressions[0]
     lines.append(
-        f"{first.ql()}(around:{max_m},{anchor_lat},{anchor_lon})->.a;"
+        f"{first.union_ql(f'(around:{max_m},{anchor_lat},{anchor_lon})')}->.a;"
     )
     names = ["b", "c"]
     for index, expression in enumerate(expressions[1:]):
         name = names[index]
-        lines.append(f"{expression.ql()}(around.a:{within_m:.0f})->.{name};")
+        lines.append(f"{expression.union_ql(f'(around.a:{within_m:.0f})')}->.{name};")
     checks = "".join(f"(around.{name}:{within_m:.0f})" for name in names[: len(expressions) - 1])
     lines.append(f"nwr.a{checks};")
     lines.append("out center 200;")
