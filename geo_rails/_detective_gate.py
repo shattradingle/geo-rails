@@ -129,7 +129,7 @@ def _has_confirming_visual(trace: list[dict[str, Any]], cand: Candidate) -> bool
             if isinstance(result, dict):
                 inliers = int(result.get("inliers") or 0)
                 decision = str(result.get("decision") or "ABSTAIN")
-                if inliers >= 25 or (inliers >= 12 and decision != "ABSTAIN"):
+                if inliers >= 25 or (inliers >= 12 and decision in {"LOCK", "STRONG"}):
                     return True
         if (entry.get("ok") and action == "street" and isinstance(result, dict)
                 and result.get("candidate_id") == cand.id
