@@ -236,7 +236,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
                 max_steps - len(trace), history, last, artifacts, intake)
-        except (LlmError, ValueError) as exc:
+        except (LlmError, ValueError, TypeError) as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
         for action, result, payload in zip(actions, results, payloads, strict=True):
