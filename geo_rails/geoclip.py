@@ -273,7 +273,7 @@ def predict_geoclip(
         raise ValueError("radius_km must be positive and finite")
     if not Path(image_path).is_file():
         raise FileNotFoundError(f"image missing: {image_path}")
-    root = cache_dir(weights_dir)
+    root = ensure_weights(weights_dir)
 
     if force_subprocess or not _local_stack():
         exe = Path(python_exe or AIDET_PYTHON)

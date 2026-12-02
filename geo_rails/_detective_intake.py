@@ -26,7 +26,7 @@ INTAKE_ERRORS = (
 WORKERS = 4
 OCR_TOP_LINES = 15
 TOP_HOTSPOTS = 5
-RAIL_TIMEOUT_S = 15.0
+RAIL_TIMEOUT_S = 45.0
 MIN_OCR_CONF = 0.40
 MIN_ALNUM_CHARS = 2
 _REPEATED_WORD = re.compile(r"\b(\w{2,})\b(?:[\s,.;:!?-]+\1\b){2,}",
@@ -131,7 +131,7 @@ def _register(board: Board, rows: list[dict[str, Any]], source: str) -> list[str
     # RLock: allocate and insert under one lock so PLONK and GeoCLIP cannot
     # both pick p01 before either writes it.
     with board.lock:
-        for row in rows:
+        for row in rows[:2]:
             label = f"{source} hotspot {row['lat']:.4f},{row['lon']:.4f}"
             ids.append(upsert_candidate(
                 board, label, row["lat"], row["lon"], f"turn0 {source} prior",
@@ -142,7 +142,7 @@ def _register(board: Board, rows: list[dict[str, Any]], source: str) -> list[str
 def _plonk_worker(ctx: ToolContext) -> dict[str, Any]:
     result = plonk.predict_plonk(
         ctx.query_image, num_samples=64, top_k=TOP_HOTSPOTS,
-        timeout=min(ctx.timeout, RAIL_TIMEOUT_S),
+        timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
     )
     rows = _hotspot_rows(result)
     return {"ok": True, "hotspots": rows,
@@ -152,7 +152,7 @@ def _plonk_worker(ctx: ToolContext) -> dict[str, Any]:
 def _geoclip_worker(ctx: ToolContext) -> dict[str, Any]:
     result = geoclip.predict_geoclip(
         ctx.query_image, top_k=TOP_HOTSPOTS,
-        timeout=min(ctx.timeout, RAIL_TIMEOUT_S),
+        timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
     )
     rows = _hotspot_rows(result)
     return {"ok": True, "hotspots": rows,

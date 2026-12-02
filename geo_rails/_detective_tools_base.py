@@ -132,13 +132,19 @@ def _str_list(raw: dict[str, Any], key: str) -> list[str]:
 
 
 QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
-IMAGE_DIRS = ("", "street", "crops", "street_walk", "sat", "frames")
+IMAGE_DIRS = ("", "street", "crops", "ref_crops", "street_walk", "sat", "frames")
 
 
 def _resolve_crop_alias(raw: str, ctx: ToolContext) -> Path | None:
-    if not raw.lower().startswith("crop:"):
+    lowered = raw.lower()
+    if lowered.startswith("crop:"):
+        stem = Path(raw.split(":", 1)[1].strip()).name
+    elif lowered.startswith("crops/"):
+        stem = Path(raw.split("/", 1)[1].strip()).name
+    elif "/" not in raw and "." not in raw:
+        stem = raw.strip()
+    else:
         return None
-    stem = Path(raw.split(":", 1)[1].strip()).name
     if not stem:
         return None
     crops = ctx.out_dir / "crops"

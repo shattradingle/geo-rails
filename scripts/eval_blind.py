@@ -286,28 +286,32 @@ def _prediction(row: ManifestRow, payload: dict) -> Prediction:
     )
 
 
+def _run_one(row: ManifestRow, manifest: Path, model: str | None,
+             max_steps: int, timeout: float, out_root: Path) -> Prediction:
+    from geo_rails.detective import investigate
+    work = out_root / row.id
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        image = _materialise(row.image, manifest.parent, work, timeout)
+        return _prediction(row, investigate(str(image), str(work), max_steps=max_steps, model_role=model))
+    except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+        print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return Prediction(row.id, None, None, "ERROR", error=f"{type(exc).__name__}: {exc}")
+
+
 def run_live(rows: list[ManifestRow], manifest: Path, limit: int,
              model: str | None, max_steps: int, timeout: float,
-             out_root: Path) -> BenchResult:
-    from geo_rails.detective import investigate
-
+             out_root: Path, workers: int = 1) -> BenchResult:
+    from concurrent.futures import ThreadPoolExecutor
     chosen = rows[:limit]
     out_root.mkdir(parents=True, exist_ok=True)
-    predictions: list[Prediction] = []
-    for row in chosen:
-        work = out_root / row.id
-        work.mkdir(parents=True, exist_ok=True)
-        try:
-            image = _materialise(row.image, manifest.parent, work, timeout)
-            payload = investigate(str(image), str(work), max_steps=max_steps,
-                                  model_role=model)
-        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-            print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
-            predictions.append(Prediction(row.id, None, None, "ERROR",
-                                          error=f"{type(exc).__name__}: {exc}"))
-            continue
-        predictions.append(_prediction(row, payload))
-    return BenchResult(evaluate(chosen, predictions), predictions)
+    def run(r: ManifestRow) -> Prediction:
+        return _run_one(r, manifest, model, max_steps, timeout, out_root)
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return BenchResult(evaluate(chosen, preds := list(pool.map(run, chosen))), preds)
+    preds = [run(r) for r in chosen]
+    return BenchResult(evaluate(chosen, preds), preds)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -322,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=15)
     parser.add_argument("--timeout", type=float, default=60.0)
     parser.add_argument("--out-root", default="/data/evals/blind_50/runs")
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
     if args.build_manifest:
         result = build_manifest(args.seed, args.manifest)
@@ -330,13 +335,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")
-        rows = load_manifest(args.manifest)
-        bench = run_live(rows, Path(args.manifest).expanduser(), args.limit,
-                         args.model, args.max_steps, args.timeout,
-                         Path(args.out_root).expanduser())
-        result = {"ok": True, "limit": args.limit,
-                  "metrics": bench.metrics,
-                  "predictions": [asdict(pred) for pred in bench.predictions]}
+        bench = run_live(load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit, args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(), max(1, args.workers))
+        result = {"ok": True, "limit": args.limit, "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
         parser.print_help()
         return 2

@@ -126,7 +126,10 @@ def embed(
         vector = _encode_one(path, repo, processor, model)
         vector = vector / vector.norm().clamp_min(1e-12)
         values = vector.detach().cpu().numpy().astype(np.float32)
-        _write_cache(cache, values)
+        try:
+            _write_cache(cache, values)
+        except OSError:
+            pass  # disk cache is optional; never fail matching on cache IO
         vectors[str(path)] = values.tolist()
     return vectors
 

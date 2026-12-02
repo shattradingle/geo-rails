@@ -319,7 +319,10 @@ def serve(
             except TimeoutError:
                 break
             with conn:
-                _handle_connection(conn, handler)
+                try:
+                    _handle_connection(conn, handler)
+                except OSError:
+                    pass  # client timed out or closed socket; keep daemon alive
     finally:
         server.close()
         sock_path.unlink(missing_ok=True)

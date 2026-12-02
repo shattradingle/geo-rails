@@ -21,13 +21,26 @@ CATEGORIES = (
 )
 CATEGORY_SYNONYMS = {
     "guardrail": "guardrails", "guard_rail": "guardrails",
-    "crash_barrier": "guardrails", "pole": "utility_poles",
-    "poles": "utility_poles", "utility_pole": "utility_poles",
-    "telephone_pole": "utility_poles", "plate": "license_plates",
-    "plates": "license_plates", "sign": "street_signs",
-    "signs": "street_signs", "street_sign": "street_signs",
+    "crash_barrier": "guardrails", "barrier": "guardrails",
+    "barriers": "guardrails", "railing": "guardrails",
+    "pole": "utility_poles", "poles": "utility_poles",
+    "utility_pole": "utility_poles", "telephone_pole": "utility_poles",
+    "power_pole": "utility_poles", "electricity_pole": "utility_poles",
+    "plate": "license_plates", "plates": "license_plates",
+    "number_plate": "license_plates", "number_plates": "license_plates",
+    "car_plates": "license_plates",
+    "sign": "street_signs", "signs": "street_signs",
+    "street_sign": "street_signs", "road_sign": "street_signs",
+    "road_signs": "street_signs", "traffic_sign": "street_signs",
+    "traffic_signs": "street_signs", "signage": "street_signs",
     "roof": "architecture_roofs", "roofs": "architecture_roofs",
-    "road_line": "road_lines", "bollard": "bollards",
+    "architecture": "architecture_roofs", "building": "architecture_roofs",
+    "buildings": "architecture_roofs", "residential_blocks": "architecture_roofs",
+    "houses": "architecture_roofs", "facades": "architecture_roofs",
+    "road_line": "road_lines", "road_markings": "road_lines",
+    "markings": "road_lines", "lines": "road_lines", "road": "road_lines",
+    "bollard": "bollards", "street_furniture": "bollards",
+    "furniture": "bollards",
 }
 # cue_auto emits snake_case values; glued spellings would otherwise miss.
 KEYWORD_SYNONYMS = {
