@@ -150,7 +150,11 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     crop = crop.resize((int(crop.width * scale), int(crop.height * scale)),
                        Image.Resampling.LANCZOS)
     safe = re.sub(r"[^a-z0-9]+", "_", args.label.lower()).strip("_") or "crop"
-    dest = ctx.out_dir / "crops" / f"{safe}_{next_id(ctx.board, 'c')}.png"
+    src_r = source.resolve()
+    is_query_src = (src_r == ctx.query_image.resolve()
+                    or src_r.parent == (ctx.out_dir / "crops").resolve())
+    folder = "crops" if is_query_src else "ref_crops"
+    dest = ctx.out_dir / folder / f"{safe}_{next_id(ctx.board, 'c')}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)
     crop.save(dest, format="PNG")
     return ToolResult("crop", True, {"image": str(dest), "box": list(box),
@@ -265,10 +269,16 @@ def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
     args = parse_meta_lookup(raw)
     from . import meta_lookup
-    payload = meta_lookup.lookup_meta(
-        category=args.category, keywords=args.keywords,
-        countries=list(args.countries), limit=args.limit,
-    )
+    try:
+        payload = meta_lookup.lookup_meta(
+            category=args.category, keywords=args.keywords,
+            countries=list(args.countries), limit=args.limit,
+        )
+    except ValueError:
+        payload = meta_lookup.lookup_meta(
+            category=None, keywords=args.keywords or (args.category or ""),
+            countries=list(args.countries), limit=args.limit,
+        )
     return ToolResult("meta_lookup", bool(payload.get("ok")), payload)
 
 

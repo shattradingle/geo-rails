@@ -25,6 +25,7 @@ except ImportError:  # pragma: no cover - slim installs only
 HTML_URL = "https://html.duckduckgo.com/html/"
 LITE_URL = "https://lite.duckduckgo.com/lite/"
 BING_URL = "https://www.bing.com/search"
+WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -162,9 +163,9 @@ def _unwrap_bing_url(raw: str) -> str | None:
 
 def parse_bing_results(text: str, limit: int = 8) -> list[SearchHit]:
     """Extract Bing SERP organic blocks (`li.b_algo`), rejecting no-results fallback spam."""
-    if 'class="b_no"' in text or "there are no results for" in text.lower():
+    if 'class="b_no"' in text:
         return []
-    blocks = re.findall(r'<li class="b_algo"[^>]*>(.*?)</li>', text, re.S)
+    blocks = re.findall(r'<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>(.*?)</li>', text, re.S)
     hits: list[SearchHit] = []
     seen: set[str] = set()
     for block in blocks:
@@ -189,25 +190,26 @@ def parse_bing_results(text: str, limit: int = 8) -> list[SearchHit]:
 
 
 def _bing_get(query: str, timeout: float) -> Any:
-    params = {"q": query, "setlang": "en"}
     if cffi_requests is not None:
         return cffi_requests.get(
-            BING_URL, params=params, headers=HEADERS, timeout=timeout,
+            BING_URL, params={"q": query}, timeout=timeout,
             impersonate="chrome", allow_redirects=True,
         )
-    return requests.get(BING_URL, params=params, headers=HEADERS,
-                        timeout=timeout, allow_redirects=True)
+    return requests.get(BING_URL, params={"q": query, "setlang": "en"},
+                        headers=HEADERS, timeout=timeout, allow_redirects=True)
 
 
 def _fetch_bing(query: str, limit: int, timeout: float) -> list[SearchHit]:
     response = _bing_get(query, timeout=timeout)
     status = int(getattr(response, "status_code", 0))
     text = getattr(response, "text", "") or ""
-    if status >= 400 or is_blocked(text):
+    if status >= 400:
         return []
     hits = parse_bing_results(text, limit)
-    if hits or '"' not in query:
+    if hits:
         return hits
+    if is_blocked(text) or '"' not in query:
+        return []
     # Bing rejects near-miss OCR when wrapped in quotes; retry unquoted once.
     relaxed = " ".join(query.replace('"', "").split())
     if not relaxed or relaxed == query:
@@ -215,9 +217,33 @@ def _fetch_bing(query: str, limit: int, timeout: float) -> list[SearchHit]:
     retry = _bing_get(relaxed, timeout=timeout)
     r_status = int(getattr(retry, "status_code", 0))
     r_text = getattr(retry, "text", "") or ""
-    if r_status >= 400 or is_blocked(r_text):
+    if r_status >= 400:
         return []
     return parse_bing_results(r_text, limit)
+
+
+def _fetch_wiki(query: str, limit: int, timeout: float) -> list[SearchHit]:
+    """Fast Wikipedia OpenSearch fallback for plaques, landmarks, and towns."""
+    cleaned = " ".join(query.replace('"', "").split())
+    if not cleaned:
+        return []
+    params = {
+        "action": "query", "list": "search", "srsearch": cleaned,
+        "format": "json", "srlimit": str(limit),
+    }
+    resp = requests.get(WIKI_URL, params=params, headers=HEADERS, timeout=min(timeout, 6.0))
+    if resp.status_code >= 400:
+        return []
+    rows = resp.json().get("query", {}).get("search", [])
+    hits: list[SearchHit] = []
+    for row in rows[:limit]:
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        snip = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", str(row.get("snippet") or ""))).split())
+        url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
+        hits.append(SearchHit(title[:300], url, snip[:500]))
+    return hits
 
 
 def _fetch(url: str, query: str, limit: int, timeout: float) -> list[SearchHit]:
@@ -231,31 +257,28 @@ def _fetch(url: str, query: str, limit: int, timeout: float) -> list[SearchHit]:
 
 def search_web_text(query: str, max_results: int = 8,
                     timeout: float = 12.0) -> dict[str, Any]:
-    """Search DDG HTML, then Lite, then Bing; always returns a typed envelope."""
+    """Search DDG HTML/Lite, Bing, then Wikipedia; returns a typed envelope."""
     clean = query.strip()
     if not clean:
         return {"ok": False, "query": query, "count": 0, "results": [],
                 "error": "query is blank"}
     limit = max(1, min(int(max_results), MAX_RESULTS_CAP))
+    providers = (
+        (HTML_URL, lambda: _fetch(HTML_URL, clean, limit, min(timeout, 4.0))),
+        (LITE_URL, lambda: _fetch(LITE_URL, clean, limit, min(timeout, 4.0))),
+        (BING_URL, lambda: _fetch_bing(clean, limit, timeout)),
+        (WIKI_URL, lambda: _fetch_wiki(clean, limit, timeout)),
+    )
     errors: list[str] = []
-    for url in (HTML_URL, LITE_URL):
+    for label, fn in providers:
         try:
-            hits = _fetch(url, clean, limit, timeout)
-        except _REQUEST_ERRORS as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
+            hits = fn()
+        except (*_REQUEST_ERRORS, ValueError) as exc:
+            errors.append(f"{label} {type(exc).__name__}: {exc}")
             continue
         if hits:
             return {"ok": True, "query": clean, "count": len(hits),
                     "results": [_hit_dict(hit) for hit in hits]}
-        errors.append(f"{url} returned no parsable results")
-    try:
-        bing_hits = _fetch_bing(clean, limit, timeout)
-    except _REQUEST_ERRORS as exc:
-        errors.append(f"bing {type(exc).__name__}: {exc}")
-    else:
-        if bing_hits:
-            return {"ok": True, "query": clean, "count": len(bing_hits),
-                    "results": [_hit_dict(hit) for hit in bing_hits]}
-        errors.append(f"{BING_URL} returned no parsable results")
+        errors.append(f"{label} returned no parsable results")
     return {"ok": False, "query": clean, "count": 0, "results": [],
             "error": "; ".join(errors)}

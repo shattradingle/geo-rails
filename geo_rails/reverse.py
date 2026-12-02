@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import shutil
 import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
@@ -242,42 +243,34 @@ def search(
     source = Path(image)
     if not source.is_file():
         raise FileNotFoundError(f"image missing: {source}")
-    root = Path(out_dir)
-    started = time.monotonic()
+    root, started = Path(out_dir), time.monotonic()
     nav_ms = max(5_000, min(int(timeout * 1000), NAV_TIMEOUT_MS * 2))
+    exe = (os.environ.get("GEO_RAILS_CHROMIUM") or shutil.which("chromium")
+           or shutil.which("chromium-browser") or shutil.which("google-chrome"))
+    launch_kw: dict[str, Any] = {
+        "headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"],
+        **({"executable_path": exe} if exe else {}),
+    }
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True,
-                args=["--no-sandbox", "--disable-dev-shm-usage"],
-            )
+            browser = playwright.chromium.launch(**launch_kw)
             page = browser.new_page(
-                user_agent=(
-                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-                    "(KHTML, like Gecko) Chrome/125.0 Safari/537.36"
-                ),
-                viewport={"width": 1280, "height": 900},
-                locale="en-GB",
+                user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
+                viewport={"width": 1280, "height": 900}, locale="en-GB",
             )
             page.set_default_timeout(nav_ms)
             try:
                 page.goto(config.url, wait_until="domcontentloaded", timeout=nav_ms)
-                blocked = _check_block(page, root, config.name)
-                if blocked:
+                if blocked := _check_block(page, root, config.name):
                     return _blocked_result(page, root, config, source, started, blocked)
                 _upload(page, config, source)
                 _wait_results(page, config)
-                blocked = _check_block(page, root, config.name)
-                if blocked:
+                if blocked := _check_block(page, root, config.name):
                     return _blocked_result(page, root, config, source, started, blocked)
                 pairs, labels = _collect(page, config)
-                body_labels = list(visual_labels(_body_text(page)))
-                hits = parse_hits(pairs, body_labels + labels)
+                hits = parse_hits(pairs, list(visual_labels(_body_text(page))) + labels)
                 return ReverseResult(
-                    config.name,
-                    "ok" if hits else "empty",
-                    str(source),
-                    tuple(hits),
+                    config.name, "ok" if hits else "empty", str(source), tuple(hits),
                     detail=None if hits else "no result anchors matched",
                     page_url=page.url,
                     latency_s=round(time.monotonic() - started, 3),

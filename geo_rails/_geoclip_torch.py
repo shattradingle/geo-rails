@@ -161,11 +161,16 @@ COMPONENTS = {
 
 
 def _write_npy(path: Path, array: np.ndarray) -> None:
-    fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".npy")
+    try:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, suffix=".npy")
+    except OSError:
+        return
     try:
         with os.fdopen(fd, "wb") as fh:
             np.save(fh, array)
         os.replace(tmp, path)
+    except OSError:
+        pass  # optional cache write; never crash inference on disk/IO error
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
