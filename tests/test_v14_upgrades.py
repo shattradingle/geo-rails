@@ -266,6 +266,16 @@ def test_reverse_cache_dedupes_turn0_query(tmp_path: Path, monkeypatch) -> None:
     assert calls == 1
 
 
+def test_pick_key_does_not_rank_midrun_crop_prior_over_higher_prob_turn0_prior(tmp_path: Path) -> None:
+    board = Board(tmp_path / "board.json")
+    board.add_candidate("p01", "turn0 nyc", 40.713, -74.008, probability_share=0.6)
+    board.record_evidence("p01", "prior", 0.6, "q.jpg", "turn0 geoclip prior")
+    board.add_candidate("p06", "midrun crop russia", 56.563, 42.745, probability_share=0.1)
+    board.record_evidence("p06", "prior", 0.1, "crop.png", "plonk prior")
+    gate = enforce_proof_gate(board, [], None, RING)
+    assert gate["candidate_id"] == "p01"
+
+
 def test_reverse_worker_formats_serpapi_hits(tmp_path: Path, monkeypatch) -> None:
     query = _blank_jpg(tmp_path / "q.jpg")
     ctx = ToolContext(query, tmp_path, Board(tmp_path / "b.json"))
