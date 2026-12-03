@@ -1,6 +1,6 @@
 # `geo_rails` v2 — Code Review, Git-Dig Audit & Upgrade Spec
 
-> Reviewed directly against `/tmp/geo-rails` on 2026-11-28.
+> Reviewed directly against the repository on 2026-11-28.
 > Target: close the remaining ~20–25% gap (75% -> 90%+ Rainbolt / OSINT-grade) within this box's real hardware budget (**12 CPU cores, 15 GiB RAM / ~4.2 GiB free, CPU-only `aidet` PyTorch, no GPU VRAM reliance**).
 
 ---
