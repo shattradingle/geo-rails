@@ -182,7 +182,8 @@ def initial_text(context: str | None, media: dict[str, Any],
         )
     lines.append(
         "List concrete anchors, then call ONE tool (often a tight crop of a sign "
-        "or a distant tower, or nominatim if text is directly readable). "
+        "or a distant tower, reverse on distinctive buildings/landmarks/plaques/terrain, "
+        "or nominatim if text is directly readable). "
         "Use web_search for shop names/graffiti/posters and meta_lookup for "
         "granular country cues that vision models miss."
     )

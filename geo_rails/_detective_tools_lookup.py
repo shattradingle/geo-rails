@@ -227,9 +227,22 @@ def run_ocr(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_image(raw)
     source = resolve_image(args.image, ctx)
-    from . import _reverse_engines, reverse
+    from . import _reverse_engines, _reverse_serpapi, reverse
     collected: list[dict[str, Any]] = []
     engines: list[dict[str, Any]] = []
+    serp = _reverse_serpapi.serpapi_lens_reverse(source, timeout=ctx.timeout)
+    if serp is not None:
+        engines.append({"engine": serp.engine, "status": serp.status,
+                        "count": len(serp.hits), "detail": serp.detail})
+        for hit in serp.hits:
+            collected.append({"title": hit.title, "url": hit.url,
+                              "snippet": hit.snippet, "engine": serp.engine})
+        if collected:
+            hits = reverse.aggregate_hits(collected)
+            return ToolResult("reverse", True, {"image": str(source),
+                                                "results": hits,
+                                                "tags": list(serp.tags),
+                                                "engines": engines})
     for result in _reverse_engines.reverse_engines(source, timeout=ctx.timeout):
         engines.append({"engine": result.engine, "status": result.status,
                         "count": len(result.hits), "detail": result.detail})
