@@ -28,11 +28,14 @@ def _active(board: Board) -> list[Candidate]:
 
 
 def _pick_key(cand: Candidate) -> tuple[int, int, int, int, float, int, float]:
-    """Prefer confirmed/visually-matched or investigated h* candidates over raw Turn-0 p* priors."""
+    """Prefer confirmed/visually-matched or investigated h* candidates over raw p* priors."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
     has_strong_visual = 1 if (cand.inliers >= 12 or cand.vpr_sim >= 0.55) else 0
     is_investigated = 0 if cand.id.startswith("p") else 1
-    non_prior_ev = sum(1 for ev in cand.evidence if "turn0" not in str(ev).lower())
+    non_prior_ev = sum(
+        1 for ev in cand.evidence
+        if "turn0" not in str(ev).lower() and "prior" not in str(ev).lower()
+    )
     return (
         is_confirmed, has_strong_visual, is_investigated,
         cand.inliers, cand.vpr_sim, non_prior_ev, cand.probability_share,

@@ -1,7 +1,33 @@
 [project]
 name = "geo-rails"
-version = "0.1.0"
+version = "0.14.0"
+description = "Autonomous visual geolocation engine with deterministic geometric verification."
+readme = "README.md"
 requires-python = ">=3.12"
+dependencies = [
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+ml = [
+    "torch>=2.2",
+    "transformers>=4.40",
+    "safetensors>=0.4",
+    "opencv-python-headless>=4.9",
+]
+search = [
+    "curl-cffi>=0.7",
+    "playwright>=1.45",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+geo-rails = "geo_rails.pin:main"
 
 [tool.ruff]
 line-length = 88
