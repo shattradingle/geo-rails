@@ -131,7 +131,7 @@ def _register(board: Board, rows: list[dict[str, Any]], source: str) -> list[str
     # RLock: allocate and insert under one lock so PLONK and GeoCLIP cannot
     # both pick p01 before either writes it.
     with board.lock:
-        for row in rows[:2]:
+        for row in rows[:1]:
             label = f"{source} hotspot {row['lat']:.4f},{row['lon']:.4f}"
             ids.append(upsert_candidate(
                 board, label, row["lat"], row["lon"], f"turn0 {source} prior",
