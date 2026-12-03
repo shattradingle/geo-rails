@@ -249,12 +249,17 @@ def _op_lightglue(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _op_streetclip(payload: dict[str, Any]) -> dict[str, Any]:
+    from .streetclip import worker_predict
+    return worker_predict(_CACHE, payload)
+
 HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "vpr": _op_vpr,
     "xfeat": _op_xfeat,
     "plonk": _op_plonk,
     "geoclip": _op_geoclip,
     "lightglue": _op_lightglue,
+    "streetclip": _op_streetclip,
 }
 
 

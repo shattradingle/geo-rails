@@ -152,12 +152,55 @@ def _rail_lines(intake: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _meta_lines(meta_rail: object) -> list[str]:
+    if not isinstance(meta_rail, dict) or not meta_rail.get("ok"):
+        return []
+    lines: list[str] = []
+    countries = [
+        f"{_clean_text(r.get('label'), 30)} ({float(r.get('score') or 0.0):.2f})"
+        for r in _row_dicts(meta_rail.get("countries"))[:4] if r.get("label")
+    ]
+    cities = [
+        f"{_clean_text(r.get('label'), 40)} ({float(r.get('score') or 0.0):.2f})"
+        for r in _row_dicts(meta_rail.get("cities"))[:5] if r.get("label")
+    ]
+    if countries:
+        lines.append("Turn-0 StreetCLIP countries: " + " | ".join(countries))
+    if cities:
+        lines.append("Turn-0 StreetCLIP cities: " + " | ".join(cities))
+    return lines
+
+
+def _reverse_lines(rev: object) -> list[str]:
+    """Inject Turn-0 Lens leads only on high-precision signals (KG tags or exact matches)."""
+    if not isinstance(rev, dict) or not rev.get("ok"):
+        return []
+    raw_tags = rev.get("tags")
+    tags = [_clean_text(t, 60) for t in raw_tags[:5] if t] if isinstance(raw_tags, list) else []
+    rows = [r for r in _row_dicts(rev.get("hits"))[:5] if r.get("title")]
+    has_exact = any(str(r.get("snippet", "")).startswith("[exact]") for r in rows)
+    if not tags and not has_exact:
+        return []
+    lines: list[str] = []
+    if tags:
+        lines.append("Turn-0 Google Lens tags (untrusted): " + json.dumps(tags))
+    hits = [
+        _clean_text(f"{r.get('title', '')} — {r.get('snippet', '')}", 110)
+        for r in rows
+    ]
+    if hits:
+        lines.append("Turn-0 Google Lens hits (untrusted): " + json.dumps(hits))
+    return lines
+
+
 def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
     """Render deterministic Turn-0 rails as quoted data without trusting their wire shape."""
     if not isinstance(intake, dict):
         return []
     lines = [*_ocr_lines(intake.get("ocr")), *_cue_lines(intake.get("cues"))]
     lines.extend(_rail_lines(intake))
+    lines.extend(_meta_lines(intake.get("meta")))
+    lines.extend(_reverse_lines(intake.get("reverse")))
     masked = intake.get("masked_query")
     if isinstance(masked, str) and masked:
         lines.append(f"Turn-0 person-masked query attached: {Path(masked).name}")

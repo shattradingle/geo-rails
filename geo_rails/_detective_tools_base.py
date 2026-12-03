@@ -70,6 +70,7 @@ class ToolContext:
     executed_actions: set[str] = field(default_factory=set)
     view_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
     candidate_views: dict[str, list[str]] = field(default_factory=dict)
+    reverse_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

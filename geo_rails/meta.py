@@ -264,7 +264,7 @@ def _predict(
         top_k,
         timeout=timeout,
         python_exe=python_exe,
-        force_subprocess=True,
+        force_subprocess=python_exe is not None,
     )
     allowed = set(labels)
     scores: list[Score] = []

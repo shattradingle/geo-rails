@@ -23,6 +23,7 @@ from ._detective_llm import (
 )
 from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
+from ._spot_snap import maybe_spot_snap
 from .board import Board, render_proof
 from .state import atomic_json
 
@@ -201,37 +202,57 @@ def _render_proof(media: MediaInfo, out: Path, gate: dict[str, Any],
     return str(out)
 
 
-def investigate(media_path: str, out_dir: str, context: str | None = None,
-                max_steps: int = 15, model_role: str | None = None,
-                free_first: bool = True, llm_fn: Any = None,
-                settings: LlmSettings | None = None,
-                auto_intake: bool | None = None) -> dict[str, Any]:
-    """Run the bounded loop, then let code (not the model) decide the tier."""
-    if not 1 <= max_steps <= 60:
-        raise ValueError("max_steps must be in 1..60")
-    run_intake = (llm_fn is None) if auto_intake is None else auto_intake
-    root = Path(out_dir).expanduser()
-    root.mkdir(parents=True, exist_ok=True)
-    media = prepare_media(media_path, root)
-    board = Board(root / "board.json")
-    session = LlmSession(settings or _load_settings(llm_fn), model_role,
-                         free_first, llm_fn=llm_fn)
-    ctx = ToolContext(Path(media.query_image), root, board,
-                      image_size=(media.width, media.height))
-    intake: dict[str, Any] | None = None
-    if run_intake:
-        intake = run_turn0_intake(media, board, ctx)
-        if intake.get("ocr_empty") is True:
-            ctx = replace(ctx, require_physics_before_sat_grid=True)
-        board.save()
+def _has_visual_lock(board: Board) -> bool:
+    return any(
+        c.status != "excluded" and (c.status == "confirmed" or c.inliers >= 12)
+        for c in board.candidates.values()
+    )
+
+
+def _build_payload(
+    gate: dict[str, Any], finish_summary: str, trace: list[dict[str, Any]],
+    media: MediaInfo, session: LlmSession, root: Path, proof: str,
+    intake: dict[str, Any] | None, snap: dict[str, Any] | None,
+    escalated_to: str | None, llm_error: str,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "tier": gate["tier"], "final": {
+            "candidate_id": gate["candidate_id"], "lat": gate["lat"],
+            "lon": gate["lon"], "label": gate["label"]},
+        "proposed_tier": gate["proposed_tier"], "downgraded": gate["downgraded"],
+        "reasons": gate["reasons"], "summary": finish_summary or "no model summary",
+        "steps": len(trace), "trace": trace, "media": media.to_dict(),
+        "model_used": session.model_used, "turns": session.turns,
+        "prompt_tokens": session.prompt_tokens,
+        "completion_tokens": session.completion_tokens,
+        "est_cost_usd": round(session.est_cost_usd, 6),
+        "out_dir": str(root), "board": str(root / "board.json"),
+        "proof_png": proof, "llm_errors": session.errors,
+        "intake": intake, "spot_snap": snap,
+    }
+    if escalated_to:
+        payload["escalated_role"] = escalated_to
+    if llm_error:
+        payload["error"] = llm_error
+    return payload
+
+
+def _run_loop(
+    session: LlmSession, media: MediaInfo, context: str | None,
+    board: Board, ctx: ToolContext, max_steps: int,
+    intake: dict[str, Any] | None, escalate_role: str | None, escalate_step: int,
+) -> tuple[list[dict[str, Any]], str, bool]:
     trace: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
     last: dict[str, Any] | None = None
     artifacts: list[str] = []
-    llm_error = ""
+    llm_error, escalated = "", False
     for step in range(max_steps):
         if len(trace) >= max_steps:
             break
+        if escalate_role and not escalated and step >= escalate_step and not _has_visual_lock(board):
+            session.switch_role(escalate_role, free_first=False)
+            escalated = True
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
@@ -250,27 +271,55 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         board.save()
         if any(action.action == "finish" for action in actions):
             break
+    return trace, llm_error, escalated
+
+
+def investigate(media_path: str, out_dir: str, context: str | None = None,
+                max_steps: int = 15, model_role: str | None = None,
+                free_first: bool = True, llm_fn: Any = None,
+                settings: LlmSettings | None = None,
+                auto_intake: bool | None = None,
+                spot_snap: bool | None = None,
+                escalate_role: str | None = None,
+                escalate_step: int = 6) -> dict[str, Any]:
+    """Run the bounded loop, optional close-in spot snap, then deterministic proof gate."""
+    if not 1 <= max_steps <= 60:
+        raise ValueError("max_steps must be in 1..60")
+    run_intake = (llm_fn is None) if auto_intake is None else auto_intake
+    run_snap = (llm_fn is None) if spot_snap is None else spot_snap
+    root = Path(out_dir).expanduser()
+    root.mkdir(parents=True, exist_ok=True)
+    media = prepare_media(media_path, root)
+    board = Board(root / "board.json")
+    session = LlmSession(settings or _load_settings(llm_fn), model_role,
+                         free_first, llm_fn=llm_fn)
+    ctx = ToolContext(Path(media.query_image), root, board,
+                      image_size=(media.width, media.height))
+    intake: dict[str, Any] | None = None
+    if run_intake:
+        intake = run_turn0_intake(media, board, ctx)
+        if intake.get("ocr_empty") is True:
+            ctx = replace(ctx, require_physics_before_sat_grid=True)
+        board.save()
+    trace, llm_error, escalated = _run_loop(
+        session, media, context, board, ctx, max_steps,
+        intake, escalate_role, escalate_step,
+    )
     proposed_id, tier, finish_summary = _proposal(trace, not llm_error)
+    snap: dict[str, Any] | None = None
+    if run_snap:
+        snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
+        if snap.get("snapped"):
+            board.save()
+        if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
+            proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     gate = enforce_proof_gate(board, trace, proposed_id, tier)
     proof = _render_proof(media, root / "proof.png", gate,
                           finish_summary or str(gate["reasons"]))
-    payload = {
-        "tier": gate["tier"], "final": {
-            "candidate_id": gate["candidate_id"], "lat": gate["lat"],
-            "lon": gate["lon"], "label": gate["label"]},
-        "proposed_tier": gate["proposed_tier"], "downgraded": gate["downgraded"],
-        "reasons": gate["reasons"], "summary": finish_summary or "no model summary",
-        "steps": len(trace), "trace": trace, "media": media.to_dict(),
-        "model_used": session.model_used, "turns": session.turns,
-        "prompt_tokens": session.prompt_tokens,
-        "completion_tokens": session.completion_tokens,
-        "est_cost_usd": round(session.est_cost_usd, 6),
-        "out_dir": str(root), "board": str(root / "board.json"),
-        "proof_png": proof, "llm_errors": session.errors,
-        "intake": intake,
-    }
-    if llm_error:
-        payload["error"] = llm_error
+    payload = _build_payload(
+        gate, finish_summary, trace, media, session, root, proof,
+        intake, snap, escalate_role if escalated else None, llm_error,
+    )
     atomic_json(root / "investigate.json", payload)
     return payload
 

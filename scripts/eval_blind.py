@@ -35,7 +35,6 @@ class ManifestRow:
     tags: tuple[str, ...]
     source: str = ""
 
-
 @dataclass(frozen=True)
 class Prediction:
     id: str
@@ -45,7 +44,6 @@ class Prediction:
     steps: int = 0
     cost_usd: float = 0.0
     error: str = ""
-
 
 @dataclass(frozen=True)
 class BenchResult:
@@ -121,13 +119,9 @@ def validate_strata(rows: list[ManifestRow]) -> None:
 def _pct(count: int, total: int) -> float:
     return round(100.0 * count / total, 2) if total else 0.0
 
-
 def _distance_m(row: ManifestRow, pred: Prediction | None) -> float:
-    if pred is None or pred.lat is None or pred.lon is None:
-        return math.inf
-    return math.hypot((pred.lon - row.gt_lon) * 111_320.0
-                      * math.cos(math.radians((row.gt_lat + pred.lat) / 2)),
-                      (pred.lat - row.gt_lat) * 110_574.0)
+    from geo_rails.geo_math import distance_m
+    return math.inf if (pred is None or pred.lat is None or pred.lon is None) else distance_m(row.gt_lat, row.gt_lon, pred.lat, pred.lon)
 
 
 def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
@@ -266,29 +260,25 @@ def _materialise(image: str, base: Path, work: Path, timeout: float) -> Path:
     return path
 
 
+def _num(val: object) -> float | None:
+    return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
+
+
 def _prediction(row: ManifestRow, payload: dict) -> Prediction:
-    final = payload.get("final")
-    lat, lon = None, None
-    if isinstance(final, dict):
-        raw_lat, raw_lon = final.get("lat"), final.get("lon")
-        if isinstance(raw_lat, int | float) and not isinstance(raw_lat, bool):
-            lat = float(raw_lat)
-        if isinstance(raw_lon, int | float) and not isinstance(raw_lon, bool):
-            lon = float(raw_lon)
-    tier = payload.get("tier")
+    final = payload.get("final") if isinstance(payload.get("final"), dict) else {}
     steps = payload.get("steps")
-    cost = payload.get("est_cost_usd")
     return Prediction(
-        row.id, lat, lon, str(tier or "ABSTAIN"),
+        row.id, _num(final.get("lat")), _num(final.get("lon")),
+        str(payload.get("tier") or "ABSTAIN"),
         int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
-        float(cost) if isinstance(cost, int | float) and not isinstance(cost, bool) else 0.0,
-        str(payload.get("error") or ""),
+        _num(payload.get("est_cost_usd")) or 0.0, str(payload.get("error") or ""),
     )
 
 
 def _run_one(row: ManifestRow, manifest: Path, model: str | None,
              max_steps: int, timeout: float, out_root: Path,
-             resume: bool = False) -> Prediction:
+             resume: bool = False, free_first: bool = True,
+             escalate_role: str | None = None, escalate_step: int = 6) -> Prediction:
     from geo_rails.detective import investigate
     work = out_root / row.id
     work.mkdir(parents=True, exist_ok=True)
@@ -297,41 +287,44 @@ def _run_one(row: ManifestRow, manifest: Path, model: str | None,
         return _prediction(row, json.loads(saved.read_text(encoding="utf-8")))
     try:
         image = _materialise(row.image, manifest.parent, work, timeout)
-        return _prediction(row, investigate(str(image), str(work), max_steps=max_steps, model_role=model))
+        return _prediction(row, investigate(
+            str(image), str(work), max_steps=max_steps, model_role=model,
+            free_first=free_first, escalate_role=escalate_role, escalate_step=escalate_step))
     except (OSError, ValueError, TypeError, RuntimeError, TimeoutError) as exc:
         print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return Prediction(row.id, None, None, "ERROR", error=f"{type(exc).__name__}: {exc}")
 
-
 def run_live(rows: list[ManifestRow], manifest: Path, limit: int,
              model: str | None, max_steps: int, timeout: float,
-             out_root: Path, workers: int = 1, resume: bool = False) -> BenchResult:
+             out_root: Path, workers: int = 1, resume: bool = False,
+             free_first: bool = True, escalate_role: str | None = None,
+             escalate_step: int = 6) -> BenchResult:
     from concurrent.futures import ThreadPoolExecutor
     chosen = rows[:limit]
     out_root.mkdir(parents=True, exist_ok=True)
     def run(r: ManifestRow) -> Prediction:
-        return _run_one(r, manifest, model, max_steps, timeout, out_root, resume)
+        return _run_one(r, manifest, model, max_steps, timeout, out_root,
+                        resume, free_first, escalate_role, escalate_step)
     if workers > 1:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             return BenchResult(evaluate(chosen, preds := list(pool.map(run, chosen))), preds)
     preds = [run(r) for r in chosen]
     return BenchResult(evaluate(chosen, preds), preds)
 
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", default=str(DEFAULT_MANIFEST))
-    parser.add_argument("--seed", default=str(SEED))
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--build-manifest", action="store_true")
-    parser.add_argument("--live", action="store_true")
-    parser.add_argument("--limit", type=int, default=50)
-    parser.add_argument("--model", default=None)
-    parser.add_argument("--max-steps", type=int, default=15)
-    parser.add_argument("--timeout", type=float, default=60.0)
-    parser.add_argument("--out-root", default="/data/evals/blind_50/runs")
-    parser.add_argument("--workers", type=int, default=1)
-    parser.add_argument("--resume", action="store_true")
+    for flag, kw in (
+        ("--manifest", {"default": str(DEFAULT_MANIFEST)}), ("--seed", {"default": str(SEED)}),
+        ("--dry-run", {"action": "store_true"}), ("--build-manifest", {"action": "store_true"}),
+        ("--live", {"action": "store_true"}), ("--limit", {"type": int, "default": 50}),
+        ("--model", {"default": None}), ("--max-steps", {"type": int, "default": 15}),
+        ("--timeout", {"type": float, "default": 60.0}),
+        ("--out-root", {"default": "/data/evals/blind_50/runs"}),
+        ("--workers", {"type": int, "default": 1}), ("--resume", {"action": "store_true"}),
+        ("--no-free-first", {"action": "store_true"}), ("--escalate-role", {"default": None}),
+        ("--escalate-step", {"type": int, "default": 6}),
+    ):
+        parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
     if args.build_manifest:
         result = build_manifest(args.seed, args.manifest)
@@ -340,14 +333,17 @@ def main(argv: list[str] | None = None) -> int:
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")
-        bench = run_live(load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit, args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(), max(1, args.workers), args.resume)
+        bench = run_live(
+            load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit,
+            args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
+            max(1, args.workers), args.resume, not args.no_free_first,
+            args.escalate_role, args.escalate_step)
         result = {"ok": True, "limit": args.limit, "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
         parser.print_help()
         return 2
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0 if result.get("ok") else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

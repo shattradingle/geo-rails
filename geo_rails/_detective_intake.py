@@ -7,11 +7,12 @@ domain/IO failure, so missing weights or an offline host never kill a run.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from . import cues_auto, geoclip, ocr_anchor, plonk
+from . import _reverse_serpapi, cues_auto, geoclip, meta, ocr_anchor, plonk
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._match_mask import prepare_match_query
@@ -23,10 +24,12 @@ logger = logging.getLogger(__name__)
 INTAKE_ERRORS = (
     OSError, ValueError, RuntimeError, TimeoutError, LookupError, ImportError,
 )
-WORKERS = 4
+WORKERS = 5
 OCR_TOP_LINES = 15
 TOP_HOTSPOTS = 5
 RAIL_TIMEOUT_S = 45.0
+REVERSE_TIMEOUT_S = 20.0
+AUTO_REVERSE_MAX_OCR_LINES = 1
 MIN_OCR_CONF = 0.40
 MIN_ALNUM_CHARS = 2
 _REPEATED_WORD = re.compile(r"\b(\w{2,})\b(?:[\s,.;:!?-]+\1\b){2,}",
@@ -165,6 +168,64 @@ def _mask_worker(ctx: ToolContext) -> dict[str, Any]:
     return {"ok": True, "path": str(path) if distinct else None}
 
 
+def _meta_worker(ctx: ToolContext) -> dict[str, Any]:
+    result = meta.hierarchical_predict(
+        ctx.query_image,
+        observed_cues=(),
+        top=5,
+        timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
+    )
+    return {
+        "ok": result.status == "ok",
+        "countries": [
+            {"label": s.label, "score": round(float(s.score), 4)}
+            for s in result.country_scores[:4]
+        ],
+        "cities": [
+            {"label": c.label, "score": round(float(c.score), 4)}
+            for c in result.city_scores[:5]
+        ],
+    }
+
+
+def _should_auto_reverse(ocr: dict[str, Any]) -> bool:
+    if os.environ.get("GEO_AUTO_REVERSE", "1").strip() == "0":
+        return False
+    if not _reverse_serpapi.load_api_key():
+        return False
+    if not ocr.get("ok"):
+        return True
+    return bool(ocr.get("empty")) or int(ocr.get("count") or 0) <= AUTO_REVERSE_MAX_OCR_LINES
+
+
+def _reverse_worker(ctx: ToolContext) -> dict[str, Any]:
+    result = _reverse_serpapi.serpapi_lens_reverse(
+        ctx.query_image, timeout=min(max(ctx.timeout, 15.0), REVERSE_TIMEOUT_S),
+    )
+    if result is None:
+        return {"ok": False, "skipped": True, "reason": "no_api_key"}
+    hits = [
+        {"title": h.title, "url": h.url, "snippet": h.snippet}
+        for h in result.hits[:6]
+    ]
+    out = {
+        "ok": result.status == "ok",
+        "engine": result.engine,
+        "status": result.status,
+        "tags": list(result.tags[:5]),
+        "hits": hits,
+        "detail": result.detail,
+    }
+    ctx.reverse_cache[str(ctx.query_image.resolve())] = {
+        "ok": out["ok"],
+        "results": hits,
+        "tags": out["tags"],
+        "engines": [{"engine": result.engine, "status": result.status,
+                     "count": len(hits), "detail": result.detail}],
+    }
+    return out
+
+
 def _guard(name: str, fn: Any, ctx: ToolContext) -> dict[str, Any]:
     try:
         return fn(ctx)
@@ -175,7 +236,7 @@ def _guard(name: str, fn: Any, ctx: ToolContext) -> dict[str, Any]:
 
 
 def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[str, Any]:
-    """Run OCR, cue tagging, PLONK, GeoCLIP and person masking in parallel."""
+    """Run OCR, cues, PLONK, GeoCLIP, StreetCLIP meta, masking, and conditional Lens."""
     logger.debug("turn0 intake for %s with %d board candidates",
                  media.query_image, len(board.candidates))
     jobs = {
@@ -183,16 +244,23 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "cues": _cues_worker,
         "plonk": _plonk_worker,
         "geoclip": _geoclip_worker,
+        "meta": _meta_worker,
         "mask": _mask_worker,
     }
-    # Submit the four model rails first so max_workers=4 starts them together;
-    # masking is cheap and must never delay the priors.
-    order = ("ocr", "cues", "plonk", "geoclip", "mask")
+    order = ("ocr", "cues", "plonk", "geoclip", "meta", "mask")
+    reverse_result: dict[str, Any] = {"ok": False, "skipped": True}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures = {name: pool.submit(_guard, name, jobs[name], ctx)
                    for name in order}
-        results = {name: futures[name].result() for name in order}
-    ocr = results["ocr"]
+        ocr = futures["ocr"].result()
+        rev_future = (
+            pool.submit(_guard, "reverse", _reverse_worker, ctx)
+            if _should_auto_reverse(ocr) else None
+        )
+        results = {name: (ocr if name == "ocr" else futures[name].result())
+                   for name in order}
+        if rev_future is not None:
+            reverse_result = rev_future.result()
     masked = results["mask"]
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
     return {
@@ -201,6 +269,8 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "cues": results["cues"],
         "plonk": results["plonk"],
         "geoclip": results["geoclip"],
+        "meta": results["meta"],
+        "reverse": reverse_result,
         "masked_query": masked.get("path") if masked.get("ok") else None,
         "mask": masked,
     }

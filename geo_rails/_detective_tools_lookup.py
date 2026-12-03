@@ -227,6 +227,17 @@ def run_ocr(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_image(raw)
     source = resolve_image(args.image, ctx)
+    cache_key = str(source.resolve())
+    cached = ctx.reverse_cache.get(cache_key)
+    if cached is not None:
+        return ToolResult("reverse", bool(cached.get("ok")), {
+            "image": str(source),
+            "results": cached.get("results", []),
+            "tags": cached.get("tags", []),
+            "engines": cached.get("engines", []),
+            "reused_cache": True,
+            "hint": "Reverse search already ran on this image; crop a specific sign, building, or landmark first.",
+        })
     from . import _reverse_engines, _reverse_serpapi, reverse
     collected: list[dict[str, Any]] = []
     engines: list[dict[str, Any]] = []
@@ -239,10 +250,10 @@ def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                               "snippet": hit.snippet, "engine": serp.engine})
         if collected:
             hits = reverse.aggregate_hits(collected)
-            return ToolResult("reverse", True, {"image": str(source),
-                                                "results": hits,
-                                                "tags": list(serp.tags),
-                                                "engines": engines})
+            payload = {"image": str(source), "results": hits,
+                       "tags": list(serp.tags), "engines": engines}
+            ctx.reverse_cache[cache_key] = {"ok": True, **payload}
+            return ToolResult("reverse", True, payload)
     for result in _reverse_engines.reverse_engines(source, timeout=ctx.timeout):
         engines.append({"engine": result.engine, "status": result.status,
                         "count": len(result.hits), "detail": result.detail})

@@ -101,6 +101,8 @@ def parse_serpapi_lens(
                 continue
             seen.add(url)
             snip = " ".join(str(row.get("snippet") or row.get("source") or "").split())
+            if bucket == "exact_matches":
+                snip = f"[exact] {snip}".strip()
             hits.append(Hit(title[:300], url, snip[:300]))
             if len(hits) >= limit:
                 return tuple(hits), tuple(tags[:5])
