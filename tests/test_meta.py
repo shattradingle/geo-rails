@@ -10,9 +10,10 @@ def book():
     return meta.load_meta()
 
 
-def test_rulebook_has_fifteen_countries_and_cities(book):
-    assert len(book.countries) == 15
+def test_rulebook_has_twenty_six_countries_and_cities(book):
+    assert len(book.countries) == 26
     assert "United Kingdom" in book.countries and "Brazil" in book.countries
+    assert "Lithuania" in book.countries and "Chile" in book.countries
     assert all(5 <= len(cities) <= 8 for cities in book.cities.values())
     assert book.london["driving_side"] == ("left",)
     assert "furniture_meta.json" in str(meta.DATA_PATH)
@@ -78,7 +79,7 @@ def test_uk_plates_are_white_front_yellow_rear_not_irish_french_german(book):
 def test_filter_contradictory_cues_leave_nothing(book):
     result = meta.filter_regions(["driving_side:left", "driving_side:right"], book)
     assert result.surviving == ()
-    assert len(result.eliminated) == 15
+    assert len(result.eliminated) == len(book.countries)
 
 
 def test_filter_rejects_a_bare_string(book):

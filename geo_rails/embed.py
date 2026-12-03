@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from . import streetclip
+from . import _aidet_client, streetclip
 
 MODULES = (
     "torch",
@@ -244,6 +244,20 @@ def predict_region(
     if not Path(image_path).is_file():
         raise FileNotFoundError(f"image missing: {image_path}")
 
+    if not force_subprocess and python_exe is None:
+        started = time.monotonic()
+        worker_out = _aidet_client.call_aidet(
+            "streetclip",
+            {"image": str(image_path), "labels": list(chosen), "top_k": top_k, "model": model},
+            timeout=timeout,
+        )
+        if worker_out is not None:
+            preds = predictions_from_payload(worker_out)[:top_k]
+            return RegionResult(
+                str(image_path), model, "aidet-worker",
+                round(time.monotonic() - started, 2), preds,
+            )
+
     if force_subprocess or not _local_stack():
         exe = Path(python_exe or AIDET_PYTHON)
         if not exe.is_file():
@@ -294,8 +308,10 @@ ASSETS = {
 
 
 if __name__ == "__main__":
+    import sys
+
     res = report(
-        "/home/user/.venvs/zero/bin/python",
+        sys.executable,
         Path.home() / ".cache/huggingface/hub",
         ASSETS.values(),
     )

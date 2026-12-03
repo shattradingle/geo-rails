@@ -137,6 +137,105 @@
       "plates": ["long_white_front_rear"],
       "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
       "architecture": ["red_timber_house", "yellow_plaster", "large_windows"]
+    },
+    "Lithuania": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "baltic_two_band"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["wooden_rural_house", "panel_apartment", "red_tile_roof"]
+    },
+    "Latvia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "baltic_two_band"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["wooden_rural_house", "panel_apartment", "plaster_facade"]
+    },
+    "Estonia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "baltic_two_band"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["wooden_rural_house", "panel_apartment", "red_tile_roof"]
+    },
+    "Finland": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["white_red_reflector", "black_white_striped"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_timber_house", "wooden_rural_house", "panel_apartment"]
+    },
+    "Norway": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_timber_house", "wooden_rural_house", "snow_roof"]
+    },
+    "Czechia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["plaster_facade", "red_tile_roof", "panel_apartment"]
+    },
+    "Hungary": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["plaster_facade", "red_tile_roof", "panel_apartment"]
+    },
+    "Romania": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["concrete_square", "concrete_round"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["plaster_facade", "red_tile_roof", "panel_apartment"]
+    },
+    "Austria": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["plaster_facade", "red_tile_roof", "snow_roof"]
+    },
+    "Chile": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["painted_stucco", "corrugated_iron_roof", "red_tile_roof"]
+    },
+    "Argentina": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["wooden_telegraph", "concrete_round"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["painted_stucco", "red_tile_roof", "plaster_facade"]
     }
   },
   "country_cities": {
@@ -154,7 +253,18 @@
     "Poland": ["Warsaw", "Krakow", "Gdansk", "Wroclaw", "Poznan", "Lodz", "Katowice"],
     "Brazil": ["Sao Paulo", "Rio de Janeiro", "Brasilia", "Salvador", "Belo Horizonte", "Porto Alegre", "Recife"],
     "South Africa": ["Johannesburg", "Cape Town", "Durban", "Pretoria", "Port Elizabeth", "Bloemfontein"],
-    "Sweden": ["Stockholm", "Gothenburg", "Malmo", "Uppsala", "Linkoping", "Orebro"]
+    "Sweden": ["Stockholm", "Gothenburg", "Malmo", "Uppsala", "Linkoping", "Orebro"],
+    "Lithuania": ["Vilnius", "Kaunas", "Klaipeda", "Siauliai", "Panevezys"],
+    "Latvia": ["Riga", "Daugavpils", "Liepaja", "Jelgava", "Jurmala"],
+    "Estonia": ["Tallinn", "Tartu", "Narva", "Parnu", "Viljandi"],
+    "Finland": ["Helsinki", "Tampere", "Turku", "Oulu", "Espoo", "Jyvaskyla"],
+    "Norway": ["Oslo", "Bergen", "Trondheim", "Stavanger", "Tromso"],
+    "Czechia": ["Prague", "Brno", "Ostrava", "Plzen", "Olomouc"],
+    "Hungary": ["Budapest", "Debrecen", "Szeged", "Pecs", "Gyor"],
+    "Romania": ["Bucharest", "Cluj-Napoca", "Timisoara", "Iasi", "Brasov", "Constanta"],
+    "Austria": ["Vienna", "Graz", "Linz", "Salzburg", "Innsbruck"],
+    "Chile": ["Santiago", "Valparaiso", "Concepcion", "Antofagasta", "La Serena", "Temuco"],
+    "Argentina": ["Buenos Aires", "Cordoba", "Rosario", "Mendoza", "La Plata", "Salta"]
   },
   "london": {
     "driving_side": "left",

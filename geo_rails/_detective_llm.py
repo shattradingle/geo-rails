@@ -101,6 +101,12 @@ class LlmSession:
     def chain(self) -> list[str]:
         return resolve_chain(self.settings, self.model_role, self.free_first)
 
+    def switch_role(self, model_role: str, *, free_first: bool = False) -> None:
+        """Switch to a stronger role mid-run while preserving token/cost totals."""
+        resolve_chain(self.settings, model_role, free_first)
+        self.model_role = model_role
+        self.free_first = free_first
+
     def _skip_cooled(self, chain: list[str]) -> list[str]:
         # A rate-limited router stays skipped for 10 min so Turn 0 pays 0.00s;
         # but if every free model is cooling we still probe rather than fail.
@@ -298,16 +304,17 @@ def _provider_from(name: str, row: Any) -> Provider:
 def resolve_chain(
     settings: LlmSettings, model_role: str | None = None, free_first: bool = True
 ) -> list[str]:
-    """Free models first by default; an explicit role advances its own models."""
+    """Free models first by default; explicit non-default roles keep configured order."""
     role_name = model_role or "vision"
     role_models = settings.roles.get(role_name)
     if role_models is None:
         raise ValueError(f"unknown model role: {role_name!r}")
     free = list(FREE_MODELS)
     paid = [model for model in role_models if model not in FREE_MODELS]
-    # Stable priority sort keeps the measured order while unknown extras trail.
-    rank = {model: index for index, model in enumerate(PRIORITY_PAID)}
-    paid.sort(key=lambda model: rank.get(model, len(PRIORITY_PAID)))
+    if role_name == "vision":
+        # Stable priority sort keeps the measured order while unknown extras trail.
+        rank = {model: index for index, model in enumerate(PRIORITY_PAID)}
+        paid.sort(key=lambda model: rank.get(model, len(PRIORITY_PAID)))
     ordered = [*free, *paid] if free_first else [*paid, *free]
     seen: set[str] = set()
     chain: list[str] = []

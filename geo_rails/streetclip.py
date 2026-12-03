@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 MODEL = "geolocal/StreetCLIP"
 PROMPT = "a street view photo of {label}."
@@ -123,27 +124,17 @@ def _load(model: str) -> tuple[object, object, object]:
     return model_obj, processor, torch
 
 
-def predict(
-    image_path: str | os.PathLike[str],
-    labels: tuple[str, ...] | list[str] = DEFAULT_LABELS,
-    model: str = MODEL,
-    top_k: int = 5,
+def _score_with_loaded(
+    src: Path, labels: tuple[str, ...] | list[str], model: str, top_k: int,
+    loaded: tuple[object, object, object],
 ) -> StreetClipResult:
-    src = Path(image_path)
-    if not src.is_file():
-        raise FileNotFoundError(f"image missing: {src}")
-    prompts = build_prompts(labels)
-    if top_k < 1:
-        raise ValueError("top_k must be >= 1")
-    try:
-        import torch
-        from PIL import Image
-    except ImportError as exc:
-        raise RegionError("StreetCLIP needs torch, transformers, pillow") from exc
+    from PIL import Image
 
+    prompts = build_prompts(labels)
     started = time.monotonic()
-    model_obj, processor, _ = _load(model)
-    image = Image.open(src).convert("RGB")
+    model_obj, processor, torch = loaded
+    with Image.open(src) as opened:
+        image = opened.convert("RGB")
     inputs = processor(text=prompts, images=image, return_tensors="pt", padding=True)
     with torch.inference_mode():
         logits = model_obj(**inputs).logits_per_image
@@ -155,6 +146,42 @@ def predict(
         time.monotonic() - started,
         tuple(RegionScore(label, round(score, 6)) for label, score in ranked),
     )
+
+
+def worker_predict(cache: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Run StreetCLIP inside the warm aidet daemon using its bounded LRU cache."""
+    image = str(payload.get("image") or "").strip()
+    if not image:
+        raise ValueError("image must be non-blank text")
+    raw_labels = payload.get("labels")
+    labels = (
+        tuple(str(v) for v in raw_labels)
+        if isinstance(raw_labels, list) and raw_labels
+        else DEFAULT_LABELS
+    )
+    model = str(payload.get("model") or MODEL)
+    top_k = int(payload.get("top_k") or 5)
+    loaded = cache.get(f"streetclip:{model}", lambda: _load(model))
+    return _score_with_loaded(Path(image), labels, model, top_k, loaded).to_dict()
+
+
+def predict(
+    image_path: str | os.PathLike[str],
+    labels: tuple[str, ...] | list[str] = DEFAULT_LABELS,
+    model: str = MODEL,
+    top_k: int = 5,
+) -> StreetClipResult:
+    src = Path(image_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"image missing: {src}")
+    build_prompts(labels)
+    if top_k < 1:
+        raise ValueError("top_k must be >= 1")
+    try:
+        loaded = _load(model)
+    except ImportError as exc:
+        raise RegionError("StreetCLIP needs torch, transformers, pillow") from exc
+    return _score_with_loaded(src, labels, model, top_k, loaded)
 
 
 def main(argv: list[str]) -> int:
