@@ -34,13 +34,22 @@ flowchart LR
 
 Evaluated on a 50-pin global blind benchmark (`blind_50`: 10 urban Europe, 10 rural Baltics/Eastern Europe, 10 Americas, 10 Asia-Oceania, 10 night/offroad) and its 10-pin stratified slice (`slice_10`, 2 pins per stratum). No EXIF, no metadata, no ground-truth hints.
 
-### Full 50-Pin Blind Benchmark (`blind_50`, `glm-5.3-flash`)
+### Full 50-Pin Blind Benchmark (`blind_50`)
 
-| Version | Located | `<25 km` (City) | Urban `<25 km` | `<1 km` (Street) | `<100 m` (Spot) | Cost / Pin |
-|---|---:|---:|---:|---:|---:|---:|
-| `v8` baseline | 31/50 | 50.0% | 58.1% | 44.0% | 20.0% | $0.0045 |
-| `v10` (loop + gate fixes) | 43/50 | 64.0% | 74.2% | **54.0%** | **22.0%** | $0.0064 |
-| `v11` (all Turn-0 rails live) | **50/50** | **70.0%** | **83.9%** | 50.0% | 14.0% | $0.0084 |
+| Version / Mode | Located | `<50 m` | `<100 m` (Spot) | `<1 km` (Street) | `<25 km` (City) | `CONFIRMED` (Prec) | Cost / Pin |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `v8` baseline (`glm-5.3-flash`) | 31/50 | — | 20.0% | 44.0% | 50.0% | 18.0% (77.8%) | $0.0045 |
+| `v10` loop + gate fixes (`glm-5.3-flash`) | 43/50 | — | 22.0% | **54.0%** | 64.0% | **24.0%** (83.3%) | $0.0064 |
+| `v11` all Turn-0 rails (`glm-5.3-flash`) | **50/50** | — | 14.0% | 50.0% | **70.0%** | 10.0% (60.0%) | $0.0084 |
+| `v14b` **hybrid (Flash -> Gemini 3.8)** | **50/50** | **28.0%** | **30.0%** | 46.0% | 60.0% | 22.0% (**90.9%**) | $0.0398 |
+
+#### `v14b` Hybrid Stratum Breakdown (`blind_50`, $1.99 total)
+
+- **Urban (`n=31`):** `32.3%` `<100 m` · `58.1%` `<1 km` · `74.2%` `<25 km` · `29.0%` `CONFIRMED`
+- **Rural (`n=15`):** `26.7%` `<100 m` · `26.7%` `<1 km` · `33.3%` `<25 km` · `13.3%` `CONFIRMED`
+- **Offroad (`n=8`):** `25.0%` `<100 m` · `25.0%` `<1 km` · `50.0%` `<25 km` · `12.5%` `CONFIRMED`
+- **Night (`n=5`):** `20.0%` `<100 m` · `20.0%` `<1 km` · `60.0%` `<25 km` · `20.0%` `CONFIRMED`
+- **Precision-vs-recall tradeoff:** `v14b` hybrid more than doubles `<100 m` exact locks over `v11` (`14% -> 30%`, with `28%` within `50 m` and `90.9%` confirmed precision), while `v11` Flash scores higher `<25 km` (`70%` vs `60%`) because it falls back to regional Turn-0 PLONK/GeoCLIP centroids more often instead of committing to specific street hypotheses.
 
 ### 10-Pin Stratified Slice (`slice_10`, `v11 -> v14b`)
 
