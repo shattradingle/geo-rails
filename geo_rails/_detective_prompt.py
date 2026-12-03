@@ -184,7 +184,11 @@ def initial_text(context: str | None, media: dict[str, Any],
         "List concrete anchors, then call ONE tool (often a tight crop of a sign "
         "or a distant tower, or nominatim if text is directly readable). "
         "Use web_search for shop names/graffiti/posters and meta_lookup for "
-        "granular country cues that vision models miss."
+        "granular country cues that vision models miss. "
+        "Turn-0 PLONK/GeoCLIP hotspots (p*) are rough regional priors (5-300 km), "
+        "NOT street addresses: ALWAYS follow readable text/signs/landmarks via "
+        "crop -> web_search -> nominatim FIRST, and exclude any candidate whose "
+        "street views visually mismatch so you pivot quickly."
     )
     if context:
         lines.append(f"User context: {context}")
@@ -193,7 +197,11 @@ def initial_text(context: str | None, media: dict[str, Any],
 
 
 def board_state(board: Board) -> dict[str, Any]:
-    active = [c for c in board.candidates.values() if c.status != "excluded"]
+    active = sorted(
+        (c for c in board.candidates.values() if c.status != "excluded"),
+        key=lambda c: (0 if c.id.startswith("p") else 1, c.inliers, c.vpr_sim),
+        reverse=True,
+    )
     excluded = [c for c in board.candidates.values() if c.status == "excluded"]
     return {
         "active": [
@@ -228,6 +236,12 @@ def turn_text(
         + json.dumps(payload, default=str)[:8000]
         + "\nReply with ONE JSON action object (or an \"actions\" batch of 2-3)."
     )
+    if (max_steps - step + 1) <= 4:
+        text += (
+            "\nLow budget: refine your strongest h* candidate to exact street "
+            "coords (nominatim exact street/building + street/street_walk + match) "
+            "rather than chasing broad p* priors."
+        )
     if no_text_pending:
         text += (
             "\nNO-TEXT GATE STILL ACTIVE: call sun or overpass_intersect before "
