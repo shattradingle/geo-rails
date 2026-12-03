@@ -24,6 +24,8 @@ search = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "opencv-python-headless>=4.9",
+    "curl-cffi>=0.7",
 ]
 
 [project.scripts]
