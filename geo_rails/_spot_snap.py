@@ -85,13 +85,23 @@ def _parse_snap_row(row: dict[str, Any]) -> SnapView | None:
     path = str(row.get("path") or "")
     if not path or not Path(path).is_file():
         return None
-    lat, lon = float(row.get("lat") or 0.0), float(row.get("lon") or 0.0)
+    raw_lat, raw_lon = row.get("lat"), row.get("lon")
+    if isinstance(raw_lat, bool) or isinstance(raw_lon, bool) or raw_lat is None or raw_lon is None:
+        return None
+    try:
+        lat, lon = float(raw_lat), float(raw_lon)
+    except (TypeError, ValueError):
+        return None
     if not (math.isfinite(lat) and math.isfinite(lon)):
         return None
     panoid = str(row["panoid"]) if row.get("panoid") else None
+    try:
+        heading = float(row.get("heading") or 0.0)
+    except (TypeError, ValueError):
+        heading = 0.0
     return SnapView(
         path=str(Path(path).resolve()), lat=lat, lon=lon,
-        heading=float(row.get("heading") or 0.0), panoid=panoid,
+        heading=heading if math.isfinite(heading) else 0.0, panoid=panoid,
     )
 
 
@@ -149,8 +159,13 @@ def _rank_views(
     if not ranking:
         return None
     top = ranking[0]
-    win_path = str(Path(str(top.get("path") or views[0].path)).resolve())
-    view = by_path.get(win_path, views[0])
+    raw_path = top.get("path")
+    if not raw_path:
+        return None
+    win_path = str(Path(str(raw_path)).resolve())
+    view = by_path.get(win_path)
+    if view is None:
+        return None
     inliers = int(top.get("inliers") or 0)
     vpr_sim = float(top.get("dinov2_sim") or 0.0)
     score = float(top.get("combined_score") or 0.0)
