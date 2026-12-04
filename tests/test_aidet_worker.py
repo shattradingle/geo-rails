@@ -112,3 +112,39 @@ def test_rss_guard_evicts_before_loading() -> None:
 def test_unknown_op_is_loud() -> None:
     with pytest.raises(ValueError, match="unknown op"):
         worker.dispatch("nope", {})
+
+
+def test_stalled_client_times_out_and_keeps_daemon_alive(tmp_path: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "timeout.sock"
+    monkeypatch.setattr(worker, "REQUEST_TIMEOUT_S", 0.1)
+    _start_server(path, idle=3.0)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stalled:
+        stalled.connect(str(path))
+        stalled.sendall(b'{"op": "ping"')  # missing newline, stalls
+        time.sleep(0.25)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as healthy:
+        healthy.settimeout(2.0)
+        healthy.connect(str(path))
+        healthy.sendall(b'{"op": "ping"}\n')
+        response = json.loads(healthy.makefile("rb").readline())
+    assert response == {"ok": True, "result": {"pong": True}}
+
+
+def test_spot_snap_rejects_null_island_non_numeric_and_path_mismatch(tmp_path: Path) -> None:
+    from geo_rails import _spot_snap
+
+    img1 = tmp_path / "a.jpg"
+    img2 = tmp_path / "b.jpg"
+    img1.write_bytes(b"1")
+    img2.write_bytes(b"2")
+    assert _spot_snap._parse_snap_row({"status": "ok", "path": str(img1)}) is None
+    assert _spot_snap._parse_snap_row({"status": "ok", "path": str(img1), "lat": "n/a", "lon": 0.1}) is None
+
+    v1 = _spot_snap.SnapView(path=str(img1.resolve()), lat=51.5, lon=-0.1, heading=0.0, panoid=None)
+    v2 = _spot_snap.SnapView(path=str(img2.resolve()), lat=52.5, lon=-1.1, heading=0.0, panoid=None)
+    winner = _spot_snap._rank_views(
+        img1, [v1, v2], 5.0,
+        lambda *_a, **_kw: [{"path": str(tmp_path / "other.jpg"), "inliers": 40, "decision": "LOCK"}],
+    )
+    assert winner is None

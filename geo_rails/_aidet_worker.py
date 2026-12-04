@@ -21,6 +21,8 @@ from typing import Any
 from ._aidet_client import socket_path
 
 IDLE_TIMEOUT_S = 300.0
+REQUEST_TIMEOUT_S = 30.0
+MAX_LINE_BYTES = 1024 * 1024
 MAX_MODELS = 2
 RSS_LIMIT_BYTES = int(2.2 * 1024**3)
 _PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
@@ -114,42 +116,33 @@ def _op_vpr(payload: dict[str, Any]) -> dict[str, Any]:
     if backend == "dinov2":
         from . import embed_dino
 
-        loaded = _CACHE.get(
-            "dinov2", lambda: embed_dino._load(embed_dino.MODELS["dinov2"], True)
-        )
-        vectors = embed_dino.embed(
-            [Path(p) for p in images], "dinov2", True, loaded=loaded
-        )
-        return {"backend": "dinov2", "vectors": vectors}
+        loaded = _CACHE.get("dinov2", lambda: embed_dino._load(embed_dino.MODELS["dinov2"], True))
+        return {"backend": "dinov2", "vectors": embed_dino.embed([Path(p) for p in images], "dinov2", True, loaded=loaded)}
     if backend != "megaloc":
         raise ValueError(f"unsupported vpr backend: {backend}")
     from ._vpr_torch import embed
 
     cache_dir = _str_field(payload, "cache_dir")
-    model = _CACHE.get("vpr", lambda: _load_vpr(cache_dir))
+    model = _CACHE.get(f"vpr:{cache_dir}", lambda: _load_vpr(cache_dir))
     return {"backend": "megaloc", "vectors": embed(model, [Path(p) for p in images])}
 
 
 def _load_xfeat(cache_dir: str) -> Any:
     from ._xfeat_torch import load_xfeat
-
     return load_xfeat(Path(cache_dir))
 
 
 def _op_xfeat(payload: dict[str, Any]) -> dict[str, Any]:
     from ._xfeat_torch import screen
 
-    query = _str_field(payload, "query")
-    candidates = _str_list(payload, "candidates")
+    query, candidates = _str_field(payload, "query"), _str_list(payload, "candidates")
     cache_dir = _str_field(payload, "cache_dir")
-    model = _CACHE.get("xfeat", lambda: _load_xfeat(cache_dir))
-    pairs = screen(model, Path(query), [Path(p) for p in candidates])
-    return {"backend": "xfeat", "pairs": pairs}
+    model = _CACHE.get(f"xfeat:{cache_dir}", lambda: _load_xfeat(cache_dir))
+    return {"backend": "xfeat", "pairs": screen(model, Path(query), [Path(p) for p in candidates])}
 
 
 def _load_plonk(weights_dir: str) -> Any:
     from ._plonk_torch import load_network
-
     return load_network(Path(weights_dir) / "model.safetensors")
 
 
@@ -186,7 +179,8 @@ def _op_plonk(payload: dict[str, Any]) -> dict[str, Any]:
     offline = bool(payload.get("offline", True))
     started = time.monotonic()
     network, processor, vision = _CACHE.get(
-        "plonk", lambda: _load_plonk_bundle(weights_dir, model_id, offline)
+        f"plonk:{weights_dir}:{model_id}:{int(offline)}",
+        lambda: _load_plonk_bundle(weights_dir, model_id, offline),
     )
     embedding = _plonk_embedding(image, processor, vision)
     samples = pt.sample_flow(
@@ -214,7 +208,7 @@ def _op_geoclip(payload: dict[str, Any]) -> dict[str, Any]:
 
     image = _str_field(payload, "image")
     cache_dir = _str_field(payload, "cache_dir")
-    model = _CACHE.get("geoclip", lambda: _load_geoclip(cache_dir))
+    model = _CACHE.get(f"geoclip:{cache_dir}", lambda: _load_geoclip(cache_dir))
     result = predict_local(
         image,
         _int_field(payload, "top_k", 5),
@@ -275,6 +269,8 @@ def dispatch(op: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parse_request(line: bytes) -> tuple[str, dict[str, Any]]:
+    if len(line) > MAX_LINE_BYTES:
+        raise ValueError(f"request line exceeds {MAX_LINE_BYTES} bytes")
     request = json.loads(line)
     if not isinstance(request, dict):
         raise TypeError("request is not an object")
@@ -290,8 +286,9 @@ def _parse_request(line: bytes) -> tuple[str, dict[str, Any]]:
 def _handle_connection(
     conn: socket.socket, handler: Callable[[str, dict[str, Any]], dict[str, Any]]
 ) -> None:
+    conn.settimeout(REQUEST_TIMEOUT_S)
     with conn.makefile("rwb") as stream:
-        line = stream.readline()
+        line = stream.readline(MAX_LINE_BYTES + 1)
         if not line:
             return
         try:
