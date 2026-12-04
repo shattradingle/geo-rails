@@ -60,6 +60,8 @@ def test_akaze_warped_crop_outscores_noise(tmp_path, monkeypatch):
 
 
 def test_xfeat_ranking_when_worker_returns_pairs(tmp_path, monkeypatch):
+    import sys
+
     target = tmp_path / "t.png"
     scene(target)
     good = tmp_path / "g.png"
@@ -74,7 +76,9 @@ def test_xfeat_ranking_when_worker_returns_pairs(tmp_path, monkeypatch):
         match_xfeat, "_run_xfeat",
         lambda *a: {str(good): np.asarray(rows), str(bad): np.empty((0, 4))},
     )
-    hits = match_xfeat.screen_candidates_xfeat(target, [bad, good], top_k=2)
+    hits = match_xfeat.screen_candidates_xfeat(
+        target, [bad, good], top_k=2, python_exe=sys.executable,
+    )
     assert hits[0].path == str(good) and hits[0].backend == "xfeat"
     assert hits[0].inliers >= 8
     assert hits[0].to_tuple()[0] == str(good)
