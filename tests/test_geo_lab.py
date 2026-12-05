@@ -271,3 +271,51 @@ def test_worktree_tournament_reverts_unsafe_and_keeps_winner(tmp_path: Path) -> 
     assert "SCORE = 1" in (repo / "geo_rails/__init__.py").read_text()
     assert "evil untracked pickle" in (repo / "DEAD_ENDS.md").read_text()
     assert "KEPT" in (repo / "LAB_LOG.md").read_text()
+
+
+def test_multi_round_loop_unseen_gate_and_budget_stop(tmp_path: Path) -> None:
+    from geo_rails.lab_loop import run_multi_round_loop
+
+    repo = tmp_path / "repo"
+    (repo / "geo_rails").mkdir(parents=True)
+    (repo / "scripts").mkdir()
+    (repo / "tests").mkdir()
+    (repo / "geo_rails/__init__.py").write_text("SCORE = 0\n")
+    (repo / "scripts/noop.py").write_text("X = 0\n")
+    (repo / "tests/test_v14_upgrades.py").write_text("def test_ok():\n    assert True\n")
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@localhost"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "test"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    manifest = tmp_path / "m.jsonl"
+    manifest.write_text(json.dumps({"id": "b01", "image": "b.jpg", "gt_lat": 51.5, "gt_lon": -0.1, "tags": ["urban_eu"]}) + "\n")
+    unseen_man = tmp_path / "u.jsonl"
+    unseen_man.write_text(manifest.read_text())
+    base_rep = tmp_path / "base.json"
+    base_rep.write_text(json.dumps({"metrics": {"under_100m_pct": 20.0, "under_1km_pct": 40.0, "under_25km_pct": 60.0, "confirmed_pct": 10.0, "confirmed_precision_pct": 100.0}, "predictions": []}))
+    unseen_rep = tmp_path / "unseen_base.json"
+    unseen_rep.write_text(json.dumps({"metrics": {"under_100m_pct": 40.0, "under_1km_pct": 50.0, "under_25km_pct": 60.0, "confirmed_pct": 20.0, "confirmed_precision_pct": 100.0}}))
+
+    hyps = tmp_path / "h.json"
+    hyps.write_text(json.dumps(["overfit_slice_only"]))
+    ed = tmp_path / "ed.py"
+    ed.write_text("import pathlib, sys\np = pathlib.Path(sys.argv[1]) / 'geo_rails/__init__.py'\np.write_text(p.read_text() + '# touch\\n')\n")
+    ev_slice = tmp_path / "ev_s.py"
+    ev_slice.write_text("import json; print(json.dumps({'metrics': {'n': 1, 'mean_cost_usd': 0.15, 'under_100m_pct': 60.0, 'under_1km_pct': 60.0, 'under_25km_pct': 70.0, 'confirmed_pct': 30.0, 'confirmed_precision_pct': 100.0}}))\n")
+    ev_unseen = tmp_path / "ev_u.py"
+    ev_unseen.write_text("import json; print(json.dumps({'metrics': {'n': 1, 'mean_cost_usd': 0.15, 'under_100m_pct': 10.0, 'under_1km_pct': 20.0, 'under_25km_pct': 30.0, 'confirmed_pct': 10.0, 'confirmed_precision_pct': 100.0}}))\n")
+
+    out = run_multi_round_loop(
+        repo, base_rep, manifest, auto_improve.run_tournament,
+        rounds=5, stop_after_no_gain=2, max_usd=5.0, slice_limit=1,
+        unseen_baseline_path=unseen_rep, unseen_manifest=unseen_man, unseen_limit=1,
+        hypotheses_path=hyps, branches=1,
+        edit_cmd=f"{sys.executable} {ed} {{worktree}}",
+        eval_cmd=f"{sys.executable} {ev_slice}",
+        unseen_eval_cmd=f"{sys.executable} {ev_unseen}",
+    )
+    assert out["rounds_completed"] == 2
+    assert "no_gain_limit" in out["stop_reason"]
+    assert "unseen gate rejected" in (repo / "DEAD_ENDS.md").read_text()
