@@ -125,6 +125,8 @@ def _distance_m(row: ManifestRow, pred: Prediction | None) -> float:
 
 
 def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
+    from geo_rails.lab_score import precision_ok, rainbolt_index
+
     distances = [_distance_m(row, pred) for row, pred in pairs]
     located = [value for value in distances if math.isfinite(value)]
     confirmed = false = 0
@@ -136,7 +138,7 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
             false += 1
     steps = [pred.steps for _row, pred in pairs if pred is not None]
     costs = [pred.cost_usd for _row, pred in pairs if pred is not None]
-    return {
+    out = {
         "n": len(pairs), "located": len(located),
         "median_m": round(sorted(located)[len(located) // 2], 1) if located else None,
         "under_100m_pct": _pct(sum(value <= 100.0 for value in distances), len(pairs)),
@@ -148,6 +150,9 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
         "mean_steps": round(sum(steps) / len(steps), 2) if steps else 0.0,
         "mean_cost_usd": round(sum(costs) / len(costs), 6) if costs else 0.0,
     }
+    out["rainbolt_index"] = rainbolt_index(out)
+    out["precision_ok"] = precision_ok(out)
+    return out
 
 
 def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
@@ -164,8 +169,7 @@ def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
 
 
 def _fixture_checks() -> tuple[list[dict], dict]:
-    distances = (50.0, 500.0, 5000.0, 30_000.0)
-    tiers = ("CONFIRMED", "RING", "CONFIRMED", "ABSTAIN")
+    distances, tiers = (50.0, 500.0, 5000.0, 30_000.0), ("CONFIRMED", "RING", "CONFIRMED", "ABSTAIN")
     rows, preds = [], []
     for index, (distance, tier) in enumerate(zip(distances, tiers, strict=True)):
         lat, lon = step_along_bearing(0.0, 0.0, 90.0, distance)
@@ -174,14 +178,11 @@ def _fixture_checks() -> tuple[list[dict], dict]:
     metrics = evaluate(rows, preds)
     expected = {
         "under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
-        "confirmed_pct": 50.0, "false_confirmed_pct": 50.0,
-        "confirmed_precision_pct": 50.0,
+        "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0,
     }
-    checks = [{"name": f"metric:{key}", "ok": metrics[key] == value}
-              for key, value in expected.items()]
+    checks = [{"name": f"metric:{key}", "ok": metrics[key] == value} for key, value in expected.items()]
     checks.append({"name": "pct:empty", "ok": _pct(0, 0) == 0.0})
     return checks, metrics
-
 
 def _sample_predictions(rows: list[ManifestRow]) -> list[Prediction]:
     offsets = (40.0, 650.0, 3000.0, 28_000.0)
@@ -193,7 +194,6 @@ def _sample_predictions(rows: list[ManifestRow]) -> list[Prediction]:
         for index, row in enumerate(rows)
     ]
 
-
 def dry_run(path: str | Path) -> dict:
     rows = load_manifest(path)
     if len(rows) == 50:
@@ -201,9 +201,7 @@ def dry_run(path: str | Path) -> dict:
     checks, fixture = _fixture_checks()
     checks.append({"name": "manifest:rows", "ok": len(rows) == 50})
     sample = evaluate(rows, _sample_predictions(rows))
-    return {"ok": all(check["ok"] for check in checks),
-            "manifest": str(path), "rows": len(rows), "checks": checks,
-            "fixture_metrics": fixture, "sample_metrics": sample}
+    return {"ok": all(check["ok"] for check in checks), "manifest": str(path), "rows": len(rows), "checks": checks, "fixture_metrics": fixture, "sample_metrics": sample}
 
 
 def _atomic_text(path: Path, text: str) -> None:
