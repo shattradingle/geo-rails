@@ -1,0 +1,6 @@
+[
+  "Spot-snap Stage 2 VLM rerank + 250m wider cross: when LightGlue/XFeat fails below_threshold on pins 118m-1.48km, have the vision model pick the visually matching street pano and fall back to Panoramax/KartaView at 250m.",
+  "Region-localized SerpAPI Lens (LingoLens trick): when StreetCLIP confidence >= 0.65 for a non-English country (JP/LT/LV/EE/PL/RU/CL/BR/KR), pass matching hl/gl country locale params into serpapi_lens_reverse.",
+  "Prior consensus scorer in _detective_gate/_detective_intake: fuse PLONK + GeoCLIP + StreetCLIP country probability to reject out-of-country p01 outliers and pick the highest-consensus cluster.",
+  "Safe OSV-5M CLIP backbone bakeoff: pull gips-mai/clip_finetuned_osv5m via _safe_weights.pull_safe_hf_repo and test as a StreetCLIP ensemble inside _aidet_worker on rural_baltic/offroad."
+]
