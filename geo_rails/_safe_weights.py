@@ -252,6 +252,7 @@ LOCKED_HARNESS_PATHS = frozenset({
     "geo_rails/_safe_weights.py",
     "geo_rails/lab_score.py",
     "geo_rails/lab_budget.py",
+    "geo_rails/lab_loop.py",
     "scripts/eval_blind.py",
     "scripts/replay_lab.py",
     "scripts/pull_exam.py",
