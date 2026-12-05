@@ -97,6 +97,7 @@ def test_search_web_text_reports_network_failure(monkeypatch):
 
     monkeypatch.setattr(web_search, "_post", boom)
     monkeypatch.setattr(web_search, "_bing_get", boom)
+    monkeypatch.setattr(web_search, "_fetch_wiki", boom)
     payload = web_search.search_web_text("anything")
     assert payload["ok"] is False
     assert payload["results"] == []
@@ -108,6 +109,7 @@ def test_search_web_text_empty_endpoints(monkeypatch):
                         lambda *_a, **_k: FakeResponse("<html>nothing</html>"))
     monkeypatch.setattr(web_search, "_bing_get",
                         lambda *_a, **_k: FakeResponse("<html>nothing</html>"))
+    monkeypatch.setattr(web_search, "_fetch_wiki", lambda *_a, **_k: [])
     payload = web_search.search_web_text("x")
     assert payload["ok"] is False
     assert payload["count"] == 0
