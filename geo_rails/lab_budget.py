@@ -106,6 +106,23 @@ def read_dead_ends(path: Path, limit: int = 12) -> list[str]:
     return lines[-limit:]
 
 
+def pick_untested_hypotheses(
+    queued: list[str], log_path: Path, dead_ends_path: Path, limit: int,
+) -> list[str]:
+    """Return up to `limit` queued hypotheses not already logged or reverted."""
+    seen_blob = "\n".join(
+        p.read_text(encoding="utf-8") for p in (log_path, dead_ends_path) if p.is_file()
+    ).lower()
+    fresh: list[str] = []
+    for raw in queued:
+        item = str(raw).strip()
+        if item and item.lower() not in seen_blob:
+            fresh.append(item)
+            if len(fresh) >= limit:
+                break
+    return fresh
+
+
 def search_safe_hf_models(
     queries: tuple[str, ...] = SOTA_QUERIES,
     *,

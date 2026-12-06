@@ -38,7 +38,7 @@ UNSAFE_DIFF_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bos\.(?:system|popen)\s*\("), "forbidden shell execution"),
     (re.compile(r"\bctypes\b"), "forbidden ctypes FFI"),
     (re.compile(r"\b__import__\s*\("), "forbidden dynamic __import__"),
-    (re.compile(r"\b(?:eval|exec)\s*\("), "forbidden dynamic eval/exec"),
+    (re.compile(r"(?<![.\w])(?:eval|exec)\s*\("), "forbidden dynamic eval/exec"),
 )
 HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 

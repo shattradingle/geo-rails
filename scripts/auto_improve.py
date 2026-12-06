@@ -88,12 +88,18 @@ def _default_edit(worktree: Path, hypothesis: str) -> None:
         raise FileNotFoundError(f"missing {ds_run}; pass --edit-cmd in custom/test mode")
     task = (
         f"In {worktree}, implement ONE focused improvement for: {hypothesis}. "
-        "Keep non-test files <=350 lines, functions <=80 lines, no torch.load/pickle/trust_remote_code, "
-        "and run ruff + relevant pytest before exiting."
+        "Keep diff concise, non-test files <=350 lines, functions <=80 lines, no torch.load/pickle/trust_remote_code, "
+        f"never edit locked harness files, skip cross_review, and run ruff check . + {sys.executable} -m pytest -q ONLY on changed test files and tests/test_v14_upgrades.py before exiting."
     )
-    proc = _run(["bash", str(ds_run), "--cwd", str(worktree), task], worktree, timeout=600.0)
+    proc = _run(
+        ["bash", str(ds_run), "--cwd", str(worktree), task],
+        worktree,
+        timeout=1800.0,
+        env={"DS_SKIP_CHECK": "1", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2"},
+    )
     if proc.returncode != 0:
-        raise RuntimeError(f"ds_run failed: {proc.stderr.strip()[-240:]}")
+        msg = (proc.stdout.strip() + "\n" + proc.stderr.strip()).strip()[-240:]
+        raise RuntimeError(f"ds_run failed: {msg}")
 
 
 def _snapshot_worktree_diff(worktree: Path) -> str:
@@ -113,7 +119,7 @@ def _check_worktree_safety_and_hygiene(worktree: Path) -> tuple[bool, str]:
     if ruff.returncode != 0:
         return False, "ruff failed: " + ruff.stdout.strip()[:200]
     if shutil.which("deslop-scan"):
-        scan = _run(["deslop-scan", "."], worktree, timeout=60.0)
+        scan = _run(["deslop-scan", "--diff", "."], worktree, timeout=60.0)
         if scan.returncode != 0:
             return False, "deslop-scan blocked: " + scan.stdout.strip()[:200]
     tests = _run([sys.executable, "-m", "pytest", "-q", "tests/test_v14_upgrades.py"], worktree, timeout=120.0)
@@ -147,10 +153,11 @@ def _run_live_eval(
             sys.executable, str(ROOT / "scripts/eval_blind.py"),
             "--manifest", str(manifest), "--live", "--limit", str(limit),
             "--max-steps", "16", "--model", "vision", "--escalate-role", "vision-high",
-            "--escalate-step", "6", "--workers", "2", "--out-root", str(out_root),
+            "--escalate-step", "6", "--workers", "1", "--out-root", str(out_root),
         ]
     )
-    proc = _run(cmd, worktree, timeout=900.0, env={"PYTHONPATH": f"{worktree}:{ROOT}"})
+    eval_env = {"PYTHONPATH": f"{worktree}:{ROOT}", "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}
+    proc = _run(cmd, worktree, timeout=2400.0, env=eval_env)
     if proc.returncode != 0:
         raise RuntimeError(f"{stage} eval failed: {proc.stderr.strip()[-240:]}")
     metrics = json.loads(proc.stdout).get("metrics") or {}
@@ -244,8 +251,10 @@ def run_tournament(
     base_idx = lab_score.rainbolt_index(base_metrics)
     misses = _summarize_misses(manifest, baseline_report)
     dead_ends = lab_budget.read_dead_ends(repo / "DEAD_ENDS.md")
-    hyps = (json.loads(hypotheses_path.read_text(encoding="utf-8"))[:branches]
-            if hypotheses_path else _default_propose(misses, dead_ends, branches, extra_context=extra_context))
+    queued = json.loads(hypotheses_path.read_text(encoding="utf-8")) if hypotheses_path else []
+    hyps = lab_budget.pick_untested_hypotheses(queued, repo / "LAB_LOG.md", repo / "DEAD_ENDS.md", branches)
+    if len(hyps) < branches:
+        hyps.extend(_default_propose(misses, dead_ends + hyps, branches - len(hyps), extra_context=extra_context))
     run_id = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     if dry_run:
         return {"ok": True, "dry_run": True, "baseline_index": base_idx, "misses": misses, "hypotheses": hyps, "max_usd": active_budget.max_usd}

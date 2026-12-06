@@ -1,6 +1,6 @@
 [
-  "Spot-snap Stage 2 VLM rerank + 250m wider cross: when LightGlue/XFeat fails below_threshold on pins 118m-1.48km, have the vision model pick the visually matching street pano and fall back to Panoramax/KartaView at 250m.",
-  "Region-localized SerpAPI Lens (LingoLens trick): when StreetCLIP confidence >= 0.65 for a non-English country (JP/LT/LV/EE/PL/RU/CL/BR/KR), pass matching hl/gl country locale params into serpapi_lens_reverse.",
-  "Prior consensus scorer in _detective_gate/_detective_intake: fuse PLONK + GeoCLIP + StreetCLIP country probability to reject out-of-country p01 outliers and pick the highest-consensus cluster.",
-  "Safe OSV-5M CLIP backbone bakeoff: pull gips-mai/clip_finetuned_osv5m via _safe_weights.pull_safe_hf_repo and test as a StreetCLIP ensemble inside _aidet_worker on rural_baltic/offroad."
+  "Bounded beam coarse-to-fine RING wrapper: retain top 8 coarse hypotheses, run local snapper on each, pick by geometric inlier ratio.",
+  "Safe OSV-5M ensemble v2: pull gips-mai/clip_finetuned_osv5m via _safe_weights.pull_safe_hf_repo and wire as warm Turn-0 country ensemble in _clip_ensemble.py + meta.py.",
+  "Spot-snap Stage 2 clean VLM rerank (v2): on 100m-1.5km below_threshold misses, widen Panoramax/KartaView radius to 250m with strict finite bounds, timeouts, and VLM tie-break without altering inlier gates.",
+  "Retrieval self-consistency outlier gate: if top-10 index hits cluster >=25km from candidate cell, re-run restricted retrieval inside the hit-cluster region."
 ]

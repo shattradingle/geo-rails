@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import _spot_snap_stage2 as stage2
 from . import geo_math, match, street_api
 from ._detective_gate import CONFIRMED, enforce_proof_gate
 from ._detective_tools_base import ToolContext
@@ -148,29 +149,48 @@ def _collect_views(
     return collected
 
 
+def _winner_row(row: Any, by_path: dict[str, SnapView]) -> SnapWinner | None:
+    if not isinstance(row, dict):
+        return None
+    raw_path = row.get("path")
+    if not isinstance(raw_path, str) or not raw_path:
+        return None
+    view = by_path.get(str(Path(raw_path).resolve()))
+    if view is None:
+        return None
+    try:
+        inliers = max(0, int(row.get("inliers") or 0))
+        vpr_sim = float(row.get("dinov2_sim") or 0.0)
+        score = float(row.get("combined_score") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(vpr_sim) and math.isfinite(score)):
+        return None
+    decision = str(row.get("decision") or "ABSTAIN")
+    return SnapWinner(view, inliers, vpr_sim, score, decision)
+
+
+def _rank_winners(
+    query: Path, views: list[SnapView], timeout: float,
+    rank_fn: Callable[..., list[dict[str, Any]]], limit: int = 1,
+) -> list[SnapWinner]:
+    if not views or limit < 1:
+        return []
+    by_path = {v.path: v for v in views}
+    ranking = rank_fn(query, list(by_path), timeout=timeout)
+    if not ranking:
+        return []
+    return [
+        w for row in ranking[:limit] if (w := _winner_row(row, by_path)) is not None
+    ]
+
+
 def _rank_views(
     query: Path, views: list[SnapView], timeout: float,
     rank_fn: Callable[..., list[dict[str, Any]]],
 ) -> SnapWinner | None:
-    if not views:
-        return None
-    by_path = {v.path: v for v in views}
-    ranking = rank_fn(query, list(by_path), timeout=timeout)
-    if not ranking:
-        return None
-    top = ranking[0]
-    raw_path = top.get("path")
-    if not raw_path:
-        return None
-    win_path = str(Path(str(raw_path)).resolve())
-    view = by_path.get(win_path)
-    if view is None:
-        return None
-    inliers = int(top.get("inliers") or 0)
-    vpr_sim = float(top.get("dinov2_sim") or 0.0)
-    score = float(top.get("combined_score") or 0.0)
-    decision = str(top.get("decision") or "ABSTAIN")
-    return SnapWinner(view, inliers, vpr_sim, score, decision)
+    winners = _rank_winners(query, views, timeout, rank_fn, 1)
+    return winners[0] if winners else None
 
 
 def _should_snap(cand: Candidate, winner: SnapWinner) -> bool:
@@ -266,6 +286,8 @@ def maybe_spot_snap(
     *,
     fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
     rank_fn: Callable[..., list[dict[str, Any]]] | None = None,
+    stage2_fetch_fn: Callable[..., list[dict[str, Any]]] | None = None,
+    vlm_fn: Callable[[Path, list[str], float], Any] | None = None,
 ) -> dict[str, Any]:
     """Run bounded close-in street-view VPR snap if the winner is not yet CONFIRMED."""
     gate = enforce_proof_gate(board, trace, proposed_id, proposed_tier)
@@ -312,9 +334,13 @@ def maybe_spot_snap(
         total_views += micro_count
 
     if not _should_snap(cand, winner):
-        return {
-            "ran": True, "snapped": False, "reason": "below_threshold",
-            "views": total_views, "best_inliers": winner.inliers,
-            "best_vpr_sim": round(winner.vpr_sim, 4), "decision": winner.decision,
-        }
+        return stage2.retry_or_below(
+            stage2.Stage2Pass(
+                board, trace, cand, winner, query, out_dir, ctx.timeout,
+                total_views, fetch_fn=fetch_fn, stage2_fetch_fn=stage2_fetch_fn,
+                rank_fn=ranker, vlm_fn=vlm_fn,
+                seen_panos=seen_panos, seen_coords=seen_coords,
+            ),
+            stage2.Stage2Hooks(_collect_views, _rank_winners, _should_snap, _apply_snap),
+        )
     return _apply_snap(board, trace, cand, query, winner, total_views)

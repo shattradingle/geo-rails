@@ -127,17 +127,12 @@ def _op_vpr(payload: dict[str, Any]) -> dict[str, Any]:
     return {"backend": "megaloc", "vectors": embed(model, [Path(p) for p in images])}
 
 
-def _load_xfeat(cache_dir: str) -> Any:
-    from ._xfeat_torch import load_xfeat
-    return load_xfeat(Path(cache_dir))
-
-
 def _op_xfeat(payload: dict[str, Any]) -> dict[str, Any]:
-    from ._xfeat_torch import screen
+    from ._xfeat_torch import load_xfeat, screen
 
     query, candidates = _str_field(payload, "query"), _str_list(payload, "candidates")
     cache_dir = _str_field(payload, "cache_dir")
-    model = _CACHE.get(f"xfeat:{cache_dir}", lambda: _load_xfeat(cache_dir))
+    model = _CACHE.get(f"xfeat:{cache_dir}", lambda: load_xfeat(Path(cache_dir)))
     return {"backend": "xfeat", "pairs": screen(model, Path(query), [Path(p) for p in candidates])}
 
 
@@ -247,6 +242,12 @@ def _op_streetclip(payload: dict[str, Any]) -> dict[str, Any]:
     from .streetclip import worker_predict
     return worker_predict(_CACHE, payload)
 
+
+def _op_streetclip_scores(payload: dict[str, Any]) -> dict[str, Any]:
+    from ._zeroshot import worker_scores
+    return worker_scores(_CACHE, payload)
+
+
 HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "vpr": _op_vpr,
     "xfeat": _op_xfeat,
@@ -254,6 +255,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "geoclip": _op_geoclip,
     "lightglue": _op_lightglue,
     "streetclip": _op_streetclip,
+    "streetclip_scores": _op_streetclip_scores,
 }
 
 

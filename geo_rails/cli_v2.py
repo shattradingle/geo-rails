@@ -316,9 +316,29 @@ def _add_board_solve_parsers(sub: argparse._SubParsersAction) -> None:
     solve.add_argument("--overpass", action="append", help="key=value tag")
     solve.add_argument("--near", nargs=2, type=float, metavar=("LAT", "LON"))
     solve.set_defaults(func=cmd_solve)
+def cmd_indoor(args: argparse.Namespace) -> int:
+    from . import indoor, room_memory
+
+    clues = indoor.analyze_indoor(args.media, out_dir=args.out_dir, allow_vision=not args.no_vision)
+    fp = room_memory.match_or_register_scene(
+        args.store, args.subject, args.media,
+        scene_hint=str(clues.get("scene_type") or "room"),
+        clues={"country_hints": clues.get("country_hints"), "car_trim": clues.get("car_trim")},
+    )
+    print(json.dumps({"indoor": clues, "roomprint": fp}, indent=2))
+    return 0
+
+
 def add_parsers(sub: argparse._SubParsersAction) -> None:
     _add_intake_parsers(sub)
     _add_prior_parsers(sub)
     _add_physics_parsers(sub)
     _add_board_solve_parsers(sub)
     _add_detective_parser(sub)
+    ind = sub.add_parser("indoor", help="reflection/socket/car forensics + roomprint")
+    ind.add_argument("media")
+    ind.add_argument("--subject", default="default")
+    ind.add_argument("--store", default=str(Path.home() / ".myday/story_radar/roomprints.json"))
+    ind.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/indoor"))
+    ind.add_argument("--no-vision", action="store_true")
+    ind.set_defaults(func=cmd_indoor)
