@@ -106,7 +106,8 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               max_steps: int, history: list[dict[str, Any]],
               last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None,
-              no_text_pending: bool = False) -> tuple[list[dict], list[str]]:
+              no_text_pending: bool = False,
+              blocked_tools: list[str] | tuple[str, ...] = ()) -> tuple[list[dict], list[str]]:
     system = {"role": "system", "content": prompt.SYSTEM_PROMPT}
     if step == 0:
         text = prompt.initial_text(context, media.to_dict(), intake=intake)
@@ -119,7 +120,8 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
                 images.append(Path(masked))
     else:
         text = prompt.turn_text(board, step, max_steps, history, last,
-                                no_text_pending=no_text_pending)
+                                no_text_pending=no_text_pending,
+                                blocked_tools=blocked_tools)
         images = [media.query_image, *artifacts[-2:]]
     return [system, {"role": "user", "content": text}], images
 
@@ -161,7 +163,11 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
               history: list[dict[str, Any]], last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None, guard: LoopGuard | None = None,
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
-    messages, images = _messages(media, context, board, step, max_steps, history, last, artifacts, intake, _no_text_pending(ctx))
+    blocked = guard.exhausted_tools() if guard is not None else ()
+    messages, images = _messages(
+        media, context, board, step, max_steps, history, last, artifacts,
+        intake, _no_text_pending(ctx), blocked,
+    )
     actions = parse_actions(session.ask_json(messages, images))[:budget]
     results = _execute(actions, ctx, guard)
     return actions, results, [result.to_dict() for result in results]
@@ -296,6 +302,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
             require_physics_before_sat_grid=bool(intake.get("ocr_empty") is True),
             preferred_countries=frozenset(intake.get("preferred_countries") or ()),
             eliminated_countries=frozenset(intake.get("eliminated_countries") or ()),
+            intake_prior_on_query=bool(intake.get("prior_on_query", True)),
         )
         board.save()
     trace, llm_error, escalated = _run_loop(

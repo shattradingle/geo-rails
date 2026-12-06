@@ -15,8 +15,10 @@ from geo_rails import (
     _detective_tools_lookup,
     _detective_verify,
     _spot_snap,
+    _web_search_extra,
     _wiki_leads,
     match,
+    overpass_intersect,
     web_search,
 )
 from geo_rails._detective_guard import LoopGuard
@@ -192,3 +194,65 @@ def test_nominatim_country_conflict_and_strong_geometry_decision(tmp_path: Path)
     cand = board.candidates["h01"]
     win = _spot_snap.SnapWinner(_spot_snap.SnapView(str(tmp_path / "v.jpg"), 49.23, 19.91, 0.0, None), 32, 0.43, 0.50, "ABSTAIN")
     assert _spot_snap._should_snap(cand, win) is True
+
+
+def test_v19_honeypot_digits_island_filter_overpass_mirror_and_nonperson_prior(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    # 1. Digit prefix "201" + missing CJK script must reject Bing UK portal spam.
+    hits = [
+        web_search.SearchHit("Firearms form 201 - GOV.UK", "https://www.gov.uk/firearms", ""),
+        web_search.SearchHit("HTTP 201 Created", "https://siteground.com/201", ""),
+    ]
+    assert _web_search_extra.filter_bing_honeypot(hits, '"201-9333" 租 台南') == []
+
+    # 2. Single-word island/region coords stripped, multi-word / File: kept.
+    assert _wiki_leads.extract_wiki_coords([
+        {"title": "Sardinia", "snippet": "[coords: 40.000000,9.000000]"},
+        {"title": "File:Bridge.jpg", "snippet": "[coords: -27.461976,153.122463]"},
+    ]) == [{"title": "File:Bridge.jpg", "lat": -27.461976, "lon": 153.122463}]
+
+    # 3. Non-person scene with caption mask keeps full query for Turn-0 priors (u06).
+    img = tmp_path / "street_caption.png"
+    Image.new("RGB", (400, 300), (80, 90, 100)).save(img)
+    out = tmp_path / "out_u06"
+    out.mkdir()
+    masked, pure = out / "masked_query.png", out / "pure_bg_0.png"
+    Image.new("RGB", (400, 300)).save(masked)
+    Image.new("RGB", (400, 140)).save(pure)
+    seen_p: list[Path] = []
+    ctx = ToolContext(img, out, Board(out / "b.json"))
+    monkeypatch.setattr(_detective_intake, "prepare_match_query", lambda *_a, **_k: masked)
+    monkeypatch.setattr(_detective_intake, "extract_pure_crops", lambda *_a, **_k: [pure])
+    monkeypatch.setattr(_detective_intake, "person_box_for", lambda _p: None)
+    monkeypatch.setattr(_detective_intake.ocr_anchor, "ocr_image", lambda _p: ())
+    monkeypatch.setattr(_detective_intake.cues_auto, "extract_visual_cues", lambda _p: SimpleNamespace(hard_cues=(), soft_cues=(), recommended_meta_args={}))
+    monkeypatch.setattr(_detective_intake.plonk, "predict_plonk", lambda p, **_k: (seen_p.append(Path(p)), SimpleNamespace(hotspots=()))[1])
+    monkeypatch.setattr(_detective_intake.geoclip, "predict_geoclip", lambda p, **_k: (seen_p.append(Path(p)), SimpleNamespace(hotspots=()))[1])
+    monkeypatch.setattr(_detective_intake.meta, "hierarchical_predict", lambda _p, **_k: SimpleNamespace(status="ok", country_scores=[], city_scores=[]))
+    monkeypatch.setattr(_detective_intake, "_should_auto_reverse", lambda _o: False)
+    ink = _detective_intake.run_turn0_intake(MediaInfo("image", str(img), 400, 300), ctx.board, ctx)
+    assert ink["prior_on_query"] is True
+    assert seen_p == [img, img]
+
+    # 4. Overpass mirror returning 200 HTML fails over to mirror 2 cleanly.
+    seen_mirrors: list[str] = []
+    def fake_fetch(url: str, _q: str, _t: float):
+        seen_mirrors.append(url)
+        if len(seen_mirrors) == 1:
+            return 200, b"<html>runtime error</html>", 0.1
+        return 200, b'{"elements":[{"type":"node","lat":54.6,"lon":25.2,"tags":{"building":"industrial"}},{"type":"node","lat":54.6001,"lon":25.2001,"tags":{"landuse":"forest"}}]}', 0.1
+    ov = overpass_intersect.query_spatial_intersection(
+        54.6, 25.2, ["building=industrial", "landuse=forest"],
+        fetch=fake_fetch, mirrors=("http://m1", "http://m2"),
+    )
+    assert ov["ok"] is True and seen_mirrors == ["http://m1", "http://m2"]
+
+    # 5. LoopGuard caps sat_grid at 2 and reports exhausted tools.
+    g = LoopGuard()
+    for i in range(2):
+        assert g.duplicate_reason("sat_grid", {"lat": 1.0 + i, "lon": 2.0}) is None
+        g.record_dispatch("sat_grid", {"lat": 1.0 + i, "lon": 2.0})
+    assert "sat_grid budget" in (g.duplicate_reason("sat_grid", {"lat": 9.0, "lon": 9.0}) or "")
+    assert "sat_grid" in g.exhausted_tools()
+
