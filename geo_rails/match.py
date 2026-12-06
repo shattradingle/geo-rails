@@ -10,6 +10,7 @@ import json
 import math
 import os
 import subprocess
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -183,19 +184,12 @@ def _run_worker(paths: list[Path], model: str, *, offline: bool, timeout: float,
         env["HF_HUB_OFFLINE"] = "1"
     try:
         proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=ROOT,
-            env=env,
-            check=False,
+            cmd, capture_output=True, text=True, timeout=timeout, cwd=ROOT, env=env, check=False,
         )
     except subprocess.TimeoutExpired as exc:
         raise MatchError(f"embed worker exceeded {timeout}s") from exc
     if proc.returncode != 0:
-        tail = proc.stderr.strip()[-300:]
-        raise MatchError(f"embed worker rc={proc.returncode}: {tail}")
+        raise MatchError(f"embed worker rc={proc.returncode}: {proc.stderr.strip()[-300:]}")
     return _parse_vectors(proc.stdout)
 
 
@@ -203,20 +197,14 @@ def embed_images(paths: list[Path], *, backend: str = DEFAULT_MODEL, timeout: fl
     """DINOv2 first; if offline, the cached StreetCLIP vision tower is the fallback."""
     exe = python_exe or AIDET_PYTHON
     try:
-        return _run_worker(
-            paths, backend, offline=False, timeout=timeout, python_exe=exe
-        )
+        return _run_worker(paths, backend, offline=False, timeout=timeout, python_exe=exe)
     except MatchError as first_error:
         if not allow_fallback:
             raise
         try:
-            return _run_worker(
-                paths, "streetclip", offline=True, timeout=timeout, python_exe=exe
-            )
+            return _run_worker(paths, "streetclip", offline=True, timeout=timeout, python_exe=exe)
         except MatchError as second_error:
-            raise MatchError(
-                f"dinov2 failed ({first_error}); streetclip fallback failed ({second_error})"
-            ) from second_error
+            raise MatchError(f"dinov2 failed ({first_error}); streetclip fallback failed ({second_error})") from second_error
 
 
 def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.ndarray], detector: cv2.Feature2D, matcher: str, timeout: float, python_exe: Path | None) -> dict[str, tuple[int, int, str, str | None]]:
@@ -246,18 +234,29 @@ def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.
     return scores
 
 
-def _views_to_rank(target: Path, usable: list[Path], grays: dict[str, np.ndarray], *, timeout: float, python_exe: Path | None, allow_fallback: bool, use_vpr: bool, screen_xfeat: bool, screen_top_k: int) -> tuple[list[Path], dict[str, np.ndarray], dict[str, np.ndarray], str]:
-    """Apply optional XFeat pre-screen + VPR embedding, returning filtered views."""
+def _views_to_rank(
+    target: Path, usable: list[Path], grays: dict[str, np.ndarray], *,
+    timeout: float, python_exe: Path | None, allow_fallback: bool,
+    use_vpr: bool, screen_xfeat: bool, screen_top_k: int,
+    vpr_upper_frac: float | None = None,
+) -> tuple[list[Path], dict[str, np.ndarray], dict[str, np.ndarray], dict[str, np.ndarray], str]:
+    """Apply optional XFeat pre-screen + VPR/upper-crop embedding."""
     if screen_xfeat and len(usable) > screen_top_k:
         hits = match_xfeat.screen_candidates_xfeat(target, usable, screen_top_k, timeout=timeout, python_exe=python_exe)
         keep = {hit.path for hit in hits}
         usable = [path for path in usable if str(path) in keep]
         grays = {key: value for key, value in grays.items() if key in keep}
-    if use_vpr:
-        vpr = embed_vpr.embed_vpr([target, *usable], timeout=timeout, python_exe=python_exe)
-        return usable, grays, dict(zip(vpr.paths, vpr.vectors, strict=True)), vpr.backend_used
-    vectors, model = embed_images([target, *usable], timeout=timeout, python_exe=python_exe, allow_fallback=allow_fallback)
-    return usable, grays, vectors, model
+    with tempfile.TemporaryDirectory(prefix="vpr_upper_") as tmp:
+        u_map = embed_vpr.upper_crop_paths(usable, Path(tmp), vpr_upper_frac) if vpr_upper_frac else {}
+        all_paths = [target, *usable, *u_map.values()]
+        if use_vpr:
+            vpr = embed_vpr.embed_vpr(all_paths, timeout=timeout, python_exe=python_exe)
+            vecs = dict(zip(vpr.paths, vpr.vectors, strict=True))
+            model = vpr.backend_used
+        else:
+            vecs, model = embed_images(all_paths, timeout=timeout, python_exe=python_exe, allow_fallback=allow_fallback)
+        upper_vecs = {k: vecs[str(up)] for k, up in u_map.items() if str(up) in vecs}
+    return usable, grays, vecs, upper_vecs, model
 
 
 def rank_candidates(
@@ -267,6 +266,7 @@ def rank_candidates(
     timeout: float = 300.0, python_exe: Path | None = None,
     allow_fallback: bool = True, matcher: str = "lightglue",
     use_vpr: bool = False, screen_xfeat: bool = False, screen_top_k: int = 10,
+    vpr_upper_frac: float | None = None,
 ) -> list[dict[str, object]]:
     """Rank candidate Street View PNGs; missing/undecodable candidates are kept last."""
     target = Path(target_path)
@@ -275,11 +275,8 @@ def rank_candidates(
     candidates = [Path(p) for p in candidate_paths]
     if not candidates:
         raise ValueError("no candidate images supplied")
-    target_gray = _gray(target)
-    detector = _detector()
-    usable: list[Path] = []
-    failed: list[tuple[Path, str]] = []
-    grays: dict[str, np.ndarray] = {}
+    target_gray, detector = _gray(target), _detector()
+    usable, failed, grays = [], [], {}
     for path in candidates:
         try:
             grays[str(path)] = _gray(path)
@@ -288,38 +285,31 @@ def rank_candidates(
             failed.append((path, str(exc)))
     if not usable:
         raise MatchError("none of the candidate images could be decoded")
-    usable, grays, vectors, model = _views_to_rank(
+    usable, grays, vectors, upper_vectors, model = _views_to_rank(
         target, usable, grays, timeout=timeout, python_exe=python_exe,
         allow_fallback=allow_fallback, use_vpr=use_vpr,
-        screen_xfeat=screen_xfeat, screen_top_k=screen_top_k,
+        screen_xfeat=screen_xfeat, screen_top_k=screen_top_k, vpr_upper_frac=vpr_upper_frac,
     )
     missing = [str(p) for p in [target, *usable] if str(p) not in vectors]
     if missing:
         raise MatchError(f"embed worker omitted: {missing[:3]}")
-    target_vector = vectors[str(target)]
+    sims, geo_keep = embed_vpr.top_vpr_paths(
+        vectors[str(target)], usable, vectors, upper_vectors, screen_top_k,
+    )
+    top_grays = {k: v for k, v in grays.items() if k in geo_keep}
     scores = _geometry_scores(
-        target, target_gray, grays, detector, matcher, timeout, python_exe
+        target, target_gray, top_grays, detector, matcher, timeout, python_exe
     )
     matches: list[CandidateMatch] = []
     for path in usable:
-        vector = vectors[str(path)]
-        similarity = float(np.dot(target_vector, vector))
-        inliers, good_matches, backend, geo_error = scores[str(path)]
-        geometry = inlier_score(inliers)
-        combined = SEMANTIC_WEIGHT * similarity + GEOMETRY_WEIGHT * geometry
-        matches.append(
-            CandidateMatch(
-                str(path),
-                round(similarity, 6),
-                inliers,
-                round(combined, 6),
-                good_matches,
-                model,
-                None,
-                backend,
-                geo_error,
-            )
-        )
+        key = str(path)
+        similarity = sims[key]
+        inliers, good_matches, backend, geo_error = scores.get(key, (0, 0, "vpr_screened", None))
+        combined = SEMANTIC_WEIGHT * similarity + GEOMETRY_WEIGHT * inlier_score(inliers)
+        matches.append(CandidateMatch(
+            key, round(similarity, 6), inliers, round(combined, 6),
+            good_matches, model, None, backend, geo_error,
+        ))
     for path, reason in failed:
         matches.append(CandidateMatch(str(path), 0.0, 0, 0.0, 0, model, reason))
     matches.sort(key=lambda m: (m.combined_score, m.dinov2_sim), reverse=True)

@@ -6,15 +6,20 @@ hand-off becomes a warning on the result instead of losing the whole case.
 from __future__ import annotations
 import logging
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 import numpy as np
 from . import (
-    board, chronoloc, cues_auto, geoclip, match, meta, ocr_anchor, overpass,
-    plonk, profile_audio, skyline, street_api, video,  # noqa: F401
+    _match_mask, board, chronoloc, cues_auto, geoclip, match, meta, ocr_anchor,
+    overpass, plonk, profile_audio, skyline, street_api, video,
 )
-from ._solver_support import _candidate_views, _warn, ocr_hints
+from ._solver_support import (
+    _candidate_views, _warn, ocr_hints, prioritize_near_rows, reject_eliminated_and_far,
+)
 from .state import atomic_json
+
+__all__ = ("solve_media", "street_api")
 
 logger = logging.getLogger(__name__)
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"})
@@ -38,8 +43,8 @@ def _person_mask(image: Path, root: Path) -> tuple[Path, float | None]:
     return target, round(share, 4)
 def _intake(media: Path, root: Path, *, run_ocr: bool, auto_mask: bool,
             warnings: list[dict[str, str]]) -> dict[str, Any]:
-    out: dict[str, Any] = {"media": str(media), "image": str(media),
-                           "is_video": False, "video": None, "audio": None,
+    out: dict[str, Any] = {"media": str(media), "image": str(media), "raw_image": str(media),
+                           "prior_crops": [], "is_video": False, "video": None, "audio": None,
                            "ocr": None, "pins": []}
     image, is_video = media, media.suffix.lower() in VIDEO_SUFFIXES
     if is_video:
@@ -55,8 +60,12 @@ def _intake(media: Path, root: Path, *, run_ocr: bool, auto_mask: bool,
             out["audio"] = profile_audio.analyse_clip(media)
         except (OSError, RuntimeError, ValueError) as exc:
             _warn(warnings, "audio", exc)
+    out["raw_image"] = str(image)
     if auto_mask:
         try:
+            out["prior_crops"] = [
+                str(p) for p in _match_mask.extract_pure_crops(image, root, auto_mask=True)
+            ]
             image, out["person_mask_area"] = _person_mask(image, root)
         except (ImportError, OSError, RuntimeError, ValueError) as exc:
             _warn(warnings, "person_mask", exc)
@@ -68,20 +77,22 @@ def _intake(media: Path, root: Path, *, run_ocr: bool, auto_mask: bool,
             _warn(warnings, "ocr", exc)
     out["image"] = str(image)
     return out
-def _global_priors(image: Path, global_model: str, timeout: float,
+def _global_priors(images: Path | Sequence[Path], global_model: str, timeout: float,
                    warnings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    paths = [images] if isinstance(images, Path) else list(images)
     raw, used = [], []
-    for name, predictor in (("geoclip", geoclip.predict_geoclip),
-                            ("plonk", plonk.predict_plonk)):
-        if global_model not in (name, "both"):
-            continue
-        try:
-            result = predictor(image, timeout=timeout)
-            raw.extend(h.to_dict() for h in result.hotspots)
-            used.append({"model": name, "backend": result.backend,
-                         "seconds": result.latency_s})
-        except (OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, name, exc)
+    for image in paths:
+        for name, predictor in (("geoclip", geoclip.predict_geoclip),
+                                ("plonk", plonk.predict_plonk)):
+            if global_model not in (name, "both"):
+                continue
+            try:
+                result = predictor(image, timeout=timeout)
+                raw.extend(h.to_dict() for h in result.hotspots)
+                used.append({"model": name, "backend": result.backend,
+                             "seconds": result.latency_s, "image": image.name})
+            except (OSError, RuntimeError, ValueError) as exc:
+                _warn(warnings, name, exc)
     if not raw:
         return [], used
     points = np.array([[h["lat"], h["lon"]] for h in raw], dtype=np.float64)
@@ -141,10 +152,11 @@ def _overpass_pins(cues: Any, near: Any, hotspots: list[dict[str, Any]],
     except (OSError, RuntimeError, ValueError) as exc:
         _warn(warnings, "overpass", exc)
         return []
+    prob = 0.75 if near is not None else 0.35
     return [{"id": f"o{i:02d}", "label": c.label, "lat": c.lat, "lon": c.lon,
-             "probability": 0.35} for i, c in enumerate(found, start=1)]
+             "probability": prob} for i, c in enumerate(found, start=1)]
 def _candidates(intake: dict[str, Any], hotspots: list[dict[str, Any]],
-                overpass_pins: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                overpass_pins: list[dict[str, Any]], near: Any = None) -> list[dict[str, Any]]:
     rows = [{"id": f"h{i:02d}", "label": f"hotspot {i}", "lat": h["lat"],
              "lon": h["lon"], "probability": float(h["probability"])}
             for i, h in enumerate(hotspots, start=1)]
@@ -153,7 +165,7 @@ def _candidates(intake: dict[str, Any], hotspots: list[dict[str, Any]],
              for i, p in enumerate(intake["pins"], start=1)]
     rows += overpass_pins
     deduped: list[dict[str, Any]] = []
-    for row in sorted(rows, key=lambda r: -r["probability"]):
+    for row in prioritize_near_rows(rows, near):
         if all(geoclip.haversine_km(row["lat"], row["lon"], r["lat"], r["lon"]) > 0.04
                for r in deduped):
             deduped.append(row)
@@ -178,14 +190,17 @@ def _sun_gate(row: dict[str, Any], sun_date: str | None, shadow_bearing: float |
 def _apply_filters(rows: list[dict[str, Any]], image: Path, *, sun_date: str | None,
                    shadow_bearing: float | None, sky_condition: str | None,
                    skyline_check: bool, timeout: float,
-                   warnings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                   warnings: list[dict[str, str]],
+                   eliminated: list[dict[str, Any]] | None = None,
+                   near: Any = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    rows, pre_rejected = reject_eliminated_and_far(rows, eliminated, near)
     ridge: np.ndarray | None = None
     if skyline_check:
         try:
             ridge = skyline.extract_photo_ridge(str(image))
         except (OSError, RuntimeError, ValueError) as exc:
             _warn(warnings, "skyline_photo", exc)
-    kept, rejected = [], []
+    kept, rejected = [], list(pre_rejected)
     for row in rows:
         try:
             ok, sun_score = _sun_gate(row, sun_date, shadow_bearing, sky_condition, timeout)
@@ -208,27 +223,32 @@ def _apply_filters(rows: list[dict[str, Any]], image: Path, *, sun_date: str | N
 def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
                 headings: tuple[int, ...], match_timeout: float,
                 use_vpr: bool, screen_xfeat: bool,
-                warnings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+                warnings: list[dict[str, str]],
+                pitches: tuple[float, ...] = (0.0,),
+                vpr_upper_frac: float | None = None) -> tuple[list[dict[str, Any]], dict[str, str]]:
     paths: list[str] = []
     owner: dict[str, str] = {}
-    seen: set[str] = set()
+    seen: set[tuple[str, float, str]] = set()
     for row in rows[:MAX_SWEEP]:
-        views = _candidate_views(row, root, headings, warnings)
+        views = _candidate_views(row, root, headings, warnings, pitches=pitches)
         for view in views:
             panoid = view.get("panoid")
-            if panoid:
-                if panoid in seen:
+            if panoid and view.get("path"):
+                key = (str(panoid), round(float(view.get("heading") or 0.0), 1),
+                       Path(str(view["path"])).stem.partition("_p")[2])
+                if key in seen:
                     continue
-                seen.add(panoid)
+                seen.add(key)
             if view.get("status") == "ok" and Path(view["path"]).is_file():
                 paths.append(view["path"])
                 owner[view["path"]] = row["id"]
     if not paths:
         return [], owner
     try:
+        extra = {"vpr_upper_frac": vpr_upper_frac} if vpr_upper_frac is not None else {}
         ranking = match.rank_candidates(
             image, paths, timeout=match_timeout, use_vpr=use_vpr,
-            screen_xfeat=screen_xfeat, screen_top_k=10)
+            screen_xfeat=screen_xfeat, screen_top_k=10, **extra)
     except (OSError, RuntimeError, ValueError) as exc:
         _warn(warnings, "ranking", exc)
         return [], owner
@@ -238,22 +258,18 @@ def _finish_board(image: Path, root: Path, rows: list[dict[str, Any]],
                   owner: dict[str, str], warnings: list[dict[str, str]],
                   match_decision: str | None = None) -> tuple[dict[str, Any], str | None]:
     ledger = board.Board(root / "board.json")
-    for row in rows:
+    for row in (*rows, *rejected):
         ledger.add_candidate(row["id"], row["label"], row["lat"], row["lon"],
                              probability_share=row["probability"])
     for row in rejected:
-        ledger.exclude_candidate(row["id"], row["reason"], str(image),
-                                 f"candidate {row['id']} only")
+        ledger.exclude_candidate(row["id"], row["reason"], str(image), f"candidate {row['id']} only")
     for entry in ranking:
         cid = owner.get(str(entry.get("path")))
         if cid is None:
             continue
         path = str(entry["path"])
-        ledger.record_evidence(cid, "lightglue_inliers",
-                               float(entry.get("inliers") or 0), path, "ABSTAIN-gated")
-        ledger.record_evidence(cid, "vpr_similarity",
-                               float(entry.get("dinov2_sim") or 0), path,
-                               str(entry.get("backend") or ""))
+        ledger.record_evidence(cid, "lightglue_inliers", float(entry.get("inliers") or 0), path, "ABSTAIN-gated")
+        ledger.record_evidence(cid, "vpr_similarity", float(entry.get("dinov2_sim") or 0), path, str(entry.get("backend") or ""))
     ledger.save()
     final = ledger.finalize(match_decision=match_decision)
     winner = ledger.candidates.get(final["winner"])
@@ -287,6 +303,8 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
     intake = _intake(media, root, run_ocr=run_ocr, auto_mask=auto_mask,
                      warnings=warnings)
     image = Path(intake["image"])
+    prior_sources = ([Path(p) for p in intake.get("prior_crops") or ()]
+                     or [Path(intake.get("raw_image") or intake["image"])])
     if run_ocr and intake["ocr"] and not intake["pins"]:
         city, country = ocr_hints(intake["ocr"])
         if city or country:
@@ -298,22 +316,23 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
                     intake["pins"] = list(retried.get("pins") or [])
             except (OSError, RuntimeError, ValueError) as exc:
                 _warn(warnings, "ocr_hints", exc)
-    hotspots, models = _global_priors(image, global_model, 900.0, warnings)
-    cues = (_cue_stage(image, warnings) if run_cues
+    hotspots, models = _global_priors(prior_sources, global_model, 900.0, warnings)
+    cues = (_cue_stage(prior_sources[0], warnings) if run_cues
             else {"hard": [], "soft": [], "eliminated": []})
     op = _overpass_pins(overpass_cues, near, hotspots, 90.0, warnings)
-    rows = _candidates(intake, hotspots, op)
+    rows = _candidates(intake, hotspots, op, near=near)
     rows, rejected = _apply_filters(
         rows, image, sun_date=sun_date, shadow_bearing=shadow_bearing,
         sky_condition=sky_condition, skyline_check=skyline_check,
-        timeout=20.0, warnings=warnings)
+        timeout=20.0, warnings=warnings, eliminated=cues.get("eliminated"), near=near)
     ranking: list[dict[str, Any]] = []
     owner: dict[str, str] = {}
     if run_sweep and rows:
         headings = DEFAULT_HEADINGS if refine else (0, 180)
         ranking, owner = _sweep_rank(
             image, rows, root, headings=headings, match_timeout=300.0,
-            use_vpr=use_vpr, screen_xfeat=screen_xfeat, warnings=warnings)
+            use_vpr=use_vpr, screen_xfeat=screen_xfeat, warnings=warnings,
+            pitches=(0.0, -15.0), vpr_upper_frac=0.62 if use_vpr else None)
     decision = (match.classify_match_decision(ranking) if ranking
                 else {"decision": "ABSTAIN", "tier": "ABSTAIN",
                       "reason": "no swept candidates"})

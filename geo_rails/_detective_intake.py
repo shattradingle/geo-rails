@@ -18,7 +18,7 @@ from . import _reverse_serpapi, cues_auto, geoclip, meta, ocr_anchor, plonk
 from ._detective_intake_consensus import register_consensus_priors
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext
-from ._match_mask import prepare_match_query
+from ._match_mask import extract_pure_crops, prepare_match_query
 from ._ocr_clues import extract_clues
 from .board import Board
 
@@ -224,12 +224,19 @@ def _guard(name: str, fn: Any, ctx: ToolContext) -> dict[str, Any]:
 
 
 def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[str, Any]:
-    """Run masking first, then OCR, cues, PLONK, GeoCLIP, StreetCLIP meta, and conditional Lens."""
+    """Run masking + pure-bg extraction first, then OCR, cues, priors, meta, and conditional Lens."""
     logger.debug("turn0 intake for %s with %d board candidates",
                  media.query_image, len(board.candidates))
     masked = _guard("mask", _mask_worker, ctx)
     masked_path = masked.get("path") if masked.get("ok") else None
-    prior_ctx = replace(ctx, query_image=Path(masked_path)) if isinstance(masked_path, str) else ctx
+    pure_crops: list[Path] = []
+    if isinstance(masked_path, str):
+        try:
+            pure_crops = extract_pure_crops(ctx.query_image, ctx.out_dir, auto_mask=True)
+        except INTAKE_ERRORS as exc:
+            logger.debug("turn0 pure crop skipped: %s", exc)
+    # Never feed neutral-gray masked rectangles into CLIP/GeoCLIP/PLONK global encoders.
+    prior_ctx = replace(ctx, query_image=pure_crops[0]) if pure_crops else ctx
     jobs = {
         "ocr": _ocr_worker,
         "cues": _cues_worker,
@@ -240,8 +247,10 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
     order = ("ocr", "cues", "plonk", "geoclip", "meta")
     reverse_result: dict[str, Any] = {"ok": False, "skipped": True}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {name: pool.submit(_guard, name, jobs[name], prior_ctx)
-                   for name in order}
+        futures = {
+            name: pool.submit(_guard, name, jobs[name], ctx if name == "ocr" else prior_ctx)
+            for name in order
+        }
         ocr = futures["ocr"].result()
         rev_future = (
             pool.submit(_guard, "reverse", _reverse_worker, ctx)
@@ -251,7 +260,10 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
                    for name in order}
         if rev_future is not None:
             reverse_result = rev_future.result()
-    register_consensus_priors(board, results["plonk"], results["geoclip"])
+    register_consensus_priors(
+        board, results["plonk"], results["geoclip"],
+        meta_res=results["meta"], cues_res=results["cues"],
+    )
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
     return {
         "ocr": ocr,
