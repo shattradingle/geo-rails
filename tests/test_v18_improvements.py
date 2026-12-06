@@ -1,0 +1,194 @@
+"""Regression tests for v18 detective rails, Bing honeypot filtering, and snap fixes."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+
+from geo_rails import (
+    _country_geo,
+    _detective_intake,
+    _detective_tools_lookup,
+    _detective_verify,
+    _spot_snap,
+    _wiki_leads,
+    match,
+    web_search,
+)
+from geo_rails._detective_guard import LoopGuard
+from geo_rails._detective_media import MediaInfo
+from geo_rails._detective_tools_base import ToolContext, ToolResult
+from geo_rails.board import Board
+
+
+def _bing_row(url: str, title: str) -> str:
+    b64 = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+    return f'<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;u=a1{b64}">{title}</a></h2></li>'
+
+
+def test_web_search_rejects_bing_portal_honeypot_and_uses_wiki_coords(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    spam = _bing_row("https://www.bbc.co.uk/", "BBC Home") + _bing_row(
+        "https://www.arsenal.com/", "Arsenal FC"
+    )
+    monkeypatch.setattr(web_search, "_post", lambda *_a, **_k: SimpleNamespace(status_code=200, text="<html></html>"))
+    monkeypatch.setattr(web_search, "_bing_get", lambda *_a, **_k: SimpleNamespace(status_code=200, text=spam))
+    monkeypatch.setattr(
+        web_search, "_fetch_wiki",
+        lambda *_a, **_k: [web_search.SearchHit(
+            "File:Tingalpa Creek Bridge, Brisbane.jpg",
+            "https://commons.wikimedia.org/wiki/File:Tingalpa.jpg",
+            "[coords: -27.461976,153.122463]",
+        )],
+    )
+    img = tmp_path / "q.png"
+    Image.new("RGB", (64, 64), (100, 120, 140)).save(img)
+    ctx = ToolContext(img, tmp_path / "out", Board(tmp_path / "board.json"))
+    res = _detective_tools_lookup.run_web_search({"query": '"Tingalpa Bridge" Queensland'}, ctx)
+    assert res.ok
+    assert any(r["source"] == "wikimedia_coords" for r in res.payload["auto_nominatim"])
+    cand = next(iter(ctx.board.candidates.values()))
+    assert abs(cand.lat - (-27.461976)) < 1e-5
+
+
+def test_loop_guard_caps_crops_searches_and_alternating_thrash(tmp_path: Path) -> None:
+    guard = LoopGuard()
+    board = Board(tmp_path / "board.json")
+    board.add_candidate("h01", "Pin", 51.5, -0.1, 0.5)
+
+    for i in range(3):
+        args = {"box": [i * 10, 0, i * 10 + 50, 50], "image": "query"}
+        assert guard.duplicate_reason("crop", args, board) is None
+        guard.record_dispatch("crop", args)
+    assert "Crop budget" in (guard.duplicate_reason("crop", {"box": [9, 9, 50, 50], "image": "query"}, board) or "")
+
+    assert guard.duplicate_reason("web_search", {"query": '"201-9333" 租'}, board) is None
+    guard.record_dispatch("web_search", {"query": '"201-9333" 租'})
+    assert "Duplicate web_search" in (guard.duplicate_reason("web_search", {"query": "201-9333 租"}, board) or "")
+
+    for i in range(6):
+        act = "web_search" if i % 2 == 0 else "nominatim"
+        a = {"query": f"uniq-{i}"}
+        guard.record_dispatch(act, a)
+    assert "lookup turns without visual verification" in (
+        guard.duplicate_reason("web_search", {"query": "uniq-final"}, board) or ""
+    )
+
+
+def test_auto_verify_matches_trailing_staged_views_and_unverified_pin(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    img = tmp_path / "q.png"
+    Image.new("RGB", (64, 64)).save(img)
+    vpath = tmp_path / "street_walk" / "w01_s1.jpg"
+    vpath.parent.mkdir(parents=True)
+    Image.new("RGB", (64, 64)).save(vpath)
+
+    board = Board(tmp_path / "board.json")
+    board.add_candidate("h01", "Curitiba", -25.4125, -49.194, 0.5)
+    ctx = ToolContext(img, tmp_path, board)
+    ctx.candidate_views["h01"] = [str(vpath)]
+    seen: list[dict] = []
+    monkeypatch.setattr(
+        _detective_verify, "run_match",
+        lambda args, _c: (
+            seen.append(args),
+            ToolResult("match", True, {"decision": "LOCK", "inliers": 28}, (str(vpath),)),
+        )[1],
+    )
+    trace: list[dict] = []
+    assert _detective_verify.verify_unmatched_or_top_pin(board, trace, ctx) is True
+    assert trace[0]["action"] == "match"
+    assert str(vpath) in seen[0]["candidate_images"]
+
+    board2 = Board(tmp_path / "board2.json")
+    board2.add_candidate("h01", "Brisbane", -27.52, 153.18, 0.6)
+    ctx2 = ToolContext(img, tmp_path, board2)
+    trace2: list[dict] = []
+    called: list[str] = []
+    monkeypatch.setattr(
+        _detective_verify, "run_street",
+        lambda _a, _c: (called.append("street"), ToolResult("street", True, {"count": 4}))[1],
+    )
+    monkeypatch.setattr(
+        _detective_verify, "run_match",
+        lambda _a, _c: (called.append("match"), ToolResult("match", False, {"decision": "ABSTAIN", "inliers": 3}))[1],
+    )
+    assert _detective_verify.verify_unmatched_or_top_pin(board2, trace2, ctx2) is True
+    assert called == ["street", "match"]
+
+
+def test_intake_quarantines_person_apparel_ocr_and_reverses_pure_crop(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    img = tmp_path / "selfie.png"
+    arr = np.full((300, 400, 3), 120, dtype=np.uint8)
+    Image.fromarray(arr).save(img)
+    out = tmp_path / "out"
+    out.mkdir()
+    masked = out / "masked_query.png"
+    pure = out / "pure_bg_0.png"
+    Image.new("RGB", (400, 300)).save(masked)
+    Image.new("RGB", (180, 300)).save(pure)
+
+    ctx = ToolContext(img, out, Board(out / "board.json"))
+    monkeypatch.setattr(_detective_intake, "prepare_match_query", lambda *_a, **_k: masked)
+    monkeypatch.setattr(_detective_intake, "extract_pure_crops", lambda *_a, **_k: [pure])
+    monkeypatch.setattr(_detective_intake, "person_box_for", lambda _p: (100, 40, 260, 290))
+    monkeypatch.setattr(
+        _detective_intake.ocr_anchor, "ocr_image",
+        lambda _p: [
+            SimpleNamespace(text="Michal Apollo", confidence=0.95, box=[120, 60, 240, 110]),
+            SimpleNamespace(text="Laugavegur 10", confidence=0.92, box=[10, 10, 95, 40]),
+        ],
+    )
+    monkeypatch.setattr(_detective_intake.cues_auto, "extract_visual_cues", lambda _p: SimpleNamespace(hard_cues=(), soft_cues=(), recommended_meta_args={"eliminated": ["Poland"]}))
+    monkeypatch.setattr(_detective_intake.plonk, "predict_plonk", lambda _p, **_k: SimpleNamespace(hotspots=()))
+    monkeypatch.setattr(_detective_intake.geoclip, "predict_geoclip", lambda _p, **_k: SimpleNamespace(hotspots=()))
+    monkeypatch.setattr(
+        _detective_intake.meta, "hierarchical_predict",
+        lambda _p, **_k: SimpleNamespace(status="ok", country_scores=[SimpleNamespace(label="Iceland", score=0.72)], city_scores=[]),
+    )
+    rev_paths: list[Path] = []
+    monkeypatch.setattr(_detective_intake, "_should_auto_reverse", lambda _o: True)
+    monkeypatch.setattr(
+        _detective_intake._reverse_serpapi, "serpapi_lens_reverse",
+        lambda p, **_k: (rev_paths.append(Path(p)), SimpleNamespace(engine="serpapi", status="empty", hits=(), tags=(), detail=""))[1],
+    )
+    intake = _detective_intake.run_turn0_intake(MediaInfo("image", str(img), 400, 300), ctx.board, ctx)
+    assert [r["text"] for r in intake["ocr"]["lines"]] == ["Laugavegur 10"]
+    assert any(r["text"] == "Michal Apollo" for r in intake["ocr"]["overlay_lines"])
+    assert rev_paths == [pure]
+    assert intake["preferred_countries"] == ["is"]
+    assert intake["eliminated_countries"] == ["pl"]
+
+
+def test_nominatim_country_conflict_and_strong_geometry_decision(tmp_path: Path) -> None:
+    board = Board(tmp_path / "b.json")
+    board.add_candidate("h01", "Czerwone Wierchy", 49.23, 19.91, 0.6)
+    ctx = ToolContext(
+        tmp_path / "q.png", tmp_path, board,
+        preferred_countries=frozenset({"is"}),
+        eliminated_countries=frozenset({"pl"}),
+    )
+    rows = [{"candidate_id": "h01", "country": "pl", "lat": 49.23, "lon": 19.91}]
+    warn = _wiki_leads.annotate_nominatim_conflicts(rows, ctx)
+    assert warn and "Country warning" in warn
+    assert rows[0]["country_conflict"] == "eliminated"
+    assert board.candidates["h01"].probability_share <= 0.05
+    assert "is" in _country_geo.iso2_set(["Iceland"])
+
+    strong_flat = match.classify_match_decision([
+        {"inliers": 56, "dinov2_sim": 0.44, "combined_score": 0.55},
+        {"inliers": 52, "dinov2_sim": 0.43, "combined_score": 0.54},
+    ])
+    assert strong_flat["decision"] != "ABSTAIN"
+
+    cand = board.candidates["h01"]
+    win = _spot_snap.SnapWinner(_spot_snap.SnapView(str(tmp_path / "v.jpg"), 49.23, 19.91, 0.0, None), 32, 0.43, 0.50, "ABSTAIN")
+    assert _spot_snap._should_snap(cand, win) is True

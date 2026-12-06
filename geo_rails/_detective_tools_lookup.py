@@ -193,6 +193,8 @@ def nominatim_search(query: str, codes: str, limit: int, timeout: float) -> list
 
 
 def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    from . import _wiki_leads
+
     args = parse_nominatim(raw)
     hits = nominatim_search(args.query, args.countrycodes, args.limit, ctx.timeout)
     candidates = []
@@ -201,9 +203,10 @@ def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                                f"nominatim:{args.query}")
         candidates.append({"candidate_id": cid, "lat": hit.lat, "lon": hit.lon,
                            "display_name": hit.display_name, "country": hit.country_code})
-    return ToolResult("nominatim", bool(hits),
-                      {"query": args.query, "candidates": candidates,
-                       "count": len(candidates)})
+    payload: dict[str, Any] = {"query": args.query, "candidates": candidates, "count": len(candidates)}
+    if warn := _wiki_leads.annotate_nominatim_conflicts(candidates, ctx):
+        payload["hint"] = warn
+    return ToolResult("nominatim", bool(hits), payload)
 
 
 def run_ocr(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -274,10 +277,13 @@ def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     payload = web_search.search_web_text(
         args.query, max_results=args.max_results, timeout=min(ctx.timeout, 20.0),
     )
-    leads = _wiki_leads.extract_wiki_place_leads(payload.get("results"))
-    if leads:
-        payload["place_leads"] = leads
-        resolved = _wiki_leads.auto_nominatim_leads(leads, ctx, nominatim_search)
+    hits = payload.get("results")
+    leads = _wiki_leads.extract_wiki_place_leads(hits)
+    coords = _wiki_leads.extract_wiki_coords(hits)
+    if leads or coords:
+        if leads:
+            payload["place_leads"] = leads
+        resolved = _wiki_leads.auto_nominatim_leads(leads, ctx, nominatim_search, hits=hits)
         if resolved:
             payload["auto_nominatim"] = resolved
             payload["hint"] = f"Auto-geocoded Wikimedia/Wikipedia place lead ({resolved[0]['candidate_id']}); run street + match on it now."

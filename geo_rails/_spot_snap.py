@@ -198,6 +198,8 @@ def _should_snap(cand: Candidate, winner: SnapWinner) -> bool:
     dist = geo_math.distance_m(cand.lat, cand.lon, winner.view.lat, winner.view.lon)
     if not math.isfinite(dist) or dist > MAX_SNAP_M:
         return False
+    if winner.inliers >= 30 and winner.vpr_sim >= 0.42:
+        return True
     if winner.decision == "ABSTAIN":
         return False
     if winner.decision in {"LOCK", "STRONG", "CONFIRMED"} and winner.inliers >= 12:

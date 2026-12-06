@@ -90,3 +90,23 @@ def country_plausibility(lat: float, lon: float, meta_scores: Mapping[str, float
     if not hits:
         return 0.0
     return max((float(meta_scores.get(country, 0.0)) for country in hits), default=0.0)
+
+
+COUNTRY_ISO2: Mapping[str, str] = {
+    "United Kingdom": "gb", "Ireland": "ie", "France": "fr", "Germany": "de",
+    "Netherlands": "nl", "Belgium": "be", "Switzerland": "ch", "Austria": "at",
+    "Spain": "es", "Portugal": "pt", "Italy": "it", "Poland": "pl",
+    "Czechia": "cz", "Hungary": "hu", "Romania": "ro", "Croatia": "hr",
+    "Greece": "gr", "Turkey": "tr", "Denmark": "dk", "Norway": "no",
+    "Sweden": "se", "Finland": "fi", "Iceland": "is", "Estonia": "ee",
+    "Latvia": "lv", "Lithuania": "lt", "Russia": "ru", "United States": "us",
+    "Canada": "ca", "Mexico": "mx", "Brazil": "br", "Colombia": "co",
+    "Peru": "pe", "Chile": "cl", "Argentina": "ar", "South Africa": "za",
+    "Japan": "jp", "South Korea": "kr", "Taiwan": "tw", "Thailand": "th",
+    "Australia": "au", "New Zealand": "nz",
+}
+
+
+def iso2_set(names: list[str] | tuple[str, ...] | set[str]) -> frozenset[str]:
+    """Convert canonical country names (e.g. from meta/cues) to lowercase ISO2 codes."""
+    return frozenset(COUNTRY_ISO2[n] for n in names if n in COUNTRY_ISO2)

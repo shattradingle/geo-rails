@@ -14,11 +14,19 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import _reverse_serpapi, cues_auto, geoclip, meta, ocr_anchor, plonk
+from . import (
+    _country_geo,
+    _reverse_serpapi,
+    cues_auto,
+    geoclip,
+    meta,
+    ocr_anchor,
+    plonk,
+)
 from ._detective_intake_consensus import register_consensus_priors
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext
-from ._match_mask import extract_pure_crops, prepare_match_query
+from ._match_mask import extract_pure_crops, person_box_for, prepare_match_query
 from ._ocr_clues import extract_clues
 from .board import Board
 
@@ -73,7 +81,21 @@ def _near_overlay(box: list[Any], overlay_boxes: list[list[Any]]) -> bool:
     return False
 
 
-def _ocr_worker(ctx: ToolContext) -> dict[str, Any]:
+def _inside_person(box: list[Any], person_box: tuple[int, int, int, int] | None) -> bool:
+    if person_box is None or len(box) != 4:
+        return False
+    bx1, by1, bx2, by2 = (float(v) for v in box)
+    px1, py1, px2, py2 = person_box
+    area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    if area <= 0.0:
+        return False
+    inter = max(0.0, min(bx2, px2) - max(bx1, px1)) * max(0.0, min(by2, py2) - max(by1, py1))
+    return (inter / area) >= 0.60
+
+
+def _ocr_worker(
+    ctx: ToolContext, person_box: tuple[int, int, int, int] | None = None,
+) -> dict[str, Any]:
     lines = ocr_anchor.ocr_image(ctx.query_image)
     rows = [
         {"text": line.text, "confidence": round(float(line.confidence), 4),
@@ -82,6 +104,7 @@ def _ocr_worker(ctx: ToolContext) -> dict[str, Any]:
     ]
     usable: list[dict[str, Any]] = []
     overlays: list[dict[str, Any]] = []
+    ov_boxes: list[list[Any]] = []
     ignored = 0
     for row in rows:
         text = str(row["text"])
@@ -89,14 +112,17 @@ def _ocr_worker(ctx: ToolContext) -> dict[str, Any]:
                 or sum(ch.isalnum() for ch in text) < MIN_ALNUM_CHARS):
             ignored += 1
             continue
-        # A lyric overlay is not physical text; keep it separate from the
-        # no-text gate so street/shop signs still count as usable OCR.
-        if _is_overlay_line(text) and not extract_clues([text]).clues:
+        # Quarantine lyrics, player chrome, and apparel/cap text on a foreground person.
+        has_clues = bool(extract_clues([text]).clues)
+        if _is_overlay_line(text) and not has_clues:
+            overlays.append(row)
+            ov_boxes.append(row["box"])
+            continue
+        if _inside_person(row["box"], person_box) and not has_clues:
             overlays.append(row)
             continue
         usable.append(row)
-    if overlays:
-        ov_boxes = [row["box"] for row in overlays]
+    if ov_boxes:
         kept: list[dict[str, Any]] = []
         for row in usable:
             text = str(row["text"])
@@ -230,15 +256,16 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
     masked = _guard("mask", _mask_worker, ctx)
     masked_path = masked.get("path") if masked.get("ok") else None
     pure_crops: list[Path] = []
+    person_box: tuple[int, int, int, int] | None = None
     if isinstance(masked_path, str):
         try:
             pure_crops = extract_pure_crops(ctx.query_image, ctx.out_dir, auto_mask=True)
+            person_box = person_box_for(ctx.query_image)
         except INTAKE_ERRORS as exc:
             logger.debug("turn0 pure crop skipped: %s", exc)
-    # Never feed neutral-gray masked rectangles into CLIP/GeoCLIP/PLONK global encoders.
+    # Never feed neutral-gray masked rectangles or foreground selfies into visual encoders/Lens.
     prior_ctx = replace(ctx, query_image=pure_crops[0]) if pure_crops else ctx
     jobs = {
-        "ocr": _ocr_worker,
         "cues": _cues_worker,
         "plonk": _plonk_worker,
         "geoclip": _geoclip_worker,
@@ -247,13 +274,13 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
     order = ("ocr", "cues", "plonk", "geoclip", "meta")
     reverse_result: dict[str, Any] = {"ok": False, "skipped": True}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {
-            name: pool.submit(_guard, name, jobs[name], ctx if name == "ocr" else prior_ctx)
-            for name in order
+        futures: dict[str, Any] = {
+            "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
+            **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
         }
         ocr = futures["ocr"].result()
         rev_future = (
-            pool.submit(_guard, "reverse", _reverse_worker, ctx)
+            pool.submit(_guard, "reverse", _reverse_worker, prior_ctx)
             if _should_auto_reverse(ocr) else None
         )
         results = {name: (ocr if name == "ocr" else futures[name].result())
@@ -263,6 +290,15 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
     register_consensus_priors(
         board, results["plonk"], results["geoclip"],
         meta_res=results["meta"], cues_res=results["cues"],
+    )
+    meta_c = (results["meta"].get("countries") or ()) if isinstance(results["meta"], dict) else ()
+    pref_names = [
+        str(r["label"]) for r in meta_c[:2]
+        if isinstance(r, dict) and float(r.get("score") or 0.0) >= 0.35 and r.get("label")
+    ]
+    elim_names = (
+        (results["cues"].get("recommended_meta_args") or {}).get("eliminated", ())
+        if isinstance(results["cues"], dict) else ()
     )
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
     return {
@@ -275,4 +311,6 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "reverse": reverse_result,
         "masked_query": masked_path,
         "mask": masked,
+        "preferred_countries": sorted(_country_geo.iso2_set(pref_names)),
+        "eliminated_countries": sorted(_country_geo.iso2_set(list(elim_names))),
     }

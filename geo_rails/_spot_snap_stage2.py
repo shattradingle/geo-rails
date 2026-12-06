@@ -30,7 +30,7 @@ MIN_ERROR_M = 100.0
 MAX_ERROR_M = 1500.0
 MAX_NEAR_MISS_M = 280.0
 FETCH_RADIUS_M = 250.0
-PROBE_RADIUS_M = 110.0
+PROBE_RADIUS_M = 160.0
 PROBE_BEARINGS = (45.0, 135.0, 225.0, 315.0)
 HEADINGS = (0.0, 90.0, 180.0, 270.0)
 SOURCES = ("panoramax", "kartaview")
@@ -90,6 +90,18 @@ def default_fetch(
         out_dir, f"_snapw{seq:02d}", f"snapw{seq:02d}_",
         lambda stage: street_api.fetch_street_views(
             lat, lon, stage, headings=headings, radius_m=radius_m, sources=SOURCES),
+    )
+
+
+def _gsv_fetch(
+    lat: float, lon: float, out_dir: Path, headings: tuple[float, ...],
+    radius_m: float, seq: int,
+) -> list[dict[str, Any]]:
+    _check_bounds(lat, lon, radius_m)
+    return stage_views(
+        out_dir, f"_snapg{seq:02d}", f"snapg{seq:02d}_",
+        lambda stage: street_api.fetch_street_views(
+            lat, lon, stage, headings=headings, radius_m=radius_m),
     )
 
 
@@ -205,6 +217,15 @@ def attempt(
     except (OSError, ValueError, RuntimeError, street_api.StreetApiError) as exc:
         logger.warning("spot_snap stage2 fetch failed: %s: %s", type(exc).__name__, exc)
         return None, 0
+    if not views and run.stage2_fetch_fn is None and run.fetch_fn is None:
+        # Regions without Panoramax/KartaView (e.g. Brazil, Japan, Australia) need GSV fallback.
+        try:
+            views = hooks.collect_views(
+                probes, run.out_dir, HEADINGS, FETCH_RADIUS_M,
+                _gsv_fetch, run.seen_panos, run.seen_coords,
+            )
+        except (OSError, ValueError, RuntimeError, street_api.StreetApiError):
+            views = []
     if not views:
         return None, 0
     try:

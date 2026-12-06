@@ -62,18 +62,56 @@ def extract_wiki_place_leads(hits: Any, limit: int = 3) -> list[str]:
     return leads
 
 
+_COORDS_TAG = re.compile(r"\[coords:\s*(-?\d+\.\d+),(-?\d+\.\d+)\]")
+
+
+def extract_wiki_coords(hits: Any, limit: int = 2) -> list[dict[str, Any]]:
+    """Extract exact geotagged coordinates returned by Wikimedia Commons / Wikipedia."""
+    if not isinstance(hits, list):
+        return []
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[float, float]] = set()
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        m = _COORDS_TAG.search(str(hit.get("snippet") or ""))
+        if not m:
+            continue
+        lat, lon = float(m.group(1)), float(m.group(2))
+        key = (round(lat, 5), round(lon, 5))
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0) or key in seen:
+            continue
+        seen.add(key)
+        title = str(hit.get("title") or "Wikimedia geotag").strip()
+        found.append({"title": title, "lat": lat, "lon": lon})
+        if len(found) >= limit:
+            break
+    return found
+
+
 def auto_nominatim_leads(
     leads: list[str], ctx: ToolContext, nominatim_fn: Any, max_queries: int = 2,
+    hits: Any = None,
 ) -> list[dict[str, Any]]:
-    """Resolve clear comma-separated Wikimedia place leads onto the board automatically."""
+    """Register geotagged Wikimedia hits directly, then Nominatim-geocode comma place leads."""
     resolved: list[dict[str, Any]] = []
+    for geo in extract_wiki_coords(hits, limit=max_queries):
+        cid = upsert_candidate(
+            ctx.board, geo["title"], geo["lat"], geo["lon"],
+            f"wikimedia geotag: {geo['title']}",
+        )
+        resolved.append({
+            "query": geo["title"], "candidate_id": cid,
+            "lat": geo["lat"], "lon": geo["lon"],
+            "display_name": geo["title"], "source": "wikimedia_coords",
+        })
     prioritized = [lead for lead in leads if "," in lead] or leads[:1]
     for lead in prioritized[:max_queries]:
         try:
-            hits = nominatim_fn(lead, "", 2, min(ctx.timeout, 10.0))
+            nom_hits = nominatim_fn(lead, "", 2, min(ctx.timeout, 10.0))
         except ToolError:
             continue
-        for hit in hits[:1]:
+        for hit in nom_hits[:1]:
             cid = upsert_candidate(
                 ctx.board, hit.display_name, hit.lat, hit.lon,
                 f"web_search place lead: {lead}",
@@ -84,3 +122,33 @@ def auto_nominatim_leads(
                 "display_name": hit.display_name, "country": hit.country_code,
             })
     return resolved
+
+
+def annotate_nominatim_conflicts(
+    candidates: list[dict[str, Any]], ctx: ToolContext,
+) -> str | None:
+    """Flag and downweight Nominatim pins that conflict with Turn-0 country priors."""
+    pref = getattr(ctx, "preferred_countries", frozenset())
+    elim = getattr(ctx, "eliminated_countries", frozenset())
+    if not pref and not elim:
+        return None
+    conflicts: list[str] = []
+    for row in candidates:
+        cc = str(row.get("country") or "").lower()
+        cid = str(row.get("candidate_id") or "")
+        if not cc or cid not in ctx.board.candidates:
+            continue
+        if cc in elim:
+            row["country_conflict"] = "eliminated"
+            ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, 0.05)
+            conflicts.append(f"{cid}({cc}:eliminated)")
+        elif pref and cc not in pref:
+            row["country_conflict"] = "meta_mismatch"
+            ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, 0.12)
+            conflicts.append(f"{cid}({cc}!=meta:{','.join(sorted(pref))})")
+    if not conflicts:
+        return None
+    return (
+        f"Country warning on {', '.join(conflicts)}; "
+        "verify with street+match before excluding Turn-0 region."
+    )
