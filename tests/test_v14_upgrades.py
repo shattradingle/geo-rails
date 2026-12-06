@@ -51,16 +51,20 @@ def test_expanded_meta_covers_baltics_nordics_and_south_america() -> None:
 
 
 def test_register_dedupes_within_25km_and_keeps_top3(tmp_path: Path) -> None:
+    from geo_rails._detective_intake_consensus import register_consensus_priors
+
     board = Board(tmp_path / "board_reg.json")
     rows = [
-        {"lat": 51.500, "lon": -0.100},
-        {"lat": 51.505, "lon": -0.102},  # <1km dupe, should skip
-        {"lat": 52.480, "lon": -1.890},  # Birmingham
-        {"lat": 53.480, "lon": -2.240},  # Manchester
-        {"lat": 55.950, "lon": -3.190},  # 4th distant city, capped at 3
+        {"lat": 51.500, "lon": -0.100, "probability": 0.6},
+        {"lat": 51.505, "lon": -0.102, "probability": 0.5},  # <1km dupe, should skip
+        {"lat": 52.480, "lon": -1.890, "probability": 0.4},  # Birmingham
+        {"lat": 53.480, "lon": -2.240, "probability": 0.3},  # Manchester
+        {"lat": 55.950, "lon": -3.190, "probability": 0.2},
+        {"lat": 57.150, "lon": -2.110, "probability": 0.1},
+        {"lat": 50.820, "lon": -0.140, "probability": 0.05},  # 6th distinct candidate beyond top 5
     ]
-    ids = intake_mod._register(board, rows, "plonk")
-    assert ids == ["p01", "p02", "p03"]
+    ids = register_consensus_priors(board, {"ok": True, "hotspots": rows}, {})
+    assert ids == ["p01", "p02", "p03", "p04"]
     assert round(board.candidates["p02"].lat, 2) == 52.48
 
 
@@ -309,3 +313,43 @@ def test_reverse_worker_formats_serpapi_hits(tmp_path: Path, monkeypatch) -> Non
     assert res["ok"] is True
     assert res["tags"] == ["Riga (Capital of Latvia)"]
     assert res["hits"][0]["title"] == "Riga Old Town"
+
+
+def test_consensus_priors_and_board_state_sort(tmp_path: Path) -> None:
+    from geo_rails._detective_intake_consensus import register_consensus_priors
+
+    board = Board(tmp_path / "board_cons.json")
+    geoclip_res = {"ok": True, "hotspots": [
+        {"lat": -35.84, "lon": -71.91, "probability": 0.14},  # lone Chile
+        {"lat": 41.89, "lon": -123.97, "probability": 0.03},  # Cascadia neighbor
+    ]}
+    plonk_res = {"ok": True, "hotspots": [
+        {"lat": 47.47, "lon": -120.43, "probability": 0.42},  # Washington cluster
+        {"lat": 49.02, "lon": -116.45, "probability": 0.06},  # BC/WA cluster
+    ]}
+    ids = register_consensus_priors(board, plonk_res, geoclip_res)
+    assert ids[0] == "p01"
+    assert round(board.candidates["p01"].lat, 2) == 47.47
+
+    board.add_candidate("h01", "investigated_close", 47.59, -122.32)
+    board.add_candidate("h02", "investigated_hit", 47.60, -122.33)
+    board.record_evidence("h02", "match_inliers", 14.0, "a.jpg", "match")
+    state = prompt_mod.board_state(board)
+    assert state["active"][0]["id"] == "h02"
+    assert any(row["id"] == "h01" for row in state["active"][:3])
+
+
+def test_run_prior_reuses_turn0_and_never_overwrites_prob(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from geo_rails import _detective_tools_lookup as lookup_mod
+
+    q = tmp_path / "q200.jpg"
+    Image.new("RGB", (200, 200), (110, 120, 130)).save(q, format="JPEG")
+    board = Board(tmp_path / "b_prior.json")
+    board.add_candidate("p01", "geoclip hotspot", 47.47, -120.43, probability_share=0.53)
+    board.record_evidence("p01", "agent", 1.0, str(q), "turn0 geoclip prior")
+    ctx = ToolContext(q, tmp_path, board)
+    res = lookup_mod.run_prior({"image": "query"}, ctx, "geoclip")
+    assert res.ok and res.payload.get("reused_turn0") is True
+    assert board.candidates["p01"].probability_share == 0.53

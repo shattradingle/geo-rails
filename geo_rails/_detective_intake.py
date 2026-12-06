@@ -10,11 +10,14 @@ import logging
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from . import _reverse_serpapi, cues_auto, geoclip, meta, ocr_anchor, plonk
+from ._detective_intake_consensus import register_consensus_priors
 from ._detective_media import MediaInfo
-from ._detective_tools_base import ToolContext, next_id, upsert_candidate
+from ._detective_tools_base import ToolContext
 from ._match_mask import prepare_match_query
 from ._ocr_clues import extract_clues
 from .board import Board
@@ -129,36 +132,13 @@ def _hotspot_rows(result: Any) -> list[dict[str, Any]]:
     ]
 
 
-def _register(board: Board, rows: list[dict[str, Any]], source: str) -> list[str]:
-    from . import geo_math
-
-    ids: list[str] = []
-    chosen: list[tuple[float, float]] = []
-    # RLock: allocate and insert under one lock so PLONK and GeoCLIP cannot
-    # both pick p01 before either writes it.
-    with board.lock:
-        for row in rows:
-            lat, lon = float(row["lat"]), float(row["lon"])
-            if any(geo_math.distance_m(lat, lon, a, b) < 25_000.0 for a, b in chosen):
-                continue
-            label = f"{source} hotspot {lat:.4f},{lon:.4f}"
-            ids.append(upsert_candidate(
-                board, label, lat, lon, f"turn0 {source} prior",
-                next_id(board, "p")))
-            chosen.append((lat, lon))
-            if len(chosen) >= 3:
-                break
-    return ids
-
-
 def _plonk_worker(ctx: ToolContext) -> dict[str, Any]:
     result = plonk.predict_plonk(
         ctx.query_image, num_samples=64, top_k=TOP_HOTSPOTS,
         timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
     )
     rows = _hotspot_rows(result)
-    return {"ok": True, "hotspots": rows,
-            "registered": _register(ctx.board, rows, "plonk")}
+    return {"ok": True, "hotspots": rows}
 
 
 def _geoclip_worker(ctx: ToolContext) -> dict[str, Any]:
@@ -167,8 +147,7 @@ def _geoclip_worker(ctx: ToolContext) -> dict[str, Any]:
         timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
     )
     rows = _hotspot_rows(result)
-    return {"ok": True, "hotspots": rows,
-            "registered": _register(ctx.board, rows, "geoclip")}
+    return {"ok": True, "hotspots": rows}
 
 
 def _mask_worker(ctx: ToolContext) -> dict[str, Any]:
@@ -245,21 +224,23 @@ def _guard(name: str, fn: Any, ctx: ToolContext) -> dict[str, Any]:
 
 
 def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[str, Any]:
-    """Run OCR, cues, PLONK, GeoCLIP, StreetCLIP meta, masking, and conditional Lens."""
+    """Run masking first, then OCR, cues, PLONK, GeoCLIP, StreetCLIP meta, and conditional Lens."""
     logger.debug("turn0 intake for %s with %d board candidates",
                  media.query_image, len(board.candidates))
+    masked = _guard("mask", _mask_worker, ctx)
+    masked_path = masked.get("path") if masked.get("ok") else None
+    prior_ctx = replace(ctx, query_image=Path(masked_path)) if isinstance(masked_path, str) else ctx
     jobs = {
         "ocr": _ocr_worker,
         "cues": _cues_worker,
         "plonk": _plonk_worker,
         "geoclip": _geoclip_worker,
         "meta": _meta_worker,
-        "mask": _mask_worker,
     }
-    order = ("ocr", "cues", "plonk", "geoclip", "meta", "mask")
+    order = ("ocr", "cues", "plonk", "geoclip", "meta")
     reverse_result: dict[str, Any] = {"ok": False, "skipped": True}
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures = {name: pool.submit(_guard, name, jobs[name], ctx)
+        futures = {name: pool.submit(_guard, name, jobs[name], prior_ctx)
                    for name in order}
         ocr = futures["ocr"].result()
         rev_future = (
@@ -270,7 +251,7 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
                    for name in order}
         if rev_future is not None:
             reverse_result = rev_future.result()
-    masked = results["mask"]
+    register_consensus_priors(board, results["plonk"], results["geoclip"])
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
     return {
         "ocr": ocr,
@@ -280,6 +261,6 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "geoclip": results["geoclip"],
         "meta": results["meta"],
         "reverse": reverse_result,
-        "masked_query": masked.get("path") if masked.get("ok") else None,
+        "masked_query": masked_path,
         "mask": masked,
     }

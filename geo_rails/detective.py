@@ -13,6 +13,7 @@ from PIL import Image, ImageDraw
 
 from . import _detective_prompt as prompt
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
+from ._detective_guard import LoopGuard
 from ._detective_intake import run_turn0_intake
 from ._detective_llm import (
     FREE_MODELS,
@@ -67,16 +68,13 @@ def parse_actions(doc: dict[str, Any]) -> list[Action]:
     raw_actions = doc.get("actions")
     if raw_actions is None and doc.get("action") == "actions":
         args = doc.get("args")
-        if isinstance(args, dict) and "actions" in args:
-            raw_actions = args.get("actions")
+        raw_actions = args.get("actions") if isinstance(args, dict) and "actions" in args else (args if isinstance(args, list) else None)
     if raw_actions is None:
         return [parse_action(doc)]
     if not isinstance(raw_actions, list) or not raw_actions:
         raise ValueError("actions must be a non-empty list")
     if len(raw_actions) > MAX_BATCH_ACTIONS:
-        raise ValueError(
-            f"too many actions: {len(raw_actions)} > {MAX_BATCH_ACTIONS}"
-        )
+        raise ValueError(f"too many actions: {len(raw_actions)} > {MAX_BATCH_ACTIONS}")
     thought = doc.get("thought")
     base = thought.strip() if isinstance(thought, str) else ""
     actions: list[Action] = []
@@ -140,26 +138,28 @@ def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
         return ToolResult(action.action, False, {"error": f"{type(exc).__name__}: {exc}"})
 
 
-def _execute(actions: list[Action], ctx: ToolContext) -> list[ToolResult]:
+def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = None) -> list[ToolResult]:
+    def _one(act: Action) -> ToolResult:
+        if guard is not None and (dup := guard.duplicate_reason(act.action, act.args)):
+            return ToolResult(act.action, False, {"error": dup})
+        return _safe_dispatch(act, ctx)
     if len(actions) == 1:
-        return [_safe_dispatch(actions[0], ctx)]
-    # Board methods hold their own lock; _safe_dispatch keeps trace synced on sibling error.
+        return [_one(actions[0])]
     with ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS) as pool:
-        futures = [pool.submit(_safe_dispatch, action, ctx) for action in actions]
-        return [future.result() for future in futures]
+        pre = [(a, guard.duplicate_reason(a.action, a.args) if guard else None) for a in actions]
+        futs = [None if d else pool.submit(_safe_dispatch, a, ctx) for a, d in pre]
+        return [ToolResult(a.action, False, {"error": d}) if d else f.result()
+                for (a, d), f in zip(pre, futs, strict=True)]
 
 
-def _run_turn(session: LlmSession, media: MediaInfo, context: str | None,
-              board: Board, ctx: ToolContext, step: int, max_steps: int,
-              budget: int, history: list[dict[str, Any]],
-              last: dict[str, Any] | None, artifacts: list[str],
-              intake: dict[str, Any] | None = None
+def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board: Board,
+              ctx: ToolContext, step: int, max_steps: int, budget: int,
+              history: list[dict[str, Any]], last: dict[str, Any] | None, artifacts: list[str],
+              intake: dict[str, Any] | None = None, guard: LoopGuard | None = None,
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
-    messages, images = _messages(media, context, board, step, max_steps, history,
-                                 last, artifacts, intake, _no_text_pending(ctx))
-    doc = session.ask_json(messages, images)
-    actions = parse_actions(doc)[:budget]
-    results = _execute(actions, ctx)
+    messages, images = _messages(media, context, board, step, max_steps, history, last, artifacts, intake, _no_text_pending(ctx))
+    actions = parse_actions(session.ask_json(messages, images))[:budget]
+    results = _execute(actions, ctx, guard)
     return actions, results, [result.to_dict() for result in results]
 
 
@@ -254,8 +254,7 @@ def _run_loop(
     history: list[dict[str, Any]] = []
     last: dict[str, Any] | None = None
     artifacts: list[str] = []
-    llm_error, escalated = "", False
-    schema_streak = 0
+    llm_error, escalated, schema_streak, guard = "", False, 0, LoopGuard()
     for step in range(max_steps):
         if len(trace) >= max_steps:
             break
@@ -265,7 +264,7 @@ def _run_loop(
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
-                max_steps - len(trace), history, last, artifacts, intake)
+                max_steps - len(trace), history, last, artifacts, intake, guard)
         except LlmError as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -283,12 +282,10 @@ def _run_loop(
             continue
         schema_streak = 0
         for action, result, payload in zip(actions, results, payloads, strict=True):
-            trace.append({"step": step, "thought": action.thought,
-                          "action": action.action, "args": action.args,
-                          "ok": result.ok, "result": payload})
-            history.append({"step": step, "action": action.action,
-                            "ok": result.ok, "thought": action.thought})
-        last = prompt.compact_result(payloads[-1])
+            trace.append({"step": step, "thought": action.thought, "action": action.action,
+                          "args": action.args, "ok": result.ok, "result": payload})
+            history.append({"step": step, "action": action.action, "ok": result.ok, "thought": action.thought})
+        last = guard.observe(actions[-1].action, prompt.compact_result(payloads[-1]))
         artifacts.extend(result.artifacts[-1] for result in results if result.artifacts)
         board.save()
         if any(action.action == "finish" for action in actions):

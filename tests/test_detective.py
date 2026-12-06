@@ -714,3 +714,30 @@ def test_parse_action_json_string_args_and_schema_recovery(
     )
     assert "error" not in payload
     assert [e["action"] for e in payload["trace"]] == ["_schema_error", "crop", "finish"]
+
+
+def test_loop_guard_dedupes_search_and_flags_thrash(
+    tmp_path: Path, photo: Path, settings: LlmSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def count_dispatch(name: str, args: dict, ctx: ToolContext) -> ToolResult:
+        calls.append(f"{name}:{args.get('query', '')}")
+        return ToolResult(name, True, {"ok": True, "results": []})
+
+    monkeypatch.setattr(detective, "dispatch", count_dispatch)
+    turns = iter([
+        action("web_search", query="foo"),
+        action("web_search", query="foo"),
+        action("web_search", query="bar"),
+        action("web_search", query="baz"),
+        action("finish", proposed_tier="ABSTAIN"),
+    ])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "thrash"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=6,
+    )
+    assert calls == ["web_search:foo", "web_search:bar", "web_search:baz", "finish:"]
+    assert payload["trace"][1]["ok"] is False
+    assert "Duplicate web_search" in payload["trace"][1]["result"]["error"]

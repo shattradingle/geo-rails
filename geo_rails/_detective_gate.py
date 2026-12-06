@@ -68,7 +68,7 @@ def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, st
             continue
         decision = str(result.get("decision") or "")
         artifact = result.get("artifact_image")
-        if inliers >= 25 or (decision == "LOCK" and inliers >= 12):
+        if inliers >= 25 or (decision in {"LOCK", "CONFIRMED"} and inliers >= 12):
             return True, str(artifact) if artifact else None
     return False, None
 

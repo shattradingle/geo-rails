@@ -323,17 +323,28 @@ def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:
                 "use full 'query' or a >=160px near-square crop"
             ),
         })
+    if source.resolve() == ctx.query_image.resolve():
+        cached_rows = [
+            {"lat": c.lat, "lon": c.lon, "probability": c.probability_share, "candidate_id": c.id}
+            for c in ctx.board.candidates.values()
+            if c.id.startswith("p") and any(f"turn0 {action}" in str(e).lower() for e in c.evidence)
+        ]
+        if cached_rows:
+            return ToolResult(action, True, {
+                "image": str(source), "hotspots": cached_rows, "reused_turn0": True,
+                "hint": "Turn-0 priors already on board; verify candidates with street + match instead."})
     if action == "plonk":
         from . import plonk
-        result = plonk.predict_plonk(source, num_samples=args.num_samples,
-                                     top_k=args.top_k, timeout=ctx.timeout)
+        result = plonk.predict_plonk(source, num_samples=args.num_samples, top_k=args.top_k, timeout=ctx.timeout)
     else:
         from . import geoclip
         result = geoclip.predict_geoclip(source, args.top_k, timeout=ctx.timeout)
     hotspots = result.to_dict().get("hotspots", [])
     for spot in hotspots[:3]:
-        upsert_candidate(ctx.board, f"{action} hotspot {spot['lat']:.4f},{spot['lon']:.4f}",
-                         float(spot["lat"]), float(spot["lon"]), f"{action} prior",
-                         next_id(ctx.board, "p"))
-    return ToolResult(action, bool(hotspots), {"image": str(source),
-                                                "hotspots": hotspots})
+        cid = upsert_candidate(
+            ctx.board, f"{action} hotspot {spot['lat']:.4f},{spot['lon']:.4f}",
+            float(spot["lat"]), float(spot["lon"]), f"{action} prior", next_id(ctx.board, "p"))
+        if cid in ctx.board.candidates:
+            prob = min(0.25, max(0.01, float(spot.get("probability") or 0.1)))
+            ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, prob)
+    return ToolResult(action, bool(hotspots), {"image": str(source), "hotspots": hotspots})

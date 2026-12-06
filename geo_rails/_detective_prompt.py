@@ -238,6 +238,16 @@ def initial_text(context: str | None, media: dict[str, Any],
 
 def board_state(board: Board) -> dict[str, Any]:
     active = [c for c in board.candidates.values() if c.status != "excluded"]
+    active.sort(
+        key=lambda c: (
+            c.status == "confirmed",
+            c.inliers,
+            c.vpr_sim,
+            not c.id.startswith("p"),
+            c.probability_share,
+        ),
+        reverse=True,
+    )
     excluded = [c for c in board.candidates.values() if c.status == "excluded"]
     return {
         "active": [

@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import _spot_snap_beam as beam
 from . import geo_math, street_api
 from ._street_render import stage_views
 from .board import Candidate
@@ -229,66 +230,6 @@ def _miss_m(run: Stage2Pass) -> float:
     )
 
 
-def _beam_candidates(run: Stage2Pass) -> list[Candidate]:
-    """Return up to 3 distinct investigated alternatives when the top candidate failed to snap."""
-    if not run.trace:
-        return []
-    alts: list[Candidate] = []
-    for cand in run.board.candidates.values():
-        if cand.id == run.cand.id or cand.status == "excluded":
-            continue
-        non_prior = any("turn0" not in str(ev).lower() for ev in cand.evidence)
-        if cand.id.startswith("p") and not non_prior and cand.vpr_sim < 0.40 and cand.inliers <= 0:
-            continue
-        dist = geo_math.distance_m(run.cand.lat, run.cand.lon, cand.lat, cand.lon)
-        if not math.isfinite(dist) or dist < 250.0:
-            continue
-        alts.append(cand)
-    alts.sort(key=lambda c: (not c.id.startswith("p"), c.inliers, c.vpr_sim, c.probability_share), reverse=True)
-    return alts[:3]
-
-
-def _beam_attempt(
-    run: Stage2Pass, hooks: Stage2Hooks,
-) -> tuple[dict[str, Any] | None, int]:
-    """Check up to 3 alternative investigated board hypotheses via tight 3-point crosses."""
-    extra_views = 0
-    fetcher = run.fetch_fn or default_fetch
-    try:
-        budget = bounded_timeout(run.timeout)
-    except ValueError:
-        return None, 0
-    for alt in _beam_candidates(run):
-        if not (math.isfinite(alt.lat) and math.isfinite(alt.lon)):
-            continue
-        probes = [
-            (alt.lat, alt.lon),
-            geo_math.step_along_bearing(alt.lat, alt.lon, 0.0, PROBE_RADIUS_M),
-            geo_math.step_along_bearing(alt.lat, alt.lon, 180.0, PROBE_RADIUS_M),
-        ]
-        try:
-            views = hooks.collect_views(
-                probes, run.out_dir, HEADINGS, 65.0, fetcher, run.seen_panos, run.seen_coords,
-            )
-        except (OSError, ValueError, RuntimeError, street_api.StreetApiError):
-            continue
-        extra_views += len(views)
-        if not views:
-            continue
-        try:
-            winners = hooks.rank_winners(run.query, views, budget, run.rank_fn, 1)
-        except (OSError, ValueError, RuntimeError, LookupError):
-            continue
-        if winners and hooks.should_snap(alt, winners[0]):
-            result = hooks.apply_snap(
-                run.board, run.trace, alt, run.query, winners[0],
-                run.total_views + extra_views,
-            )
-            result["stage"] = "beam"
-            return result, extra_views
-    return None, extra_views
-
-
 def retry_or_below(run: Stage2Pass, hooks: Stage2Hooks) -> dict[str, Any]:
     """Run the widened pass, bounded beam fallback, then return snapped or below-threshold."""
     vlm = run.vlm_fn
@@ -298,7 +239,7 @@ def retry_or_below(run: Stage2Pass, hooks: Stage2Hooks) -> dict[str, Any]:
     result, extra = attempt(widened, hooks)
     if result is not None:
         return result
-    beam_res, beam_extra = _beam_attempt(run, hooks)
+    beam_res, beam_extra = beam.beam_fallback(replace(run, total_views=run.total_views + extra), hooks)
     if beam_res is not None:
         return beam_res
     return below_threshold(run.winner, run.total_views + extra + beam_extra)
