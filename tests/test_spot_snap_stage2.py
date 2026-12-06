@@ -205,3 +205,34 @@ def test_stage2_default_fetch_uses_free_sources_and_strict_bounds(
     for bad_timeout in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             stage2.bounded_timeout(bad_timeout)
+
+
+def test_beam_fallback_snaps_secondary_hypothesis(tmp_path: Path) -> None:
+    query = _jpg(tmp_path / "q_beam.jpg")
+    board = Board(tmp_path / "board_beam.json")
+    board.add_candidate("h01", "primary_miss", 51.5000, -0.1000)
+    board.add_candidate("h02", "alt_hit", 51.5100, -0.1000)
+
+    def fetch(lat, lon, out_dir, headings, radius_m, seq):
+        tag = "alt" if lat > 51.505 else "miss"
+        path = _jpg(out_dir / f"{tag}_{seq}.jpg")
+        return [{"status": "ok", "path": str(path), "lat": lat, "lon": lon,
+                 "heading": 0.0, "panoid": f"{tag}_{seq}"}]
+
+    def rank(_q, paths, timeout=20.0):
+        if any("alt_" in p for p in paths):
+            return [{"path": paths[0], "inliers": 18, "dinov2_sim": 0.62,
+                     "combined_score": 0.85, "decision": "LOCK"}]
+        return [{"path": paths[0], "inliers": 2, "dinov2_sim": 0.12,
+                 "combined_score": 0.15, "decision": "ABSTAIN"}]
+
+    ctx = ToolContext(query, tmp_path, board, timeout=5.0)
+    trace = [{"step": 0, "action": "crop", "args": {}, "ok": True, "result": {"ok": True}}]
+    res = snap_mod.maybe_spot_snap(
+        board, trace, ctx, "h01", RING,
+        fetch_fn=fetch, stage2_fetch_fn=lambda *_a: [], rank_fn=rank, vlm_fn=lambda *_a: None,
+    )
+    assert res["snapped"] is True
+    assert res["candidate_id"] == "h02"
+    assert res["stage"] == "beam"
+    assert res["locked"] is True

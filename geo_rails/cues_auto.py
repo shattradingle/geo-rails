@@ -21,6 +21,7 @@ from ._zeroshot import ZeroShotError, score_prompts, validate_scores
 HIGH_SCORE = 0.72
 HIGH_MARGIN = 0.18
 MEDIUM_SCORE = 0.45
+MEDIUM_MARGIN = 0.08
 SOFT_WEIGHT = 0.5
 Scorer = Callable[[Path, Sequence[str]], Sequence[float]]
 
@@ -182,7 +183,7 @@ def _detections(
         score, crop = ranked[0][1]
         second = ranked[1][1][0] if len(ranked) > 1 else 0.0
         margin = max(score - second, 0.0)
-        if score < MEDIUM_SCORE or margin <= 0.0:
+        if score < MEDIUM_SCORE or margin < MEDIUM_MARGIN:
             continue
         is_soft = trait in SOFT_TRAITS
         detection = Detection(

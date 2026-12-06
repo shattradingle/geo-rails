@@ -10,10 +10,11 @@ def book():
     return meta.load_meta()
 
 
-def test_rulebook_has_twenty_six_countries_and_cities(book):
-    assert len(book.countries) == 26
+def test_rulebook_has_expanded_countries_and_cities(book):
+    assert len(book.countries) == 42
     assert "United Kingdom" in book.countries and "Brazil" in book.countries
     assert "Lithuania" in book.countries and "Chile" in book.countries
+    assert "Iceland" in book.countries and "Taiwan" in book.countries
     assert all(5 <= len(cities) <= 8 for cities in book.cities.values())
     assert book.london["driving_side"] == ("left",)
     assert "furniture_meta.json" in str(meta.DATA_PATH)
@@ -51,7 +52,9 @@ def test_filter_driving_side_keeps_left_hand_countries(book):
         "Australia",
         "Ireland",
         "Japan",
+        "New Zealand",
         "South Africa",
+        "Thailand",
         "United Kingdom",
     )
     eliminated = {item.country: item.reasons for item in result.eliminated}

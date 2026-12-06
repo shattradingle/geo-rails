@@ -38,13 +38,30 @@ def _blank_jpg(path: Path) -> Path:
 
 def test_expanded_meta_covers_baltics_nordics_and_south_america() -> None:
     book = meta.load_meta()
-    assert len(book.countries) == 26
+    assert len(book.countries) == 42
     for country in ("Lithuania", "Latvia", "Estonia", "Finland", "Norway",
-                    "Czechia", "Hungary", "Romania", "Austria", "Chile", "Argentina"):
+                    "Czechia", "Hungary", "Romania", "Austria", "Chile", "Argentina",
+                    "Iceland", "Taiwan", "Mexico", "New Zealand", "Thailand"):
         assert country in book.countries
         assert 5 <= len(book.cities[country]) <= 8
     left = meta.filter_regions(["driving_side=left"], book)
-    assert left.surviving == ("Australia", "Ireland", "Japan", "South Africa", "United Kingdom")
+    assert left.surviving == (
+        "Australia", "Ireland", "Japan", "New Zealand", "South Africa", "Thailand", "United Kingdom",
+    )
+
+
+def test_register_dedupes_within_25km_and_keeps_top3(tmp_path: Path) -> None:
+    board = Board(tmp_path / "board_reg.json")
+    rows = [
+        {"lat": 51.500, "lon": -0.100},
+        {"lat": 51.505, "lon": -0.102},  # <1km dupe, should skip
+        {"lat": 52.480, "lon": -1.890},  # Birmingham
+        {"lat": 53.480, "lon": -2.240},  # Manchester
+        {"lat": 55.950, "lon": -3.190},  # 4th distant city, capped at 3
+    ]
+    ids = intake_mod._register(board, rows, "plonk")
+    assert ids == ["p01", "p02", "p03"]
+    assert round(board.candidates["p02"].lat, 2) == 52.48
 
 
 def test_auto_reverse_triggers_only_on_weak_ocr_and_key(monkeypatch) -> None:

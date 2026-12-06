@@ -236,6 +236,150 @@
       "plates": ["long_white_front_rear"],
       "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
       "architecture": ["painted_stucco", "red_tile_roof", "plaster_facade"]
+    },
+    "Iceland": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["wooden_telegraph", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_priority", "blue_direction", "red_triangle_warning"],
+      "architecture": ["corrugated_iron_roof", "snow_roof", "plaster_facade"]
+    },
+    "Taiwan": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre", "yellow_kerb"],
+      "bollards": ["concrete", "steel_black"],
+      "poles": ["concrete_round", "steel_tube"],
+      "plates": ["short_wide_white"],
+      "signage": ["green_direction", "red_stop_octagon", "white_circle_speed"],
+      "architecture": ["concrete_apartment", "tiled_roof", "security_wall"]
+    },
+    "Switzerland": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["black_white_striped", "white_red_reflector"],
+      "poles": ["wooden_telegraph", "concrete_square"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_tile_roof", "snow_roof", "shuttered_windows"]
+    },
+    "Belgium": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "red_cycle_lane"],
+      "bollards": ["concrete", "white_red_reflector"],
+      "poles": ["concrete_square", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["brick_rowhouse", "red_tile_roof", "shuttered_windows"]
+    },
+    "Denmark": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["steel_tube", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["brick_rowhouse", "red_tile_roof", "large_windows"]
+    },
+    "Portugal": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_square", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["red_tile_roof", "whitewashed_wall", "tiled_roof"]
+    },
+    "Greece": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["wooden_telegraph", "concrete_round"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["whitewashed_wall", "concrete_apartment", "red_tile_roof"]
+    },
+    "South Korea": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["steel_black", "concrete"],
+      "poles": ["concrete_round", "steel_tube"],
+      "plates": ["short_wide_white"],
+      "signage": ["green_direction", "blue_direction", "white_circle_speed"],
+      "architecture": ["concrete_apartment", "tiled_roof", "plaster_facade"]
+    },
+    "Thailand": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre", "yellow_kerb"],
+      "bollards": ["black_white_striped", "concrete"],
+      "poles": ["concrete_square", "concrete_round"],
+      "plates": ["short_wide_white"],
+      "signage": ["yellow_diamond_warning", "green_direction", "blue_direction"],
+      "architecture": ["concrete_apartment", "tiled_roof", "corrugated_iron_roof"]
+    },
+    "Mexico": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "steel_black"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["wide_short_colourful"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["painted_stucco", "concrete_apartment", "red_tile_roof"]
+    },
+    "New Zealand": {
+      "driving_side": "left",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["wooden_telegraph", "concrete_square"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["yellow_diamond_warning", "green_direction", "white_circle_speed"],
+      "architecture": ["weatherboard", "corrugated_iron_roof", "brick_veranda"]
+    },
+    "Colombia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "steel_black"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["wide_short_colourful"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["painted_stucco", "brick_rowhouse", "red_tile_roof"]
+    },
+    "Peru": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge", "yellow_centre"],
+      "bollards": ["concrete", "black_white_striped"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["short_wide_white"],
+      "signage": ["yellow_diamond_warning", "green_direction", "red_stop_octagon"],
+      "architecture": ["painted_stucco", "concrete_apartment", "corrugated_iron_roof"]
+    },
+    "Croatia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["wooden_telegraph", "concrete_round"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["red_tile_roof", "plaster_facade", "stucco_ochre"]
+    },
+    "Turkey": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_round", "steel_tube"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "white_circle_speed"],
+      "architecture": ["concrete_apartment", "red_tile_roof", "plaster_facade"]
+    },
+    "Russia": {
+      "driving_side": "right",
+      "road_lines": ["white_centre", "white_edge"],
+      "bollards": ["white_red_reflector", "concrete"],
+      "poles": ["concrete_round", "wooden_telegraph"],
+      "plates": ["long_white_front_rear"],
+      "signage": ["red_triangle_warning", "blue_direction", "yellow_diamond_priority"],
+      "architecture": ["panel_apartment", "wooden_rural_house", "snow_roof"]
     }
   },
   "country_cities": {
@@ -264,7 +408,23 @@
     "Romania": ["Bucharest", "Cluj-Napoca", "Timisoara", "Iasi", "Brasov", "Constanta"],
     "Austria": ["Vienna", "Graz", "Linz", "Salzburg", "Innsbruck"],
     "Chile": ["Santiago", "Valparaiso", "Concepcion", "Antofagasta", "La Serena", "Temuco"],
-    "Argentina": ["Buenos Aires", "Cordoba", "Rosario", "Mendoza", "La Plata", "Salta"]
+    "Argentina": ["Buenos Aires", "Cordoba", "Rosario", "Mendoza", "La Plata", "Salta"],
+    "Iceland": ["Reykjavik", "Akureyri", "Kopavogur", "Hafnarfjordur", "Selfoss"],
+    "Taiwan": ["Taipei", "Taichung", "Kaohsiung", "Tainan", "Hsinchu", "Taoyuan"],
+    "Switzerland": ["Zurich", "Geneva", "Basel", "Bern", "Lausanne", "Lucerne"],
+    "Belgium": ["Brussels", "Antwerp", "Ghent", "Bruges", "Liege", "Leuven"],
+    "Denmark": ["Copenhagen", "Aarhus", "Odense", "Aalborg", "Esbjerg"],
+    "Portugal": ["Lisbon", "Porto", "Braga", "Coimbra", "Faro"],
+    "Greece": ["Athens", "Thessaloniki", "Patras", "Heraklion", "Larissa"],
+    "South Korea": ["Seoul", "Busan", "Incheon", "Daegu", "Daejeon", "Gwangju"],
+    "Thailand": ["Bangkok", "Chiang Mai", "Phuket", "Pattaya", "Khon Kaen"],
+    "Mexico": ["Mexico City", "Guadalajara", "Monterrey", "Puebla", "Cancun", "Merida"],
+    "New Zealand": ["Auckland", "Wellington", "Christchurch", "Hamilton", "Dunedin"],
+    "Colombia": ["Bogota", "Medellin", "Cali", "Barranquilla", "Cartagena"],
+    "Peru": ["Lima", "Cusco", "Arequipa", "Trujillo", "Piura"],
+    "Croatia": ["Zagreb", "Split", "Rijeka", "Osijek", "Zadar"],
+    "Turkey": ["Istanbul", "Ankara", "Izmir", "Antalya", "Bursa"],
+    "Russia": ["Moscow", "Saint Petersburg", "Novosibirsk", "Yekaterinburg", "Kazan"]
   },
   "london": {
     "driving_side": "left",

@@ -130,15 +130,24 @@ def _hotspot_rows(result: Any) -> list[dict[str, Any]]:
 
 
 def _register(board: Board, rows: list[dict[str, Any]], source: str) -> list[str]:
+    from . import geo_math
+
     ids: list[str] = []
+    chosen: list[tuple[float, float]] = []
     # RLock: allocate and insert under one lock so PLONK and GeoCLIP cannot
     # both pick p01 before either writes it.
     with board.lock:
-        for row in rows[:2]:
-            label = f"{source} hotspot {row['lat']:.4f},{row['lon']:.4f}"
+        for row in rows:
+            lat, lon = float(row["lat"]), float(row["lon"])
+            if any(geo_math.distance_m(lat, lon, a, b) < 25_000.0 for a, b in chosen):
+                continue
+            label = f"{source} hotspot {lat:.4f},{lon:.4f}"
             ids.append(upsert_candidate(
-                board, label, row["lat"], row["lon"], f"turn0 {source} prior",
+                board, label, lat, lon, f"turn0 {source} prior",
                 next_id(board, "p")))
+            chosen.append((lat, lon))
+            if len(chosen) >= 3:
+                break
     return ids
 
 
