@@ -236,3 +236,31 @@ def test_beam_fallback_snaps_secondary_hypothesis(tmp_path: Path) -> None:
     assert res["candidate_id"] == "h02"
     assert res["stage"] == "beam"
     assert res["locked"] is True
+
+
+def test_no_coverage_on_primary_runs_beam_fallback_and_confirmed_locks(tmp_path: Path) -> None:
+    query = _jpg(tmp_path / "q_nocov.jpg")
+    board = Board(tmp_path / "board_nocov.json")
+    board.add_candidate("h01", "rural_gap", 51.5000, -0.1000)
+    board.add_candidate("h02", "street_hit", 51.5200, -0.1000)
+
+    def fetch(lat, lon, out_dir, headings, radius_m, seq):
+        if lat < 51.51:
+            return []  # primary has zero street coverage
+        path = _jpg(out_dir / f"cov_{seq}.jpg")
+        return [{"status": "ok", "path": str(path), "lat": lat, "lon": lon,
+                 "heading": 0.0, "panoid": f"cov_{seq}"}]
+
+    def rank(_q, paths, timeout=20.0):
+        return [{"path": paths[0], "inliers": 30, "dinov2_sim": 0.72,
+                 "combined_score": 0.88, "decision": "STRONG"}]
+
+    ctx = ToolContext(query, tmp_path, board, timeout=5.0)
+    trace = [{"step": 0, "action": "crop", "args": {}, "ok": True, "result": {"ok": True}}]
+    res = snap_mod.maybe_spot_snap(
+        board, trace, ctx, "h01", RING,
+        fetch_fn=fetch, stage2_fetch_fn=lambda *_a: [], rank_fn=rank, vlm_fn=lambda *_a: None,
+    )
+    assert res["snapped"] is True
+    assert res["candidate_id"] == "h02"
+    assert res["locked"] is True

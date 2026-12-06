@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import _spot_snap_beam as snap_beam
 from . import _spot_snap_stage2 as stage2
 from . import geo_math, match, street_api
 from ._detective_gate import CONFIRMED, enforce_proof_gate
@@ -59,7 +60,7 @@ class SnapWinner:
 
     @property
     def rank_key(self) -> tuple[bool, int, float, float]:
-        return (self.decision == "LOCK", self.inliers, self.vpr_sim, self.score)
+        return (self.decision in {"LOCK", "CONFIRMED"}, self.inliers, self.vpr_sim, self.score)
 
 
 def _eligible(cand: Candidate) -> bool:
@@ -199,7 +200,7 @@ def _should_snap(cand: Candidate, winner: SnapWinner) -> bool:
         return False
     if winner.decision == "ABSTAIN":
         return False
-    if winner.decision in {"LOCK", "STRONG"} and winner.inliers >= 12:
+    if winner.decision in {"LOCK", "STRONG", "CONFIRMED"} and winner.inliers >= 12:
         return True
     return (
         winner.decision == "PLAUSIBLE"
@@ -267,7 +268,7 @@ def _apply_snap(
             "lon": winner.view.lon,
         },
     })
-    locked = winner.decision == "LOCK" and winner.inliers >= 12
+    locked = winner.inliers >= 25 or (winner.decision in {"LOCK", "CONFIRMED"} and winner.inliers >= 12)
     return {
         "ran": True, "snapped": True, "candidate_id": cand.id,
         "views": total_views, "shift_m": round(shift_m, 1),
@@ -297,7 +298,7 @@ def maybe_spot_snap(
     cand = board.candidates.get(cand_id) if isinstance(cand_id, str) else None
     if cand is None:
         return {"ran": False, "snapped": False, "reason": "no_candidate"}
-    if not _eligible(cand):
+    if not trace and not _eligible(cand):
         return {"ran": False, "snapped": False, "reason": "uninvestigated_prior"}
 
     fetcher = fetch_fn or _default_fetch
@@ -307,40 +308,30 @@ def maybe_spot_snap(
     seen_panos: set[str] = set()
     seen_coords: list[tuple[float, float]] = []
 
-    probes = [(cand.lat, cand.lon)] + [
-        geo_math.step_along_bearing(cand.lat, cand.lon, b, RING_RADIUS_M)
-        for b in RING_BEARINGS
-    ]
-    views = _collect_views(
-        probes, out_dir, RING_HEADINGS, RING_FETCH_RADIUS_M,
-        fetcher, seen_panos, seen_coords,
-    )
+    probes = [(cand.lat, cand.lon)] + [geo_math.step_along_bearing(cand.lat, cand.lon, b, RING_RADIUS_M) for b in RING_BEARINGS]
+    hooks = stage2.Stage2Hooks(_collect_views, _rank_winners, _should_snap, _apply_snap)
+    def _empty(n: int) -> stage2.Stage2Pass:
+        w = SnapWinner(SnapView(str(query), cand.lat, cand.lon, 0.0, None), 0, 0.0, 0.0, "ABSTAIN")
+        return stage2.Stage2Pass(board, trace, cand, w, query, out_dir, ctx.timeout, n, fetcher, stage2_fetch_fn, ranker, vlm_fn, seen_panos, seen_coords)
+    views = _collect_views(probes, out_dir, RING_HEADINGS, RING_FETCH_RADIUS_M, fetcher, seen_panos, seen_coords)
     if not views:
-        return {"ran": True, "snapped": False, "reason": "no_street_coverage", "views": 0}
+        return snap_beam.beam_or_reason(_empty(0), hooks, "no_street_coverage")
     try:
         winner = _rank_views(query, views, ctx.timeout, ranker)
     except (OSError, ValueError, RuntimeError, LookupError) as exc:
         logger.warning("spot_snap rank failed: %s: %s", type(exc).__name__, exc)
         return {"ran": True, "snapped": False, "reason": f"rank_error: {type(exc).__name__}"}
     if winner is None:
-        return {"ran": True, "snapped": False, "reason": "empty_ranking", "views": len(views)}
-
+        return snap_beam.beam_or_reason(_empty(len(views)), hooks, "empty_ranking")
     total_views = len(views)
-    promising = (winner.inliers >= 6 or winner.vpr_sim >= 0.50) and winner.decision != "LOCK" and winner.inliers < 25
-    if promising:
-        winner, micro_count = _run_micro_step(
-            query, winner, out_dir, ctx.timeout, fetcher, ranker, seen_panos, seen_coords,
-        )
+    if (winner.inliers >= 6 or winner.vpr_sim >= 0.50) and winner.decision not in {"LOCK", "CONFIRMED"} and winner.inliers < 25:
+        winner, micro_count = _run_micro_step(query, winner, out_dir, ctx.timeout, fetcher, ranker, seen_panos, seen_coords)
         total_views += micro_count
-
+    winner, total_views = snap_beam.maybe_zoom_lock(
+        winner, total_views, query, out_dir, ctx.timeout, _parse_snap_row, ranker, _rank_winners, fetch_fn is None)
     if not _should_snap(cand, winner):
-        return stage2.retry_or_below(
-            stage2.Stage2Pass(
-                board, trace, cand, winner, query, out_dir, ctx.timeout,
-                total_views, fetch_fn=fetch_fn, stage2_fetch_fn=stage2_fetch_fn,
-                rank_fn=ranker, vlm_fn=vlm_fn,
-                seen_panos=seen_panos, seen_coords=seen_coords,
-            ),
-            stage2.Stage2Hooks(_collect_views, _rank_winners, _should_snap, _apply_snap),
-        )
+        return stage2.retry_or_below(stage2.Stage2Pass(
+            board, trace, cand, winner, query, out_dir, ctx.timeout, total_views,
+            fetch_fn=fetch_fn, stage2_fetch_fn=stage2_fetch_fn, rank_fn=ranker,
+            vlm_fn=vlm_fn, seen_panos=seen_panos, seen_coords=seen_coords), hooks)
     return _apply_snap(board, trace, cand, query, winner, total_views)
