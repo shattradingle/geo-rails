@@ -299,6 +299,22 @@ def fetch_kartaview_views(session: requests.Session, lat: float, lon: float, out
         return []
     photos.sort(key=lambda p: distance_m(lat, lon, p.lat, p.lon))
     return _pick_flat_views(session, "kartaview", lat, lon, out_dir, headings, photos, sanitize_id=True)
+def _dispatch_source(source: str, http: requests.Session, lat: float, lon: float, root: Path, bearings: list[float], radius_m: float, lens: dict[str, float]) -> list[dict[str, Any]]:
+    if source in {"lookaround", "geograph", "commons"}:
+        from . import offstreet
+        if source == "lookaround":
+            return offstreet.fetch_lookaround_views(lat, lon, root, headings=bearings, radius_m=radius_m, **lens)
+        if source == "geograph":
+            return offstreet.fetch_geograph_views(lat, lon, root, radius_m=radius_m, max_views=len(bearings), session=http)
+        return offstreet.fetch_commons_geo_views(lat, lon, root, radius_m=radius_m, max_views=len(bearings), session=http)
+    fetchers = {"gsv": fetch_gsv_views, "panoramax": fetch_panoramax_views, "kartaview": fetch_kartaview_views}
+    fetcher = fetchers.get(source)
+    if fetcher is None:
+        raise ValueError(f"unknown street view source: {source}")
+    views = fetcher(http, lat, lon, root, bearings, radius_m, **lens) if (lens and source != "kartaview") else fetcher(http, lat, lon, root, bearings, radius_m)
+    return [asdict(view) for view in views]
+
+
 def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
     """Try sources in order and return the first one that yields usable views."""
     _validate(lat, lon, radius_m)
@@ -313,21 +329,15 @@ def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], 
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     http = session or requests.Session()
-    fetchers = {"gsv": fetch_gsv_views, "panoramax": fetch_panoramax_views, "kartaview": fetch_kartaview_views}
     for source in sources:
-        fetcher = fetchers.get(source)
-        if fetcher is None:
+        if source not in {"gsv", "panoramax", "kartaview", "lookaround", "geograph", "commons"}:
             raise ValueError(f"unknown street view source: {source}")
         try:
-            # KartaView is flat imagery and has no lens knobs.
-            if lens and source != "kartaview":
-                views = fetcher(http, lat, lon, root, bearings, radius_m, **lens)
-            else:
-                views = fetcher(http, lat, lon, root, bearings, radius_m)
-        except (requests.RequestException, ValueError, StreetApiError) as exc:
+            got = _dispatch_source(source, http, lat, lon, root, bearings, radius_m, lens)
+        except (requests.RequestException, ValueError, StreetApiError, OSError) as exc:
             if source == sources[-1]:
                 raise StreetApiError(f"{source} failed: {exc}") from exc
             continue
-        if views:
-            return [asdict(view) for view in views]
+        if got:
+            return got
     return []

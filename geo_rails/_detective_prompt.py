@@ -31,6 +31,10 @@ TOOLS = {
     "sun": '{"lat":54.6,"lon":25.2,"timestamp_utc":"2024-06-01T12:00:00Z"}',
     "street": '{"lat":54.6,"lon":25.2,"radius_m":120,"max_views":6}',
     "street_walk": '{"lat":54.6,"lon":25.2,"bearing_deg":90,"steps":3,"step_m":30}',
+    "offstreet": '{"lat":51.51,"lon":-0.128,"radius_m":200,"pitch":-12,"sources":["lookaround","geograph","commons","wikidata"]}',
+    "planning_photos": '{"lat":51.51,"lon":-0.128,"radius_m":250,"keywords":["rear","courtyard","elevation"]}',
+    "structural_narrow": '{"lat":51.51,"lon":-0.128,"radius_m":350,"keywords":["red brick","cornice"],"asset_ref":"...","pin_top":3}',
+    "oblique_aerial": '{"lat":51.51,"lon":-0.128,"zoom":19}',
     "match": '{"query_image":"query","candidate_id":"h01"}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
     "triangulate": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2},{"name":"hall","px":300,"py":410,"lat":54.61,"lon":25.19}]}',
@@ -77,6 +81,11 @@ Rules:
   walking and call finish CONFIRMED with that candidate_id.
 - Off-road vista with 2-3 landmark bearings: call triangulate, then sat_grid on the
   returned point. A 2-3 ray fix can never grant CONFIRMED on its own.
+- Off-street / courtyard wall: when street returns empty or skips pedestrian alleys,
+  mews, or rear service yards, use offstreet (Apple Look Around backpacks, Geograph,
+  Commons, Wikidata), planning_photos (UK council rear-elevation PDFs), oblique_aerial
+  (z19/Bird's Eye courtyards), or structural_narrow (NHLE fabric + OSM courtyards +
+  lamppost/post-box asset refs) before giving up on the area.
 - Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
   exhausted, call finish instead of burning remaining steps.
 - CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
@@ -299,6 +308,7 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
         "engines", "tier", "solved", "check", "count", "hint", "next_hint",
         "candidate_id", "lat", "lon", "escalated", "stage1_inliers",
         "escalation_note", "confirm_ready", "proposed_tier", "reused_cache",
+        "errors", "applications_checked", "pinned_ids", "mode", "earth_3d_url",
     )
     trimmed = {key: result[key] for key in keep if key in result}
     trimmed["artifact_image"] = result.get("artifact_image")
