@@ -83,6 +83,9 @@ def extract_wiki_coords(hits: Any, limit: int = 2) -> list[dict[str, Any]]:
             continue
         seen.add(key)
         title = str(hit.get("title") or "Wikimedia geotag").strip()
+        if not title.startswith("File:") and "," not in title and len(title.split()) < 2:
+            # Skip broad single-word country/island entity articles like "Sardinia".
+            continue
         found.append({"title": title, "lat": lat, "lon": lon})
         if len(found) >= limit:
             break

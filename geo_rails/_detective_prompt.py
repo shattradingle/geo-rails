@@ -278,6 +278,7 @@ def turn_text(
     history: Sequence[dict[str, Any]],
     last_result: dict[str, Any] | None,
     no_text_pending: bool = False,
+    blocked_tools: Sequence[str] = (),
 ) -> str:
     payload = {
         "turn": step,
@@ -286,6 +287,8 @@ def turn_text(
         "recent_actions": list(history[-3:]),
         "last_tool_result": last_result,
     }
+    if blocked_tools:
+        payload["do_not_call_exhausted"] = list(blocked_tools)
     text = (
         "Continue the investigation. Current state JSON:\n"
         + json.dumps(payload, default=str)[:8000]
@@ -296,6 +299,8 @@ def turn_text(
             "\nNO-TEXT GATE STILL ACTIVE: call sun or overpass_intersect before "
             "sat_grid; OCR on the query found no text."
         )
+    if blocked_tools:
+        text += f"\nEXHAUSTED (do NOT call): {', '.join(blocked_tools)}."
     return text
 
 

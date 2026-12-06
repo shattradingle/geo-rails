@@ -73,6 +73,7 @@ class ToolContext:
     reverse_cache: dict[str, dict[str, Any]] = field(default_factory=dict)
     preferred_countries: frozenset[str] = field(default_factory=frozenset)
     eliminated_countries: frozenset[str] = field(default_factory=frozenset)
+    intake_prior_on_query: bool = True
 
 
 @dataclass(frozen=True)

@@ -323,7 +323,7 @@ def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:
                 "use full 'query' or a >=160px near-square crop"
             ),
         })
-    if source.resolve() == ctx.query_image.resolve():
+    if ctx.intake_prior_on_query and source.resolve() == ctx.query_image.resolve():
         cached_rows = [
             {"lat": c.lat, "lon": c.lon, "probability": c.probability_share, "candidate_id": c.id}
             for c in ctx.board.candidates.values()

@@ -14,6 +14,7 @@ VERIFY_RESET = frozenset({"street", "street_walk", "match", "overpass_intersect"
 MAX_QUERY_CROPS = 3
 MAX_WEB_SEARCHES = 5
 MAX_REVERSES = 2
+MAX_SAT_GRIDS = 2
 MAX_LOOKUP_STREAK = 6
 
 
@@ -75,6 +76,11 @@ class LoopGuard:
                 f"reverse budget ({MAX_REVERSES}) exhausted; inspect existing hits or "
                 "call street+match on active board pins."
             )
+        if action == "sat_grid" and self.counts.get("sat_grid", 0) >= MAX_SAT_GRIDS:
+            return (
+                f"sat_grid budget ({MAX_SAT_GRIDS}) exhausted; use street+match, "
+                "nominatim, or overpass_intersect."
+            )
         if (
             action in {"crop", "web_search", "reverse"}
             and self.lookup_streak >= MAX_LOOKUP_STREAK
@@ -87,6 +93,18 @@ class LoopGuard:
         if action in DEDUPE_ACTIONS:
             self.seen.add((action, _normalize_args(action, args)))
         return None
+
+    def exhausted_tools(self) -> list[str]:
+        out: list[str] = []
+        if self.query_crop_count >= MAX_QUERY_CROPS:
+            out.append("crop(query)")
+        if self.counts.get("web_search", 0) >= MAX_WEB_SEARCHES:
+            out.append("web_search")
+        if self.counts.get("reverse", 0) >= MAX_REVERSES:
+            out.append("reverse")
+        if self.counts.get("sat_grid", 0) >= MAX_SAT_GRIDS:
+            out.append("sat_grid")
+        return out
 
     def record_dispatch(self, action: str, args: dict[str, Any]) -> None:
         self.counts[action] = self.counts.get(action, 0) + 1

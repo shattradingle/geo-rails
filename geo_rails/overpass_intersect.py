@@ -170,9 +170,9 @@ def http_fetch(url: str, query: str, timeout: float) -> tuple[int, bytes, float]
     return resp.status_code, resp.content, time.monotonic() - started
 
 
-def _fetch_body(
-    query: str, timeout: float, fetch: Fetch, mirrors: Sequence[str]
-) -> bytes:
+def _fetch_candidates(
+    query: str, timeout: float, fetch: Fetch, mirrors: Sequence[str],
+) -> list[overpass.Candidate]:
     failures: list[str] = []
     for url in mirrors:
         try:
@@ -183,10 +183,15 @@ def _fetch_body(
         except requests.RequestException as exc:
             failures.append(f"{url}: {type(exc).__name__}")
             continue
-        if status == 200:
-            return body
-        snippet = body[:120].decode("utf-8", "replace").replace("\n", " ").strip()
-        failures.append(f"{url}: HTTP {status}: {snippet}")
+        if status != 200:
+            snippet = body[:120].decode("utf-8", "replace").replace("\n", " ").strip()
+            failures.append(f"{url}: HTTP {status}: {snippet}")
+            continue
+        try:
+            return overpass.parse_candidates(body)
+        except overpass.OverpassParseError as exc:
+            failures.append(f"{url}: bad Overpass payload: {exc}")
+            continue
     raise IntersectError("overpass mirrors failed: " + "; ".join(failures))
 
 
@@ -251,11 +256,7 @@ def query_spatial_intersection(
     _validate(anchor_lat, anchor_lon, features, within_m, min_km, max_km,
               bearing_deg, bearing_tol_deg, limit)
     query = build_query(anchor_lat, anchor_lon, features, within_m, max_km, timeout)
-    body = _fetch_body(query, timeout, fetch or http_fetch, mirrors)
-    try:
-        candidates = overpass.parse_candidates(body)
-    except overpass.OverpassParseError as exc:
-        raise IntersectError(f"bad Overpass payload: {exc}") from exc
+    candidates = _fetch_candidates(query, timeout, fetch or http_fetch, mirrors)
     hits = _filter_hits(anchor_lat, anchor_lon, candidates, min_km, max_km,
                         bearing_deg, bearing_tol_deg)
     hits.sort(key=lambda hit: _sort_key(hit, bearing_deg))
