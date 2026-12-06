@@ -20,7 +20,7 @@ from .geo_math import bearing_between, distance_m
 
 PRIMARY = "https://overpass.openstreetmap.fr/api/interpreter"
 FALLBACK = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
-UA = "geo-rails-check/1.0 (spatial cluster query; contact shattradingle@users.noreply.github.com)"
+UA = "geo-rails-check/1.0 (spatial cluster query; https://github.com/shattradingle/geo-rails)"
 MAX_RADIUS_M = 500.0
 _TAG_RE = re.compile(r"^[A-Za-z0-9_:.-]+$")
 _ALLOWED_TYPES = {"node", "way", "relation"}

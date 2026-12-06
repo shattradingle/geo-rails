@@ -114,4 +114,4 @@
 | **B** | `geoclip.py` blind rural UK + non-listed city test | Top-5 hotspot within 100 km without needing city in hardcoded list |
 | **C** | `pose.py` on Canary Wharf (`HSBC`, `Barclays`, `O2`, `Citigroup`) | Solves One Canada Square within **<30 m** horizontal and **±15 m** height (~Floor 37) |
 | **C** | `sun.py` + `terrain.py` offline synthetic + 1 real mountain/shadow photo | Unit regressions pass (`solar noon`, `across-north`, synthetic ridge recovery within 1° heading) |
-| **All** | `ruff check` + `~/.venvs/zero/bin/pytest -q` + size cap check | 0 lint errors, all files ≤350L, all functions ≤80L, peak RSS <2.5 GiB |
+| **All** | `ruff check` + `pytest -q` + size cap check | 0 lint errors, all files ≤350L, all functions ≤80L, peak RSS <2.5 GiB |

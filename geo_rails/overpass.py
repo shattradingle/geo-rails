@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import requests
 
 BBOX = (51.58, -0.08, 51.59, -0.06)  # London slice: south, west, north, east
-UA = "geo-rails-check/1.0 (one-off Overpass capability test; contact shattradingle@users.noreply.github.com)"
+UA = "geo-rails-check/1.0 (Overpass capability test; https://github.com/shattradingle/geo-rails)"
 
 OSM_FR = "https://overpass.openstreetmap.fr/api/interpreter"
 

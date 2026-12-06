@@ -29,7 +29,7 @@ input (photo / video)
   - `match.py`: two-stage automated scorer against the masked target crop:
     1. **Coarse scene similarity:** `DINOv2` (via `aidet` venv) cosine similarity on masked background patches (robust to lighting/season shifts).
     2. **Geometric verification:** OpenCV SIFT/AKAZE + RANSAC homography inlier count (or LightGlue if added later) to confirm actual structural alignment (railings, rooflines, pole spacing, tree silhouettes).
-- **Gate:** On a blind test of 10 London borough pins (1 real + 9 distractors) against a cropped target photo, `match.py` ranks the true pin **#1** automatically.
+- **Gate:** On a blind test of 10 borough pins (1 real + 9 distractors) against a cropped target photo, `match.py` ranks the true pin **#1** automatically.
 
 ### 2. Real OSM Spatial Cluster Queries (`overpass.py`)
 - **Problem today:** `overpass.py` tests raw tag counts in a bbox; it doesn't join co-occurring features by proximity.

@@ -285,9 +285,8 @@ def test_rff_and_location_encoder_shape_determinism():
     script = """
 import json
 import torch
-from geo_rails.geoclip import _torch_components
+from geo_rails._geoclip_torch import COMPONENTS as C
 torch.set_num_threads(1)
-C = _torch_components()
 torch.manual_seed(7)
 rff = C["RFF"](2.0)
 v = torch.tensor([[10.0, 20.0], [30.0, 40.0]])
