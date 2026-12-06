@@ -1,0 +1,160 @@
+"""Deterministic post-loop verification for un-matched street views and unverified pins."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageDraw
+
+from ._detective_tools_base import ToolContext
+from ._detective_tools_visual import run_match, run_street
+from .board import Board, Candidate, render_proof
+
+logger = logging.getLogger(__name__)
+
+
+def _summary_sheet(query: Path, out: Path, title: str, lines: list[str]) -> None:
+    with Image.open(query) as opened:
+        image = opened.convert("RGB")
+    image.thumbnail((720, 520), Image.Resampling.LANCZOS)
+    height = image.height + 120 + 20 * len(lines)
+    canvas = Image.new("RGB", (max(760, image.width), height), (18, 18, 20))
+    draw = ImageDraw.Draw(canvas)
+    draw.text((16, 14), title[:120], fill=(245, 245, 245))
+    canvas.paste(image, (12, 50))
+    y = image.height + 62
+    for line in lines:
+        draw.text((16, y), line[:150], fill=(215, 215, 220))
+        y += 20
+    out.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out, format="PNG")
+
+
+def render_case_proof(
+    query_image: str | Path, out: Path, gate: dict[str, Any], summary: str,
+) -> str:
+    artifact = gate.get("proof_artifact")
+    metrics = {"tier": gate["tier"], "candidate": gate.get("candidate_id"),
+               "lat": gate.get("lat"), "lon": gate.get("lon"),
+               "summary": summary[:70]}
+    if isinstance(artifact, str) and Path(artifact).is_file():
+        try:
+            render_proof(query_image, artifact, out, f"{gate['tier']} proof", metrics)
+            return str(out)
+        except (OSError, ValueError) as exc:
+            logger.debug("proof render failed for %s; summary sheet: %s", artifact, exc)
+    lines = [f"{key}: {value}" for key, value in metrics.items()]
+    _summary_sheet(Path(query_image), out, f"{gate['tier']} proof", lines)
+    return str(out)
+
+
+def _matched_paths(trace: list[dict[str, Any]]) -> set[str]:
+    seen: set[str] = set()
+    for entry in trace:
+        if entry.get("action") != "match":
+            continue
+        result = entry.get("result")
+        if not isinstance(result, dict):
+            continue
+        for row in result.get("ranking") or ():
+            if isinstance(row, dict) and isinstance(row.get("path"), str):
+                seen.add(str(Path(row["path"]).resolve()))
+        if isinstance(result.get("artifact_image"), str):
+            seen.add(str(Path(result["artifact_image"]).resolve()))
+    return seen
+
+
+def _append_trace(
+    trace: list[dict[str, Any]], action: str, args: dict[str, Any],
+    thought: str, res: Any,
+) -> None:
+    trace.append({
+        "step": len(trace),
+        "thought": thought,
+        "action": action,
+        "args": args,
+        "ok": bool(res.ok),
+        "result": res.to_dict(),
+    })
+
+
+def _top_unverified(board: Board, trace: list[dict[str, Any]], limit: int = 1) -> list[Candidate]:
+    matched_cids = {
+        str((entry.get("args") or {}).get("candidate_id") or "")
+        for entry in trace
+        if entry.get("action") == "match" and isinstance(entry.get("args"), dict)
+    }
+    active = [
+        c for c in board.candidates.values()
+        if c.status != "excluded" and c.id not in matched_cids
+    ]
+    active.sort(
+        key=lambda c: (not c.id.startswith("p"), len(c.evidence), c.probability_share),
+        reverse=True,
+    )
+    return active[:limit]
+
+
+def _match_staged_views(
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext, seen: set[str],
+) -> tuple[bool, bool]:
+    changed = False
+    for cid, paths in list(ctx.candidate_views.items()):
+        cand = board.candidates.get(cid)
+        if cand is None or cand.status == "excluded":
+            continue
+        unmatched = [p for p in paths if Path(p).is_file() and str(Path(p).resolve()) not in seen]
+        if not unmatched:
+            continue
+        args = {"candidate_id": cid, "query_image": "query", "candidate_images": unmatched[:12]}
+        try:
+            res = run_match(args, ctx)
+        except (OSError, ValueError, RuntimeError, LookupError) as exc:
+            logger.debug("auto_verify trailing match failed for %s: %s", cid, exc)
+            continue
+        _append_trace(trace, "match", args, "auto-verify staged street views", res)
+        changed = True
+        if cand.inliers >= 12:
+            return changed, True
+    return changed, False
+
+
+def _ground_top_unverified(
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext,
+) -> bool:
+    changed = False
+    for cand in _top_unverified(board, trace, limit=1):
+        s_args = {"candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
+                  "radius_m": 150.0, "max_views": 6}
+        try:
+            s_res = run_street(s_args, ctx)
+        except (OSError, ValueError, RuntimeError, LookupError) as exc:
+            logger.debug("auto_verify street failed for %s: %s", cand.id, exc)
+            continue
+        _append_trace(trace, "street", s_args, "auto-verify top unverified anchor", s_res)
+        changed = True
+        if not s_res.ok:
+            continue
+        m_args = {"candidate_id": cand.id, "query_image": "query"}
+        try:
+            m_res = run_match(m_args, ctx)
+        except (OSError, ValueError, RuntimeError, LookupError) as exc:
+            logger.debug("auto_verify match failed for %s: %s", cand.id, exc)
+            continue
+        _append_trace(trace, "match", m_args, "auto-verify matched street views", m_res)
+    return changed
+
+
+def verify_unmatched_or_top_pin(
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext,
+) -> bool:
+    """Match trailing walk/street views, or run bounded street+match when 0 matches ran."""
+    if any(c.status == "confirmed" or c.inliers >= 12
+           for c in board.candidates.values() if c.status != "excluded"):
+        return False
+    changed, locked = _match_staged_views(board, trace, ctx, _matched_paths(trace))
+    if locked or any(entry.get("action") == "match" for entry in trace):
+        return changed
+    return _ground_top_unverified(board, trace, ctx) or changed

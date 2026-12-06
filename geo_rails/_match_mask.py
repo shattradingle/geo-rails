@@ -206,6 +206,21 @@ def extract_pure_crops(
     if detected is None:
         return []
     _src, image, person, chosen = detected
+    return _pure_crops_from(image, Path(out_dir), person, chosen)
+
+
+def person_box_for(image_path: str | Path) -> tuple[int, int, int, int] | None:
+    """Return foreground person bbox (x0, y0, x1, y1) if a dominant person exists."""
+    detected = _foreground_boxes(image_path, True)
+    if detected is None or detected[2] is None:
+        return None
+    p = detected[2]
+    return (p.x0, p.y0, p.x1, p.y1)
+
+
+def _pure_crops_from(
+    image: np.ndarray, out_dir: Path, person: MaskBox | None, chosen: list[MaskBox],
+) -> list[Path]:
     if not chosen:
         return []
     height, width = image.shape[:2]
@@ -217,10 +232,8 @@ def extract_pure_crops(
         min(height, max(b.y1 for b in chosen) + margin),
     )
     strips = [
-        MaskBox(0, 0, union.x0, height),
-        MaskBox(union.x1, 0, width, height),
-        MaskBox(0, 0, width, union.y0),
-        MaskBox(0, union.y1, width, height),
+        MaskBox(0, 0, union.x0, height), MaskBox(union.x1, 0, width, height),
+        MaskBox(0, 0, width, union.y0), MaskBox(0, union.y1, width, height),
     ]
     min_area = 0.06 * float(width * height)
     usable = [
@@ -242,5 +255,5 @@ def extract_pure_crops(
     saved: list[Path] = []
     for idx, strip in enumerate(usable[:2]):
         tile = image[strip.y0 : strip.y1, strip.x0 : strip.x1]
-        saved.append(_atomic_png(tile, Path(out_dir) / f"pure_bg_{idx}.png"))
+        saved.append(_atomic_png(tile, out_dir / f"pure_bg_{idx}.png"))
     return saved

@@ -46,7 +46,7 @@ def classify_match_decision(ranked: list[dict[str, object]]) -> dict[str, object
     if top1_inliers < 12:
         reason = "fewer than 12 geometric inliers"
         return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": round(margin, 6), "top1_inliers": top1_inliers, "top1_sim": top1_sim, "reason": reason}
-    if top1_sim < 0.55 and margin < 0.04:
+    if top1_sim < 0.55 and margin < 0.04 and top1_inliers < 35:
         reason = "low inliers + weak semantic"
         return {"decision": "ABSTAIN", "tier": "ABSTAIN", "margin": round(margin, 6), "top1_inliers": top1_inliers, "top1_sim": top1_sim, "reason": reason}
     if margin < 0.04 and top1_inliers < 35:

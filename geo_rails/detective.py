@@ -9,8 +9,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
-
 from . import _detective_prompt as prompt
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
 from ._detective_guard import LoopGuard
@@ -25,8 +23,9 @@ from ._detective_llm import (
 )
 from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
+from ._detective_verify import render_case_proof, verify_unmatched_or_top_pin
 from ._spot_snap import maybe_spot_snap
-from .board import Board, render_proof
+from .board import Board
 from .state import atomic_json
 
 logger = logging.getLogger(__name__)
@@ -140,13 +139,18 @@ def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
 
 def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = None) -> list[ToolResult]:
     def _one(act: Action) -> ToolResult:
-        if guard is not None and (dup := guard.duplicate_reason(act.action, act.args)):
+        if guard is not None and (dup := guard.duplicate_reason(act.action, act.args, ctx.board)):
             return ToolResult(act.action, False, {"error": dup})
+        if guard is not None:
+            guard.record_dispatch(act.action, act.args)
         return _safe_dispatch(act, ctx)
     if len(actions) == 1:
         return [_one(actions[0])]
     with ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS) as pool:
-        pre = [(a, guard.duplicate_reason(a.action, a.args) if guard else None) for a in actions]
+        pre = [(a, guard.duplicate_reason(a.action, a.args, ctx.board) if guard else None) for a in actions]
+        for a, d in pre:
+            if not d and guard is not None:
+                guard.record_dispatch(a.action, a.args)
         futs = [None if d else pool.submit(_safe_dispatch, a, ctx) for a, d in pre]
         return [ToolResult(a.action, False, {"error": d}) if d else f.result()
                 for (a, d), f in zip(pre, futs, strict=True)]
@@ -175,39 +179,9 @@ def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool) -> tuple[str 
     return None, "RING" if budget_exhausted else "ABSTAIN", ""
 
 
-def _summary_sheet(query: Path, out: Path, title: str, lines: list[str]) -> None:
-    with Image.open(query) as opened:
-        image = opened.convert("RGB")
-    image.thumbnail((720, 520), Image.Resampling.LANCZOS)
-    height = image.height + 120 + 20 * len(lines)
-    canvas = Image.new("RGB", (max(760, image.width), height), (18, 18, 20))
-    draw = ImageDraw.Draw(canvas)
-    draw.text((16, 14), title[:120], fill=(245, 245, 245))
-    canvas.paste(image, (12, 50))
-    y = image.height + 62
-    for line in lines:
-        draw.text((16, y), line[:150], fill=(215, 215, 220))
-        y += 20
-    out.parent.mkdir(parents=True, exist_ok=True)
-    canvas.save(out, format="PNG")
-
-
 def _render_proof(media: MediaInfo, out: Path, gate: dict[str, Any],
                   summary: str) -> str:
-    artifact = gate.get("proof_artifact")
-    metrics = {"tier": gate["tier"], "candidate": gate.get("candidate_id"),
-               "lat": gate.get("lat"), "lon": gate.get("lon"),
-               "summary": summary[:70]}
-    if isinstance(artifact, str) and Path(artifact).is_file():
-        try:
-            render_proof(media.query_image, artifact, out,
-                               f"{gate['tier']} proof", metrics)
-            return str(out)
-        except (OSError, ValueError) as exc:
-            logger.debug("proof render failed for %s; summary sheet: %s", artifact, exc)
-    lines = [f"{key}: {value}" for key, value in metrics.items()]
-    _summary_sheet(Path(media.query_image), out, f"{gate['tier']} proof", lines)
-    return str(out)
+    return render_case_proof(media.query_image, out, gate, summary)
 
 
 def _has_visual_lock(board: Board) -> bool:
@@ -317,16 +291,21 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     intake: dict[str, Any] | None = None
     if run_intake:
         intake = run_turn0_intake(media, board, ctx)
-        if intake.get("ocr_empty") is True:
-            ctx = replace(ctx, require_physics_before_sat_grid=True)
+        ctx = replace(
+            ctx,
+            require_physics_before_sat_grid=bool(intake.get("ocr_empty") is True),
+            preferred_countries=frozenset(intake.get("preferred_countries") or ()),
+            eliminated_countries=frozenset(intake.get("eliminated_countries") or ()),
+        )
         board.save()
     trace, llm_error, escalated = _run_loop(
-        session, media, context, board, ctx, max_steps,
-        intake, escalate_role, escalate_step,
+        session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
     )
     proposed_id, tier, finish_summary = _proposal(trace, not llm_error)
     snap: dict[str, Any] | None = None
     if run_snap:
+        if verify_unmatched_or_top_pin(board, trace, ctx):
+            board.save()
         snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
         if snap.get("snapped"):
             board.save()

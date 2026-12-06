@@ -10,12 +10,22 @@ from __future__ import annotations
 import base64
 import html
 import re
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
+
+from ._web_search_extra import (
+    COMMONS_URL as COMMONS_URL,
+)
+from ._web_search_extra import (
+    WIKI_URL,
+    fetch_wiki_and_commons,
+    filter_bing_honeypot,
+)
 
 try:  # Browser-like TLS helps against DDG's light anti-bot page.
     from curl_cffi import requests as cffi_requests
@@ -25,7 +35,6 @@ except ImportError:  # pragma: no cover - slim installs only
 HTML_URL = "https://html.duckduckgo.com/html/"
 LITE_URL = "https://lite.duckduckgo.com/lite/"
 BING_URL = "https://www.bing.com/search"
-WIKI_URL = "https://en.wikipedia.org/w/api.php"
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -37,7 +46,9 @@ HEADERS = {
 BLOCK_MARKERS = ("captcha", "unusual traffic", "not a robot",
                  "verify you are human", "anomaly detected")
 MAX_RESULTS_CAP = 20
+DDG_COOLDOWN_S = 180.0
 _REQUEST_ERRORS = (requests.RequestException, OSError)
+_DDG_DEAD_UNTIL = 0.0
 
 
 class WebSearchError(RuntimeError):
@@ -205,7 +216,7 @@ def _fetch_bing(query: str, limit: int, timeout: float) -> list[SearchHit]:
     text = getattr(response, "text", "") or ""
     if status >= 400:
         return []
-    hits = parse_bing_results(text, limit)
+    hits = filter_bing_honeypot(parse_bing_results(text, limit), query)
     if hits:
         return hits
     if is_blocked(text) or '"' not in query:
@@ -219,35 +230,25 @@ def _fetch_bing(query: str, limit: int, timeout: float) -> list[SearchHit]:
     r_text = getattr(retry, "text", "") or ""
     if r_status >= 400:
         return []
-    return parse_bing_results(r_text, limit)
+    return filter_bing_honeypot(parse_bing_results(r_text, limit), relaxed)
 
 
 def _fetch_wiki(query: str, limit: int, timeout: float) -> list[SearchHit]:
-    """Fast Wikipedia OpenSearch fallback for plaques, landmarks, and towns."""
-    cleaned = " ".join(query.replace('"', "").split())
-    if not cleaned:
-        return []
-    params = {
-        "action": "query", "list": "search", "srsearch": cleaned,
-        "format": "json", "srlimit": str(limit),
-    }
-    resp = requests.get(WIKI_URL, params=params, headers=HEADERS, timeout=min(timeout, 6.0))
-    if resp.status_code >= 400:
-        return []
-    rows = resp.json().get("query", {}).get("search", [])
-    hits: list[SearchHit] = []
-    for row in rows[:limit]:
-        title = str(row.get("title") or "").strip()
-        if not title:
-            continue
-        snip = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", str(row.get("snippet") or ""))).split())
-        url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
-        hits.append(SearchHit(title[:300], url, snip[:500]))
-    return hits
+    """Search Wikimedia Commons (geotagged files) + localized/English Wikipedia."""
+    return fetch_wiki_and_commons(query, limit, timeout, SearchHit, WIKI_URL)
 
 
 def _fetch(url: str, query: str, limit: int, timeout: float) -> list[SearchHit]:
-    response = _post(url, query, timeout=timeout)
+    global _DDG_DEAD_UNTIL
+    if time.monotonic() < _DDG_DEAD_UNTIL:
+        return []
+    try:
+        response = _post(url, query, timeout=timeout)
+    except (*_REQUEST_ERRORS,) as exc:
+        msg = str(exc).lower()
+        if "timed out" in msg or "timeout" in msg or "(28)" in msg:
+            _DDG_DEAD_UNTIL = time.monotonic() + DDG_COOLDOWN_S
+        raise
     status = int(getattr(response, "status_code", 0))
     text = getattr(response, "text", "") or ""
     if status >= 400 or is_blocked(text):
@@ -257,15 +258,16 @@ def _fetch(url: str, query: str, limit: int, timeout: float) -> list[SearchHit]:
 
 def search_web_text(query: str, max_results: int = 8,
                     timeout: float = 12.0) -> dict[str, Any]:
-    """Search DDG HTML/Lite, Bing, then Wikipedia; returns a typed envelope."""
+    """Search DDG HTML/Lite, Bing (honeypot-filtered), then Commons + Wikipedia."""
     clean = query.strip()
     if not clean:
         return {"ok": False, "query": query, "count": 0, "results": [],
                 "error": "query is blank"}
     limit = max(1, min(int(max_results), MAX_RESULTS_CAP))
+    ddg_timeout = min(timeout, 2.0) if timeout >= 4.0 else timeout
     providers = (
-        (HTML_URL, lambda: _fetch(HTML_URL, clean, limit, min(timeout, 4.0))),
-        (LITE_URL, lambda: _fetch(LITE_URL, clean, limit, min(timeout, 4.0))),
+        (HTML_URL, lambda: _fetch(HTML_URL, clean, limit, ddg_timeout)),
+        (LITE_URL, lambda: _fetch(LITE_URL, clean, limit, ddg_timeout)),
         (BING_URL, lambda: _fetch_bing(clean, limit, timeout)),
         (WIKI_URL, lambda: _fetch_wiki(clean, limit, timeout)),
     )
