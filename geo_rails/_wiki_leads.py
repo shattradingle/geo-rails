@@ -109,6 +109,26 @@ def _coords_conflict(lat: float, lon: float, ctx: ToolContext) -> bool:
     return bool(pref and not (codes & pref))
 
 
+def coords_conflict(lat: float, lon: float, ctx: ToolContext) -> bool:
+    return _coords_conflict(lat, lon, ctx)
+
+
+def create_street_candidate(ctx: ToolContext, lat: float, lon: float) -> tuple[str, bool]:
+    """Create h* for aligned street probes, or low-weight p* when conflicting with Turn-0 country."""
+    from ._detective_tools_base import next_id, upsert_candidate
+
+    conflict = _coords_conflict(lat, lon, ctx)
+    prefix = "p" if conflict else "h"
+    cid = upsert_candidate(
+        ctx.board, f"street {lat:.5f},{lon:.5f}", lat, lon,
+        "street views fetched (country conflict)" if conflict else "street views fetched",
+        next_id(ctx.board, prefix),
+    )
+    if conflict and cid in ctx.board.candidates:
+        ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, 0.05)
+    return cid, conflict
+
+
 def auto_nominatim_leads(
     leads: list[str], ctx: ToolContext, nominatim_fn: Any, max_queries: int = 2,
     hits: Any = None,

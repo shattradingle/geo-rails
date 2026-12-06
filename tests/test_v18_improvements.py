@@ -12,9 +12,12 @@ from PIL import Image
 
 from geo_rails import (
     _country_geo,
+    _detective_gate,
     _detective_intake,
     _detective_tools_lookup,
+    _detective_tools_visual,
     _detective_verify,
+    _reverse_serpapi,
     _spot_snap,
     _web_search_extra,
     _wiki_leads,
@@ -347,6 +350,54 @@ def test_v21_commons_blocks_hardware_and_foreign_country_autopin(tmp_path: Path)
     ]
     resolved = _wiki_leads.auto_nominatim_leads([], ctx, lambda *_a: [], hits=hits)
     assert [r["query"] for r in resolved] == ["File:Lehtisaari Dock.jpg"]
+
+
+def test_v22_litterbox_upload_short_ocr_reverse_and_country_street_guard(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    # 1. Litterbox succeeds first without falling back to dead x0.at/freeimage.
+    called_urls: list[str] = []
+    def fake_post(url: str, **_kw):
+        called_urls.append(url)
+        return SimpleNamespace(status_code=200, text="https://litter.catbox.moe/abc123.jpg")
+    monkeypatch.setattr(_reverse_serpapi.requests, "post", fake_post)
+    assert _reverse_serpapi._upload_temp_image(b"jpeg", 10.0) == "https://litter.catbox.moe/abc123.jpg"
+    assert called_urls == [_reverse_serpapi.LITTERBOX_UPLOAD_URL]
+
+    # 2. Short garbled OCR tokens ("BuFE", "Patagonliar") still trigger Turn-0 auto-reverse.
+    monkeypatch.setenv("GEO_AUTO_REVERSE", "1")
+    monkeypatch.setattr(_detective_intake._reverse_serpapi, "load_api_key", lambda: "k")
+    assert _detective_intake._should_auto_reverse({
+        "ok": True, "empty": False, "count": 2,
+        "lines": [{"text": "BuFE"}, {"text": "Patagonliar"}],
+    }) is True
+
+    # 3. Foreign street() coordinates become low-weight p* with warning when preferred country differs.
+    board = Board(tmp_path / "b.json")
+    board.add_candidate("p01", "Milan", 45.46, 9.19, 0.4)
+    ctx = ToolContext(tmp_path / "q.png", tmp_path, board, preferred_countries=frozenset({"it"}))
+    view_p = tmp_path / "street" / "v0.jpg"
+    view_p.parent.mkdir(parents=True)
+    Image.new("RGB", (64, 64)).save(view_p)
+    monkeypatch.setattr(
+        _detective_tools_visual, "fetch_street_with_fallback",
+        lambda args, _fn: ([{"source": "gsv", "path": str(view_p), "lat": args.lat, "lon": args.lon, "heading": 0, "status": "ok"}], args.radius_m),
+    )
+    res = _detective_tools_visual.run_street({"lat": 42.274, "lon": -71.0, "radius_m": 120}, ctx)
+    cid = res.payload["candidate_id"]
+    assert cid.startswith("p") and "conflicts with Turn-0 country" in res.payload["hint"]
+
+    # 4. 13-inlier ABSTAIN false match does not outrank a verified PLAUSIBLE/high-VPR pin.
+    b2 = Board(tmp_path / "b2.json")
+    b2.add_candidate("h01", "Boston false match", 42.274, -71.0, 0.05)
+    b2.record_evidence("h01", "match_inliers", 13.0, str(view_p), "match decision ABSTAIN")
+    b2.record_evidence("h01", "match_vpr_similarity", 0.19, str(view_p), "semantic similarity")
+    b2.add_candidate("h02", "Bologna", 44.49, 11.34, 0.4)
+    b2.record_evidence("h02", "match_inliers", 14.0, str(view_p), "match decision PLAUSIBLE")
+    b2.record_evidence("h02", "match_vpr_similarity", 0.50, str(view_p), "semantic similarity")
+    gate = _detective_gate.enforce_proof_gate(b2, [], None, "RING")
+    assert gate["candidate_id"] == "h02"
+
 
 
 
