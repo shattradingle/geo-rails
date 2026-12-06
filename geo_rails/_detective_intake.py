@@ -209,7 +209,15 @@ def _should_auto_reverse(ocr: dict[str, Any]) -> bool:
         return False
     if not ocr.get("ok"):
         return True
-    return bool(ocr.get("empty")) or int(ocr.get("count") or 0) <= AUTO_REVERSE_MAX_OCR_LINES
+    count = int(ocr.get("count") or 0)
+    if bool(ocr.get("empty")) or count <= AUTO_REVERSE_MAX_OCR_LINES:
+        return True
+    lines = [row for row in (ocr.get("lines") or ()) if isinstance(row, dict)]
+    if count <= 2 and lines:
+        texts = [str(row.get("text") or "").strip() for row in lines]
+        if all(len(t) <= 12 for t in texts) and not extract_clues(texts).clues:
+            return True
+    return False
 
 
 def _reverse_worker(ctx: ToolContext) -> dict[str, Any]:

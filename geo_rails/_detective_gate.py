@@ -29,17 +29,26 @@ def _active(board: Board) -> list[Candidate]:
     return [c for c in board.candidates.values() if c.status != "excluded"]
 
 
-def _pick_key(cand: Candidate) -> tuple[int, int, int, int, float, int, float]:
-    """Prefer confirmed/visually-matched or investigated h* candidates over raw p* priors."""
+def _has_positive_match(cand: Candidate) -> bool:
+    for ev in cand.evidence:
+        note = str(ev.get("note") if isinstance(ev, dict) else ev).lower()
+        if any(tag in note for tag in ("decision plausible", "decision strong", "decision lock", "decision confirmed", "spot_snap")):
+            return True
+    return cand.vpr_sim >= 0.45
+
+
+def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, float, int, float]:
+    """Prefer confirmed/verified matches and non-prior h* candidates over ABSTAIN noise or raw p* priors."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
-    has_strong_visual = 1 if (cand.inliers >= 12 or cand.vpr_sim >= 0.55) else 0
+    positive = 1 if _has_positive_match(cand) else 0
+    has_strong_visual = 1 if (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive)) else 0
     is_investigated = 0 if cand.id.startswith("p") else 1
     non_prior_ev = sum(
         1 for ev in cand.evidence
         if "turn0" not in str(ev).lower() and "prior" not in str(ev).lower()
     )
     return (
-        is_confirmed, has_strong_visual, is_investigated,
+        is_confirmed, has_strong_visual, positive, is_investigated,
         cand.inliers, cand.vpr_sim, non_prior_ev, cand.probability_share,
     )
 

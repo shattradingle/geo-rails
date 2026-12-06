@@ -18,7 +18,6 @@ from ._detective_tools_base import (
     _text,
     confirm_ready_payload,
     resolve_image,
-    upsert_candidate,
 )
 from ._match_mask import prepare_match_query
 from ._sheets import contact_sheet
@@ -110,9 +109,11 @@ def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
                                  ctx.out_dir / f"street_contact_sheet{suffix}.png")
         ctx.street_history.append(StreetCacheEntry(
             args.lat, args.lon, [str(path) for path in usable], args.pitch, args.fov))
-    cid = cid or upsert_candidate(
-        ctx.board, f"street {args.lat:.5f},{args.lon:.5f}",
-        args.lat, args.lon, "street views fetched")
+    if not cid:
+        from . import _wiki_leads
+        cid, conflict = _wiki_leads.create_street_candidate(ctx, args.lat, args.lon)
+    else:
+        conflict = False
     if usable and cid:
         ctx.candidate_views[cid] = [str(path) for path in usable]
     if artifact and cid in ctx.board.candidates:
@@ -125,7 +126,11 @@ def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
         "view_paths": [str(path) for path in usable[: args.max_views]]}
     if used_radius != args.radius_m:
         payload["effective_radius_m"] = used_radius
-    if usable:
+    if conflict:
+        payload["hint"] = (
+            f"Warning: {cid} ({args.lat:.3f},{args.lon:.3f}) conflicts with Turn-0 country priors; verify locally before discarding priors."
+        )
+    elif usable:
         payload["next_hint"] = STREET_NEXT_HINT
     return ToolResult("street", bool(views), payload,
                       (str(artifact),) if artifact else ())

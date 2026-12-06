@@ -15,9 +15,11 @@ from ._reverse_engines import EngineResult, Hit
 
 SERPAPI_URL = "https://serpapi.com/search.json"
 KEY_FILE = Path.home() / ".dsh/serpapi.key"
+LITTERBOX_UPLOAD_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
 X0_UPLOAD_URL = "https://x0.at/"
 FREEIMAGE_UPLOAD_URL = "https://freeimage.host/api/1/upload"
 FREEIMAGE_PUBLIC_KEY = "6d207e02198a847aa98d0a2a901485a5"
+UPLOAD_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/125.0"
 MAX_HITS = 10
 
 
@@ -52,8 +54,21 @@ def _upload_temp_image(jpeg: bytes, timeout: float) -> str:
     errors: list[str] = []
     try:
         resp = requests.post(
+            LITTERBOX_UPLOAD_URL,
+            data={"reqtype": "fileupload", "time": "1h"},
+            files={"fileToUpload": ("query.jpg", jpeg, "image/jpeg")},
+            headers={"User-Agent": UPLOAD_UA}, timeout=min(timeout, 10.0),
+        )
+        url = resp.text.strip()
+        if resp.status_code == 200 and url.startswith(("http://", "https://")):
+            return url
+        errors.append(f"litterbox HTTP {resp.status_code}")
+    except requests.RequestException as exc:
+        errors.append(f"litterbox {type(exc).__name__}")
+    try:
+        resp = requests.post(
             X0_UPLOAD_URL, files={"file": ("query.jpg", jpeg, "image/jpeg")},
-            headers={"User-Agent": "curl/8.7.1"}, timeout=min(timeout, 15.0),
+            headers={"User-Agent": "curl/8.7.1"}, timeout=min(timeout, 4.0),
         )
         url = resp.text.strip()
         if resp.status_code == 200 and url.startswith(("http://", "https://")):
@@ -66,7 +81,7 @@ def _upload_temp_image(jpeg: bytes, timeout: float) -> str:
             FREEIMAGE_UPLOAD_URL,
             data={"key": FREEIMAGE_PUBLIC_KEY, "action": "upload", "format": "json"},
             files={"source": ("query.jpg", jpeg, "image/jpeg")},
-            timeout=min(timeout, 15.0),
+            timeout=min(timeout, 6.0),
         )
         if resp.status_code == 200:
             url = str(resp.json().get("image", {}).get("url") or "").strip()
