@@ -136,7 +136,7 @@ def _str_list(raw: dict[str, Any], key: str) -> list[str]:
 
 
 QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
-IMAGE_DIRS = ("", "street", "crops", "ref_crops", "street_walk", "sat", "frames")
+IMAGE_DIRS = ("", "street", "crops", "ref_crops", "street_walk", "sat", "frames", "offstreet", "planning", "oblique")
 
 
 def _resolve_crop_alias(raw: str, ctx: ToolContext) -> Path | None:

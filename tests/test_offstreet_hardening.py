@@ -76,14 +76,17 @@ class _Sess:
         return self._fn(url, data, headers)
 
 
-def test_path_traversal_confined_in_all_writers(tmp_path: Path) -> None:
+def test_path_traversal_confined_in_all_writers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     out = tmp_path / "nested" / "out"
     jpg = _jpg()
     # Look Around traversal + heading collision
     meta = [SimpleNamespace(position=SimpleNamespace(yaw=y), lens_projection=SimpleNamespace(fov_s=1.5, fov_h=1.5, cy=0.0)) for y in (0.0, -1.5, 3.1, 1.5)]
     pano = SimpleNamespace(id="../../evil", lat=51.51, lon=-0.12, heading=0.0, date=None, coverage_type=SimpleNamespace(name="BACKPACK"), camera_metadata=meta)
     la = SimpleNamespace(get_coverage_tile_by_latlon=lambda *a: SimpleNamespace(panos=[pano]), Authenticator=object, get_panorama_face=lambda *a, **kw: jpg)
-    views = _lookaround.fetch_lookaround_views(51.51, -0.12, out, headings=(0.1, 0.9), radius_m=50.0, _lookaround=la)
+    monkeypatch.setattr(_lookaround, "_load_lookaround_module", lambda: la)
+    views = _lookaround.fetch_lookaround_views(51.51, -0.12, out, headings=(0.1, 0.9), radius_m=50.0)
     assert len(views) == 2
     assert len({v["path"] for v in views}) == 2
     assert all(Path(v["path"]).resolve().is_relative_to(out.resolve()) for v in views)
@@ -206,3 +209,65 @@ def test_oblique_bearing_wrap_and_negative_tile_bounds(tmp_path: Path) -> None:
     res = oblique_venue.fetch_oblique_aerial(90.0, -180.0, tmp_path, zoom=19, bearings=(359.9, 0.0, 90, 90), session=sess)
     assert not any("/-1" in u for u in sess.urls)
     assert [v["heading"] for v in res["views"]] == [0.0, 90.0]
+
+
+def test_starved_review_ssrf_redirects_noncanonical_ips_and_case_insensitive_headers(tmp_path: Path) -> None:
+    from requests.structures import CaseInsensitiveDict
+
+    for bad in ("http://127.1:8796/a.jpg", "http://2130706433/a.jpg", "http://0x7f000001/a.jpg"):
+        assert _offstreet_safe.is_safe_public_url(bad) is False
+
+    # 302 redirect to metadata IP must be blocked
+    redir_sess = _Sess(lambda u, p, h: _Resp(302, headers=CaseInsensitiveDict({"Location": "http://169.254.169.254/latest/meta-data/"})))
+    with pytest.raises(ValueError, match="unsafe URL"):
+        _offstreet_safe.safe_get(redir_sess, "https://pa.council.gov.uk/app/1")
+
+    # CaseInsensitiveDict Content-Type / Content-Length honored in planning_photos
+    assert planning_photos._looks_like_image("https://pa.gov.uk/dl", CaseInsensitiveDict({"content-type": "image/jpeg"}), b"") is True
+    big_sess = _Sess(lambda u, p, h: _Resp(200, content=_jpg(), headers=CaseInsensitiveDict({"Content-Length": str(30 * 1024 * 1024)})))
+    assert planning_photos._harvest_doc(big_sess, {"url": "https://pa.council.gov.uk/big.pdf"}, tmp_path, "p", 3) == []
+
+
+def test_starved_review_geograph_collision_lookaround_fallback_and_wiring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geo_rails import _detective_gate, _detective_guard
+    from geo_rails._detective_tools_base import resolve_image
+
+    # Geograph shared 24-char prefix must not overwrite
+    jpg = _jpg(320, 240)
+    payload = {"items": [
+        {"guid": "https://www.geograph.org.uk/photo/1111111", "title": "A", "lat": 51.51, "long": -0.12, "thumb": "https://s3.geograph.org.uk/a_120x120.jpg"},
+        {"guid": "https://www.geograph.org.uk/photo/2222222", "title": "B", "lat": 51.5101, "long": -0.12, "thumb": "https://s3.geograph.org.uk/b_120x120.jpg"},
+    ]}
+    gsess = _Sess(lambda u, p, h: _Resp(200, _json=payload) if "syndicator" in u else _Resp(200, content=jpg))
+    gviews = offstreet.fetch_geograph_views(51.51, -0.12, tmp_path / "geo", radius_m=200.0, session=gsess)
+    assert len(gviews) == 2 and len({v["path"] for v in gviews}) == 2
+
+    # Look Around camera_metadata=None falls back cleanly in street_api
+    bad_pano = SimpleNamespace(id=1, lat=51.51, lon=-0.12, heading=0.0, date=None, coverage_type=None, camera_metadata=None)
+    la = SimpleNamespace(get_coverage_tile_by_latlon=lambda *a: SimpleNamespace(panos=[bad_pano]), Authenticator=object, get_panorama_face=lambda *a, **kw: jpg)
+    monkeypatch.setattr(_lookaround, "_load_lookaround_module", lambda: la)
+    views = street_api.fetch_street_views(51.51, -0.12, tmp_path / "fb", sources=("lookaround", "geograph"), radius_m=200.0, session=gsess)
+    assert views and views[0]["source"] == "geograph"
+
+    # resolve_image finds staged offstreet/planning/oblique contact-sheet labels
+    q = tmp_path / "q.jpg"
+    q.write_bytes(jpg)
+    ctx = ToolContext(query_image=q, out_dir=tmp_path / "run", board=board.Board(tmp_path / "board.json"))
+    monkeypatch.setattr(
+        planning_photos, "fetch_planning_photos",
+        lambda lat, lon, out_dir, **kw: {
+            "views": [{"source": "planning", "path": str((Path(out_dir) / "p0.jpg").write_bytes(jpg) and (Path(out_dir) / "p0.jpg")), "lat": lat, "lon": lon, "status": "ok"}],
+            "count": 1, "applications_checked": 1, "errors": {},
+        },
+    )
+    res = _detective_tools.dispatch("planning_photos", {"lat": 51.51, "lon": -0.12}, ctx)
+    assert res.ok is True
+    bare = Path(res.payload["view_paths"][0]).name
+    assert resolve_image(bare, ctx).is_file()
+
+    # Guard + gate include offstreet/planning_photos
+    assert {"offstreet", "planning_photos", "structural_narrow", "oblique_aerial"} <= _detective_guard.VERIFY_RESET
+    assert {"offstreet", "planning_photos", "structural_narrow", "oblique_aerial"} <= _detective_gate.RING_TOOLS
+

@@ -37,22 +37,20 @@ def _load_lookaround_module() -> Any:
 
 def stitch_lookaround_sides(
     faces: Sequence[Image.Image],
-    camera_metadata: Sequence[Any],
+    camera_metadata: Sequence[Any] | None,
     *,
     full_width: int = 2048,
 ) -> Image.Image:
     """Stitch the 4 Look Around side faces into a 2:1 equirectangular RGB canvas."""
-    if len(faces) != 4 or len(camera_metadata) < 4:
-        raise ValueError(f"Look Around side stitching requires 4 faces, got {len(faces)}")
+    if not isinstance(camera_metadata, Sequence) or len(faces) != 4 or len(camera_metadata) < 4:
+        raise ValueError(f"Look Around side stitching requires 4 faces + metadata, got {len(faces)}")
     width = max(512, int(full_width) - (int(full_width) % 2))
     height = width // 2
     stitched = Image.new("RGB", (width, height))
     scale = height / math.pi
     for face, meta in zip(faces, camera_metadata[:4], strict=True):
         proj = meta.lens_projection
-        phi_start = math.pi + float(meta.position.yaw) - float(proj.fov_s) / 2.0
-        if phi_start < 0.0:
-            phi_start += 2.0 * math.pi
+        phi_start = (math.pi + float(meta.position.yaw) - float(proj.fov_s) / 2.0) % (2.0 * math.pi)
         theta_start = (math.pi / 2.0) - float(proj.fov_h) / 2.0 - float(proj.cy)
         fw = max(1, math.ceil(float(proj.fov_s) * scale))
         fh = max(1, math.ceil(float(proj.fov_h) * scale))
@@ -124,12 +122,11 @@ def fetch_lookaround_views(
     fov: float = 90.0,
     zoom: int = 3,
     prefer_backpack: bool = True,
-    _lookaround: Any = None,
 ) -> list[dict[str, Any]]:
     """Fetch Apple Look Around cubemap faces (preferring backpack alleys) and project."""
     validate_geo(lat, lon, radius_m)
     bearings = _validate_lens(headings, pitch, fov)
-    la = _lookaround if _lookaround is not None else _load_lookaround_module()
+    la = _load_lookaround_module()
     try:
         tile = la.get_coverage_tile_by_latlon(lat, lon)
     except (requests.RequestException, OSError, RuntimeError, ValueError) as exc:

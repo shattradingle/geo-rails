@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import time
@@ -14,9 +15,10 @@ from PIL import Image
 
 from ._lookaround import fetch_lookaround_views, stitch_lookaround_sides
 from ._offstreet_safe import (
+    GEO_HEADERS,
     decode_image_bytes,
-    is_safe_public_url,
     safe_float,
+    safe_get,
     safe_output_path,
     safe_stem,
     validate_geo,
@@ -35,7 +37,7 @@ __all__ = [
 
 GEOGRAPH_URL = "https://api.geograph.org.uk/syndicator.php"
 COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
-HTTP_HEADERS = {"User-Agent": "geo-rails/0.15 (+https://github.com/shattradingle/geo-rails)"}
+HTTP_HEADERS = GEO_HEADERS
 COMMONS_SKIP_RE = re.compile(
     r"\.(svg|pdf|djvu|ogg|ogv|webm|tif|tiff)$|"
     r"\b(map|diagram|plan|logo|coat of arms|emblem|flag|locator|portrait|plaque)\b",
@@ -49,15 +51,15 @@ def _geograph_full_url(thumb_url: str) -> str:
 
 def _fetch_geograph_image(session: Any, thumb_url: str) -> Image.Image | None:
     for url in dict.fromkeys((_geograph_full_url(thumb_url), thumb_url)):
-        if not is_safe_public_url(url, allowed_hosts=("geograph.org.uk",)):
-            continue
         try:
-            reply = session.get(url, headers=HTTP_HEADERS, timeout=TIMEOUT)
-            reply.raise_for_status()
-            img = decode_image_bytes(reply.content)
+            _, raw = safe_get(
+                session, url, headers=HTTP_HEADERS, timeout=TIMEOUT,
+                allowed_hosts=("geograph.org.uk",), max_bytes=10 * 1024 * 1024,
+            )
+            img = decode_image_bytes(raw)
             if _image_ok(img):
                 return img
-        except (requests.RequestException, RuntimeError, StreetApiError):
+        except (requests.RequestException, RuntimeError, StreetApiError, ValueError):
             continue
     return None
 
@@ -121,13 +123,16 @@ def fetch_geograph_views(
         img = _fetch_geograph_image(http, str(item["thumb"]))
         if img is None:
             continue
-        guid = safe_stem(item["guid"], 24)
-        target = safe_output_path(root, f"geograph_{guid}.jpg")
+        raw_guid = str(item["guid"])
+        guid_stem = safe_stem(raw_guid, 16)
+        if len(raw_guid) > 16 or guid_stem != raw_guid:
+            guid_stem = f"{guid_stem}_{hashlib.sha1(raw_guid.encode()).hexdigest()[:6]}"
+        target = safe_output_path(root, f"geograph_{guid_stem}.jpg")
         if _save_ok(target, img):
             views.append({
                 "source": "geograph", "path": str(target),
                 "lat": float(item["lat"]), "lon": float(item["long"]), "heading": 0.0,
-                "panoid": guid, "date": str(item.get("imageTaken") or "") or None,
+                "panoid": raw_guid, "date": str(item.get("imageTaken") or "") or None,
                 "distance_m": round(dist, 2), "title": str(item.get("title") or ""),
                 "url": str(item.get("link") or ""), "status": "ok",
             })
@@ -224,13 +229,13 @@ def fetch_commons_geo_views(
         if ii is None or str(ii.get("mime") or "").lower() not in {"image/jpeg", "image/png", "image/webp"}:
             continue
         url = str(ii.get("thumburl") or ii.get("url") or "")
-        if not is_safe_public_url(url, allowed_hosts=("wikimedia.org", "wikipedia.org")):
-            continue
         try:
-            resp = http.get(url, headers=HTTP_HEADERS, timeout=TIMEOUT)
-            resp.raise_for_status()
-            img = decode_image_bytes(resp.content)
-        except (requests.RequestException, RuntimeError, StreetApiError):
+            _, raw = safe_get(
+                http, url, headers=HTTP_HEADERS, timeout=TIMEOUT,
+                allowed_hosts=("wikimedia.org", "wikipedia.org"), max_bytes=12 * 1024 * 1024,
+            )
+            img = decode_image_bytes(raw)
+        except (requests.RequestException, RuntimeError, StreetApiError, ValueError):
             continue
         pid_stem = safe_stem(row["pageid"], 24)
         target = safe_output_path(root, f"commons_{pid_stem}.jpg")
@@ -251,7 +256,7 @@ def _fetch_one_source(
     radius_m, max_per = cfg["radius_m"], cfg["max_per_source"]
     if src == "lookaround":
         return fetch_lookaround_views(
-            lat, lon, root, headings=cfg["headings"], radius_m=min(radius_m, 150.0),
+            lat, lon, root, radius_m=min(radius_m, 150.0),
             pitch=cfg["pitch"], fov=cfg["fov"],
         )[:max_per]
     if src == "geograph":
@@ -273,7 +278,6 @@ def fetch_offstreet_views(
     max_per_source: int = 6,
     pitch: float = 0.0,
     fov: float = 90.0,
-    headings: Sequence[float] = (0, 60, 120, 180, 240, 300),
     keywords: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Fetch across off-street sources, isolating per-source errors."""
@@ -282,7 +286,7 @@ def fetch_offstreet_views(
     root.mkdir(parents=True, exist_ok=True)
     cfg = {
         "radius_m": radius_m, "max_per_source": max(0, int(max_per_source)),
-        "pitch": pitch, "fov": fov, "headings": headings, "keywords": keywords,
+        "pitch": pitch, "fov": fov, "keywords": keywords,
     }
     views: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
