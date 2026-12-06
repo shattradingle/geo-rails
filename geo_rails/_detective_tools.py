@@ -6,6 +6,7 @@ registry, the board-mutating actions, and the structured-error boundary.
 
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 
 from ._detective_tools_base import (
@@ -111,7 +112,7 @@ _SIMPLE = {
 }
 
 
-_EXTRA_ERRORS = (LookupError, ArithmeticError, UnicodeError)
+_EXTRA_ERRORS = (LookupError, ArithmeticError, UnicodeError, subprocess.SubprocessError)
 
 
 def dispatch(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -140,6 +141,9 @@ def _dispatch_rare(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolRe
     from . import _detective_tools_geo as geo
     if action in geo.ACTIONS:
         return geo.run(action, raw, ctx)
+    from . import _detective_tools_offstreet as offstreet_tools
+    if action in offstreet_tools.ACTIONS:
+        return offstreet_tools.run(action, raw, ctx)
     from . import _detective_tools_visual as visual
     if action in visual.ACTIONS:
         return visual.run(action, raw, ctx)
