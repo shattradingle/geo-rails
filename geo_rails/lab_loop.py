@@ -30,6 +30,41 @@ def git_output(args: list[str], cwd: Path) -> str:
     return proc.stdout.strip()
 
 
+def _diff_chunks(diff: str, max_chars: int = 9000) -> list[str]:
+    parts = [p if i == 0 else "diff --git " + p for i, p in enumerate(diff.split("\ndiff --git ")) if p.strip()]
+    chunks: list[str] = []
+    cur = ""
+    for part in parts:
+        pieces = [part[j : j + max_chars] for j in range(0, len(part), max_chars)] if len(part) > max_chars else [part]
+        for piece in pieces:
+            if cur and len(cur) + len(piece) + 1 > max_chars:
+                chunks.append(cur)
+                cur = piece
+            else:
+                cur = f"{cur}\n{piece}".strip() if cur else piece
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _audit_chunk(repo: Path, exe: str, llm_roles: Path, sys_msg: str, chunk: str, idx: int, total: int) -> tuple[bool, str]:
+    proc = None
+    for role in ("verify", "sec"):
+        try:
+            proc = run_cmd([exe, str(llm_roles), "call", "--role", role, "--system", sys_msg, "--prompt", chunk], repo, timeout=180.0)
+        except subprocess.TimeoutExpired:
+            proc = None
+            continue
+        if proc.returncode == 0:
+            break
+    if proc is None:
+        return False, f"audit timeout on chunk {idx}/{total}"
+    if proc.returncode != 0:
+        return False, f"audit error: {proc.stderr.strip()[-160:]}"
+    text = " ".join(proc.stdout.split())
+    return (False, text[:220]) if text.upper().startswith("FLAG") else (True, "ok")
+
+
 def cross_family_audit(repo: Path, branch: str, exe: str) -> tuple[bool, str]:
     llm_roles = TOOLS_DIR / "llm_roles.py"
     if not llm_roles.is_file():
@@ -37,20 +72,18 @@ def cross_family_audit(repo: Path, branch: str, exe: str) -> tuple[bool, str]:
     diff = git_output(["diff", f"HEAD..{branch}"], repo)
     if not diff.strip():
         return False, "empty branch diff"
-    if len(diff) > 24000:
-        return False, f"branch diff too large to audit safely ({len(diff)} chars > 24000)"
+    chunks = _diff_chunks(diff)
+    if len(chunks) > 10:
+        return False, f"branch diff too large to audit safely ({len(diff)} chars across {len(chunks)} chunks)"
     sys_msg = (
         "Audit this geo-rails branch diff strictly for bugs, malware/unsafe weight loading "
         "(pickle/torch.load/trust_remote_code), leaks, or eval cheating. Reply CLEAN or FLAG: <reason>."
     )
-    proc = run_cmd(
-        [exe, str(llm_roles), "call", "--role", "verify", "--system", sys_msg, "--prompt", diff],
-        repo, timeout=90.0,
-    )
-    if proc.returncode != 0:
-        return False, f"audit error: {proc.stderr.strip()[-160:]}"
-    text = proc.stdout.strip()
-    return (False, text.splitlines()[0][:200]) if text.upper().startswith("FLAG") else (True, "audit CLEAN")
+    for idx, chunk in enumerate(chunks, start=1):
+        ok, msg = _audit_chunk(repo, exe, llm_roles, sys_msg, chunk, idx, len(chunks))
+        if not ok:
+            return False, msg
+    return True, "audit CLEAN"
 
 
 def gather_sota_hints(*, enable_hf: bool = True) -> dict[str, Any]:

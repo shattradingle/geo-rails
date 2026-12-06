@@ -169,6 +169,8 @@ def test_audit_patch_safety_catches_malware_vectors() -> None:
     assert len(deleted) == 1 and "locked harness" in deleted[0]
     shell_call = sw.audit_patch_safety("+++ b/geo_rails/evil2.py\n+os.system('id')\n+ctypes.CDLL('x')\n")
     assert len(shell_call) == 2
+    assert sw.audit_patch_safety("+++ b/geo_rails/_aidet_worker.py\n+vision = model.eval()\n") == []
+    assert len(sw.audit_patch_safety("+++ b/geo_rails/evil3.py\n+eval('1+1')\n")) == 1
 
 
 def test_pull_exam_strips_exif_and_enforces_separation(tmp_path: Path) -> None:

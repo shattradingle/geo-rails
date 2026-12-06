@@ -10,6 +10,7 @@ import sys
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 import requests
 from PIL import Image, ImageOps
@@ -92,37 +93,55 @@ def _fetch_pin_image(
     return _fetch_wiki_image(session, lat, lon, dest)
 
 
-def _fetch_wiki_image(
-    session: requests.Session, lat: float, lon: float, dest: Path,
-) -> tuple[float, float, str] | None:
-    resp = session.get(WIKI_API, params={
-        "action": "query", "list": "geosearch", "gscoord": f"{lat}|{lon}",
-        "gsradius": 8000, "gslimit": 15, "gsnamespace": 6, "format": "json",
-    }, timeout=12)
-    resp.raise_for_status()
-    hits = resp.json().get("query", {}).get("geosearch", [])
-    for hit in hits:
-        if any(bad in hit.get("title", "") for bad in WIKI_BAD):
-            continue
-        info = session.get(WIKI_API, params={
-            "action": "query", "titles": hit["title"], "prop": "imageinfo",
-            "iiprop": "url|mime", "iiurlwidth": 1280, "format": "json",
-        }, timeout=12).json().get("query", {}).get("pages", {})
-        ii = (next(iter(info.values()), {}).get("imageinfo") or [{}])[0]
-        url, mime = ii.get("thumburl") or ii.get("url"), str(ii.get("mime") or "")
-        if not url or not mime.startswith("image/") or "tiff" in mime:
-            continue
+def _wiki_query(session: requests.Session, params: dict[str, Any]) -> dict[str, Any]:
+    try:
+        resp = session.get(WIKI_API, params=params, timeout=12)
+        if resp.status_code != 200:
+            return {}
+        data = resp.json()
+        return data.get("query", {}) if isinstance(data, dict) else {}
+    except (requests.RequestException, ValueError):
+        return {}
+
+
+def _download_valid_wiki(session: requests.Session, url: str, dest: Path) -> bool:
+    try:
         img_resp = session.get(url, timeout=15)
-        if img_resp.status_code != 200 or len(img_resp.content) < 8192:
-            continue
+    except requests.RequestException:
+        return False
+    if img_resp.status_code != 200 or len(img_resp.content) < 8192:
+        return False
+    try:
         with tempfile.TemporaryDirectory() as td:
             raw = Path(td) / "wiki.jpg"
             raw.write_bytes(img_resp.content)
             with Image.open(raw) as im:
                 if min(im.size) < 320:
-                    continue
+                    return False
             strip_exif_jpeg(raw, dest)
-        return float(hit["lat"]), float(hit["lon"]), "wikimedia/cc"
+    except OSError:
+        return False
+    return True
+
+
+def _fetch_wiki_image(
+    session: requests.Session, lat: float, lon: float, dest: Path,
+) -> tuple[float, float, str] | None:
+    hits = _wiki_query(session, {
+        "action": "query", "list": "geosearch", "gscoord": f"{lat}|{lon}",
+        "gsradius": 8000, "gslimit": 15, "gsnamespace": 6, "format": "json",
+    }).get("geosearch", [])
+    for hit in hits:
+        if any(bad in hit.get("title", "") for bad in WIKI_BAD):
+            continue
+        info = _wiki_query(session, {
+            "action": "query", "titles": hit["title"], "prop": "imageinfo",
+            "iiprop": "url|mime", "iiurlwidth": 1280, "format": "json",
+        }).get("pages", {})
+        ii = (next(iter(info.values()), {}).get("imageinfo") or [{}])[0]
+        url, mime = ii.get("thumburl") or ii.get("url"), str(ii.get("mime") or "")
+        if url and mime.startswith("image/") and "tiff" not in mime and _download_valid_wiki(session, url, dest):
+            return float(hit["lat"]), float(hit["lon"]), "wikimedia/cc"
     return None
 
 

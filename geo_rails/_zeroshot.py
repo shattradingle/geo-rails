@@ -1,7 +1,8 @@
 """Shared zero-shot CLIP prompt scorer, executed in the cached aidet venv.
 
-The zero venv has no torch, so inference runs as one JSON-ful subprocess.  Tests
-inject their own scorer; this module only owns the process boundary and parsing.
+The zero venv has no torch, so inference runs in the warm aidet daemon when it
+is reachable and falls back to one JSON-ful subprocess otherwise.  Tests inject
+their own scorer; this module owns both process boundaries and all parsing.
 """
 
 from __future__ import annotations
@@ -11,13 +12,18 @@ import math
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from ._aidet_client import call_aidet
 
 MODEL = "geolocal/StreetCLIP"
 AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
 ROOT = Path(__file__).resolve().parents[1]
 WORKER_TIMEOUT = 900.0
+MAX_PROMPTS = 512
 
 _SCRIPT = r"""
 import json, sys
@@ -37,6 +43,44 @@ print(json.dumps(logits.softmax(dim=1)[0].tolist()))
 
 class ZeroShotError(RuntimeError):
     """The aidet worker could not return one finite probability per prompt."""
+
+
+def normalize_prompts(prompts: Sequence[str]) -> tuple[str, ...]:
+    """Trim prompts before any forward pass; blank or oversized input is a bug."""
+    clean = tuple(str(prompt).strip() for prompt in prompts)
+    if not clean or any(not prompt for prompt in clean):
+        raise ValueError("prompts must be a non-empty list of non-empty strings")
+    if len(clean) > MAX_PROMPTS:
+        raise ValueError(f"at most {MAX_PROMPTS} prompts, got {len(clean)}")
+    return clean
+
+
+@dataclass(frozen=True)
+class ScoreRequest:
+    """One scored image, parsed from the worker payload at the socket boundary."""
+
+    image: Path
+    prompts: tuple[str, ...]
+    model: str = MODEL
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, Any]) -> ScoreRequest:
+        image = payload.get("image")
+        if not isinstance(image, str) or not image.strip():
+            raise ValueError("image must be non-blank text")
+        raw = payload.get("prompts")
+        if not isinstance(raw, list) or not all(isinstance(v, str) for v in raw):
+            raise ValueError("prompts must be a list of strings")
+        model = payload.get("model", MODEL)
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("model must be non-blank text")
+        # Allowlist: a stray id would pull unreviewed weights into the daemon.
+        if model != MODEL:
+            raise ValueError(f"model must be {MODEL!r}, got {model!r}")
+        return cls(Path(image), normalize_prompts(raw), model)
+
+    def to_payload(self) -> dict[str, Any]:
+        return {"image": str(self.image), "prompts": list(self.prompts), "model": self.model}
 
 
 def validate_scores(raw: object, expected: int) -> tuple[float, ...]:
@@ -65,6 +109,56 @@ def parse_scores(stdout: str, expected: int) -> tuple[float, ...]:
     return validate_scores(raw, expected)
 
 
+def _load_clip(model: str) -> tuple[Any, Any]:
+    """Load evaluate-only weights; only ever called inside the aidet venv."""
+    from transformers import CLIPModel, CLIPProcessor
+
+    clip = CLIPModel.from_pretrained(model, local_files_only=True)
+    processor = CLIPProcessor.from_pretrained(model, local_files_only=True)
+    return clip.eval(), processor
+
+
+def forward_scores(
+    request: ScoreRequest, loaded: tuple[Any, Any]
+) -> tuple[float, ...]:
+    """Softmax each prompt against one image, reusing resident weights."""
+    import torch
+    from PIL import Image
+
+    clip, processor = loaded
+    with Image.open(request.image) as opened:
+        rgb = opened.convert("RGB")
+    inputs = processor(
+        text=list(request.prompts), images=rgb, return_tensors="pt", padding=True
+    )
+    with torch.inference_mode():
+        probs = clip(**inputs).logits_per_image.softmax(dim=1)[0]
+    return validate_scores(probs.tolist(), len(request.prompts))
+
+
+def worker_scores(cache: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    """Warm-worker op: score raw prompts, refusing every model but ``MODEL``."""
+    request = ScoreRequest.from_payload(payload)
+    if not request.image.is_file():
+        raise FileNotFoundError(f"image missing: {request.image}")
+    loaded = cache.get(
+        f"zeroshot:{request.model}", lambda: _load_clip(request.model)
+    )
+    return {"scores": list(forward_scores(request, loaded))}
+
+
+def warm_scores(
+    request: ScoreRequest, timeout: float
+) -> tuple[float, ...] | None:
+    """Try the warm daemon; None means the one-shot worker must run instead."""
+    result = call_aidet("streetclip_scores", request.to_payload(), timeout=timeout)
+    if result is None:
+        return None
+    raw = result.get("scores")
+    # The daemon is ours, so a malformed vector is a bug, never a soft miss.
+    return validate_scores(raw, len(request.prompts))
+
+
 def score_prompts(
     image_path: str | os.PathLike[str],
     prompts: Sequence[str],
@@ -72,13 +166,20 @@ def score_prompts(
     timeout: float = WORKER_TIMEOUT,
     python_exe: str | os.PathLike[str] | None = None,
 ) -> tuple[float, ...]:
-    """Return softmax probability for each prompt, in prompt order."""
-    chosen = tuple(p.strip() for p in prompts)
-    if not chosen or any(not prompt for prompt in chosen):
-        raise ValueError("prompts must be a non-empty list of non-empty strings")
+    """Return softmax probability for each prompt, in prompt order.
+
+    The warm daemon keeps StreetCLIP resident; an explicit ``python_exe`` (tests,
+    callers pinning an interpreter) always takes the one-shot subprocess path.
+    """
+    chosen = normalize_prompts(prompts)
     image = Path(image_path)
     if not image.is_file():
         raise FileNotFoundError(f"image missing: {image}")
+    request = ScoreRequest(image, chosen)
+    if python_exe is None:
+        warm = warm_scores(request, timeout)
+        if warm is not None:
+            return warm
     exe = Path(python_exe or AIDET_PYTHON)
     if not exe.is_file():
         raise FileNotFoundError(f"aidet interpreter missing: {exe}")

@@ -126,7 +126,10 @@ def dispatch(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 def _dispatch_rare(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    """Geo/visual handlers are imported lazily to keep this module cheap."""
+    """Geo/visual/scene handlers are imported lazily to keep this module cheap."""
+    from . import scene_cues
+    if action in scene_cues.ACTIONS:
+        return scene_cues.run(action, raw, ctx)
     from . import _detective_tools_geo as geo
     if action in geo.ACTIONS:
         return geo.run(action, raw, ctx)
