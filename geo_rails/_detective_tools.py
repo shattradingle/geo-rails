@@ -148,6 +148,9 @@ def _dispatch_rare(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolRe
     from . import _detective_tools_offstreet as offstreet_tools
     if action in offstreet_tools.ACTIONS:
         return offstreet_tools.run(action, raw, ctx)
+    from . import _detective_tools_advanced as adv_tools
+    if action in adv_tools.ACTIONS:
+        return adv_tools.run(action, raw, ctx)
     from . import _detective_tools_visual as visual
     if action in visual.ACTIONS:
         return visual.run(action, raw, ctx)

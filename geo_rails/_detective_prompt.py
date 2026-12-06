@@ -35,6 +35,12 @@ TOOLS = {
     "planning_photos": '{"lat":51.51,"lon":-0.128,"radius_m":250,"keywords":["rear","courtyard","elevation"]}',
     "structural_narrow": '{"lat":51.51,"lon":-0.128,"radius_m":350,"keywords":["red brick","cornice"],"asset_ref":"...","pin_top":3}',
     "oblique_aerial": '{"lat":51.51,"lon":-0.128,"zoom":19}',
+    "gsv_history": '{"lat":51.51,"lon":-0.128,"max_dates":2,"prefer_winter":true,"pitch":-12}',
+    "lidar_skyline": '{"lat":51.51,"lon":-0.128,"half_size_m":65,"image":"query"}',
+    "multi_frame_fuse": '{"frames":[{"frame_id":"f1","timestamp_s":0,"candidates":[...]}],"pin_top":2}',
+    "audio_night_cues": '{"image":"query","media_path":"optional_video.mp4"}',
+    "doc_exhaust": '{"lat":51.51,"lon":-0.128,"radius_m":300}',
+    "rectify_crop": '{"image":"query"}',
     "match": '{"query_image":"query","candidate_id":"h01"}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
     "triangulate": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2},{"name":"hall","px":300,"py":410,"lat":54.61,"lon":25.19}]}',
@@ -314,6 +320,10 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
         "candidate_id", "lat", "lon", "escalated", "stage1_inliers",
         "escalation_note", "confirm_ready", "proposed_tier", "reused_cache",
         "errors", "applications_checked", "pinned_ids", "mode", "earth_3d_url",
+        "sky_view_factor", "canyon_class", "sightlines", "clusters", "night_sky",
+        "audio", "rectified", "tilt_deg", "path", "match", "mean_obstruction_deg",
+        "max_obstruction_deg", "ground_elev_m", "reason", "before_dev_deg",
+        "after_dev_deg", "valid_frac",
     )
     trimmed = {key: result[key] for key in keep if key in result}
     trimmed["artifact_image"] = result.get("artifact_image")

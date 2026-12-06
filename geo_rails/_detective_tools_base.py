@@ -113,6 +113,8 @@ def _number(raw: dict[str, Any], key: str, *, lo: float | None = None,
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise TypeError(f"{key} must be numeric")
     number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{key} must be finite: {value}")
     if (lo is not None and number < lo) or (hi is not None and number > hi):
         raise ValueError(f"{key} out of range: {number}")
     return number
@@ -136,7 +138,10 @@ def _str_list(raw: dict[str, Any], key: str) -> list[str]:
 
 
 QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
-IMAGE_DIRS = ("", "street", "crops", "ref_crops", "street_walk", "sat", "frames", "offstreet", "planning", "oblique")
+IMAGE_DIRS = (
+    "", "street", "crops", "ref_crops", "street_walk", "sat", "frames",
+    "offstreet", "planning", "oblique", "gsv_hist", "rectified", "doc_exhaust",
+)
 
 
 def _resolve_crop_alias(raw: str, ctx: ToolContext) -> Path | None:

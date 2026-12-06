@@ -6,12 +6,17 @@ import json
 import re
 from typing import Any
 
-DEDUPE_ACTIONS = frozenset({"web_search", "nominatim", "sat_grid", "meta_lookup", "structural_narrow", "oblique_aerial"})
+DEDUPE_ACTIONS = frozenset({
+    "web_search", "nominatim", "sat_grid", "meta_lookup",
+    "structural_narrow", "oblique_aerial", "lidar_skyline",
+    "gsv_history", "doc_exhaust", "rectify_crop", "audio_night_cues", "multi_frame_fuse",
+})
 THRASH_ACTIONS = frozenset({"crop", "ocr", "web_search", "sat_grid", "nominatim", "reverse"})
 LOOKUP_FAMILY = frozenset({"crop", "ocr", "web_search", "nominatim", "reverse", "meta_lookup"})
 VERIFY_RESET = frozenset({
     "street", "street_walk", "match", "overpass_intersect", "skyline", "pose",
     "triangulate", "offstreet", "planning_photos", "structural_narrow", "oblique_aerial",
+    "gsv_history", "lidar_skyline", "doc_exhaust",
 })
 
 MAX_QUERY_CROPS = 3

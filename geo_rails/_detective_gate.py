@@ -13,7 +13,8 @@ BRIEF_NEAR_M = 150.0
 RING_TOOLS = frozenset({"overpass_ring", "sat_scan", "skyline", "geoclip",
                         "plonk", "nominatim", "street", "add_hypothesis",
                         "triangulate", "offstreet", "planning_photos",
-                        "structural_narrow", "oblique_aerial"})
+                        "structural_narrow", "oblique_aerial",
+                        "gsv_history", "lidar_skyline", "multi_frame_fuse", "doc_exhaust"})
 CONFIRMED, RING, ABSTAIN = "CONFIRMED", "RING", "ABSTAIN"
 
 
@@ -135,7 +136,7 @@ def _has_confirming_visual(trace: list[dict[str, Any]], cand: Candidate) -> bool
                 decision = str(result.get("decision") or "ABSTAIN")
                 if inliers >= 25 or (inliers >= 12 and decision in {"LOCK", "STRONG"}):
                     return True
-        if (entry.get("ok") and action in {"street", "offstreet", "planning_photos"}
+        if (entry.get("ok") and action in {"street", "offstreet", "planning_photos", "gsv_history", "doc_exhaust"}
                 and isinstance(result, dict)
                 and result.get("candidate_id") == cand.id
                 and int(result.get("count") or 0) > 0):

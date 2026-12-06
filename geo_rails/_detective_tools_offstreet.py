@@ -42,11 +42,13 @@ def _opt_str_list(raw: dict[str, Any], key: str) -> tuple[str, ...]:
 
 def _unique_sheet_path(out_dir: Path, prefix: str) -> Path:
     with _CTX_LOCK:
+        out_dir.mkdir(parents=True, exist_ok=True)
         seq = next_seq(out_dir, prefix)
         candidate = out_dir / f"{prefix}{seq:02d}_sheet.png"
         while candidate.exists():
             seq += 1
             candidate = out_dir / f"{prefix}{seq:02d}_sheet.png"
+        candidate.touch(exist_ok=False)
         return candidate
 
 

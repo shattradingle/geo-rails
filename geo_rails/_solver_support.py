@@ -40,10 +40,11 @@ def _candidate_views(
     if not views:
         widened = True
         wide = max(60.0 * 2.5, 400.0)
+        from . import global_street
         try:
             views = street_api.fetch_street_views(
                 *args, headings=headings, radius_m=wide,
-                sources=("gsv", "panoramax", "kartaview"), **lens,
+                sources=global_street.regional_sources(float(row["lat"]), float(row["lon"])), **lens,
             )
         except (OSError, RuntimeError, ValueError) as exc:
             _warn(warnings, stage, exc)

@@ -88,12 +88,13 @@ def stage_views(out_dir: Path, stage_name: str, prefix: str,
             stage = out_dir / f"{stage_name}_{bump}"
             bump += 1
         stage.mkdir()
+    actual_prefix = prefix if stage.name == stage_name else f"{prefix.rstrip('_')}_{stage.name.rsplit('_', 1)[-1]}_"
     try:
         views = fetch(stage)
         moved: dict[Path, Path] = {}
         for src in stage.iterdir():
             if src.is_file():
-                dest = out_dir / f"{prefix}{src.name}"
+                dest = out_dir / f"{actual_prefix}{src.name}"
                 src.replace(dest)
                 moved[src.resolve()] = dest
         for view in views:

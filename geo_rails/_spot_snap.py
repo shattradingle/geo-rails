@@ -77,7 +77,8 @@ def _default_fetch(
     return stage_views(
         out_dir, f"_snap{seq:02d}", f"snap{seq:02d}_",
         lambda stage: street_api.fetch_street_views(
-            lat, lon, stage, headings=headings, radius_m=radius_m),
+            lat, lon, stage, headings=headings, radius_m=radius_m,
+            sources=("gsv", "lookaround", "streetside", "panoramax", "kartaview", "commons")),
     )
 
 

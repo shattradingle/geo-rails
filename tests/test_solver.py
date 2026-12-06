@@ -101,7 +101,7 @@ def test_zero_view_candidate_widens_retry_and_warns(tmp_path, monkeypatch):
         use_vpr=False, screen_xfeat=False, warnings=warnings)
     assert ranking == [] and owner == {}
     assert [call["radius_m"] for call in calls] == [60.0, 400.0]
-    assert calls[1]["sources"] == ("gsv", "panoramax", "kartaview")
+    assert "gsv" in calls[1]["sources"] and "lookaround" in calls[1]["sources"] and "panoramax" in calls[1]["sources"]
     assert any("zero street views for candidate h01" in item["error"]
                for item in warnings)
 
