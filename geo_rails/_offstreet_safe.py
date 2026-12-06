@@ -1,4 +1,4 @@
-"""Shared input-validation, path-confinement, SSRF, and image-decode guards."""
+"""Shared input-validation, path-confinement, SSRF, redirect, and image-decode guards."""
 
 from __future__ import annotations
 
@@ -6,17 +6,21 @@ import io
 import ipaddress
 import math
 import re
-from collections.abc import Sequence
+import socket
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
+import requests
 from PIL import Image
 
 from ._street_errors import StreetApiError
 
 _SAFE_STEM_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _BLOCKED_HOSTS = frozenset({"localhost", "localhost.localdomain", "metadata.google.internal"})
+GEO_HEADERS = {"User-Agent": "geo-rails/0.15 (+https://github.com/shattradingle/geo-rails)"}
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
 def validate_geo(lat: float, lon: float, radius_m: float = 100.0) -> None:
@@ -57,6 +61,20 @@ def safe_output_path(root: Path, filename: str) -> Path:
     return target
 
 
+def _parse_legacy_ipv4(host: str) -> ipaddress.IPv4Address | None:
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(host))
+    except OSError:
+        return None
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return _parse_legacy_ipv4(host)
+
+
 def is_safe_public_url(url: str, *, allowed_hosts: Sequence[str] = ()) -> bool:
     """Allow only public http(s) URLs; block non-HTTP schemes, localhost, and private IPs."""
     if not isinstance(url, str) or not url.strip():
@@ -67,16 +85,72 @@ def is_safe_public_url(url: str, *, allowed_hosts: Sequence[str] = ()) -> bool:
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host in _BLOCKED_HOSTS or host.endswith((".local", ".internal", ".localhost")):
         return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if not ip.is_global:
-            return False
+    ip = _parse_ip_literal(host)
+    if ip is not None and not ip.is_global:
+        return False
     if allowed_hosts:
         return any(host == dom or host.endswith(f".{dom}") for dom in allowed_hosts)
     return True
+
+
+def _call_get(http: Any, url: str, headers: dict[str, str], timeout: float, stream: bool) -> Any:
+    if isinstance(http, requests.Session):
+        return http.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=stream)
+    return http.get(url, headers=headers, timeout=timeout)
+
+
+def _read_bounded_bytes(resp: Any, max_bytes: int | None) -> bytes:
+    headers = getattr(resp, "headers", None)
+    if max_bytes is not None and isinstance(headers, Mapping):
+        clen = safe_float(headers.get("Content-Length") or headers.get("content-length"))
+        if clen is not None and clen > max_bytes:
+            return b""
+    iter_content = getattr(resp, "iter_content", None)
+    if max_bytes is not None and callable(iter_content):
+        chunks: list[bytes] = []
+        total = 0
+        for chunk in iter_content(65536):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                return b""
+            chunks.append(chunk)
+        return b"".join(chunks)
+    raw = getattr(resp, "content", b"")
+    if max_bytes is not None and len(raw) > max_bytes:
+        return b""
+    return raw
+
+
+def safe_get(
+    http: Any, url: str, *, headers: dict[str, str] | None = None,
+    timeout: float = 15.0, allowed_hosts: Sequence[str] = (),
+    max_bytes: int | None = None, max_redirects: int = 5,
+) -> tuple[Any, bytes]:
+    """Perform a redirect-validated, optionally size-bounded public HTTP GET."""
+    current = url
+    hdrs = headers or GEO_HEADERS
+    for _ in range(max_redirects + 1):
+        if not is_safe_public_url(current, allowed_hosts=allowed_hosts):
+            raise ValueError(f"unsafe URL blocked: {current!r}")
+        resp = _call_get(http, current, hdrs, timeout, stream=max_bytes is not None)
+        status = int(getattr(resp, "status_code", 200))
+        resp_hdrs = getattr(resp, "headers", None)
+        loc = resp_hdrs.get("Location") or resp_hdrs.get("location") if isinstance(resp_hdrs, Mapping) else None
+        if status in _REDIRECT_CODES and isinstance(loc, str) and loc.strip():
+            close = getattr(resp, "close", None)
+            if callable(close):
+                close()
+            current = urljoin(current, loc.strip())
+            continue
+        resp.raise_for_status()
+        raw = _read_bounded_bytes(resp, max_bytes)
+        close = getattr(resp, "close", None)
+        if callable(close) and max_bytes is not None:
+            close()
+        return resp, raw
+    raise ValueError(f"too many redirects fetching {url!r}")
 
 
 def decode_image_bytes(raw: bytes) -> Image.Image:

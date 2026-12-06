@@ -8,7 +8,7 @@ from typing import Any
 
 import requests
 
-from ._offstreet_safe import is_safe_public_url, safe_float, validate_geo
+from ._offstreet_safe import GEO_HEADERS, safe_float, safe_get, validate_geo
 from .geo_math import distance_m
 from .overpass import MIRRORS as OVERPASS_MIRRORS
 
@@ -16,7 +16,7 @@ NHLE_QUERY_URL = (
     "https://services-eu1.arcgis.com/ZOdPfBS3aqqDYPUQ/arcgis/rest/services/"
     "National_Heritage_List_for_England_NHLE_v02_VIEW/FeatureServer/0/query"
 )
-HTTP_HEADERS = {"User-Agent": "geo-rails/0.15 (+https://github.com/shattradingle/geo-rails)"}
+HTTP_HEADERS = GEO_HEADERS
 TIMEOUT = 18.0
 _SCRIPT_STYLE_RE = re.compile(
     r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL
@@ -53,13 +53,15 @@ def _fetch_nhle_description(http: Any, list_entry: Any, url: str) -> str:
         isinstance(list_entry, str) and list_entry.isdigit()
     ):
         urls.append(f"https://britishlistedbuildings.co.uk/10{list_entry}")
-    if is_safe_public_url(url, allowed_hosts=("historicengland.org.uk", "britishlistedbuildings.co.uk")):
-        urls.append(url)
+    if isinstance(url, str) and url.strip():
+        urls.append(url.strip())
     for target in urls:
         try:
-            resp = http.get(target, headers=HTTP_HEADERS, timeout=TIMEOUT)
-            resp.raise_for_status()
-        except (requests.RequestException, RuntimeError, OSError):
+            resp, _ = safe_get(
+                http, target, headers=HTTP_HEADERS, timeout=TIMEOUT,
+                allowed_hosts=("historicengland.org.uk", "britishlistedbuildings.co.uk"),
+            )
+        except (requests.RequestException, RuntimeError, OSError, ValueError):
             continue
         cleaned = _SCRIPT_STYLE_RE.sub(" ", resp.text)
         text = " ".join(_TAG_RE.sub(" ", cleaned).split())
@@ -282,24 +284,22 @@ def narrow_structural(
     keywords: Sequence[str] = (),
     grades: Sequence[str] = (),
     asset_ref: str | None = None,
-    min_levels: float | None = None,
-    max_levels: float | None = None,
+    levels: tuple[float | None, float | None] | None = None,
     material: str | None = None,
-    fetch_descriptions: bool = False,
-    max_candidates: int = 15,
     session: Any = None,
 ) -> dict[str, Any]:
     """Fuse NHLE listed fabric + OSM courtyards + street-furniture refs into ranked pins."""
     validate_geo(lat, lon, radius_m)
-    if max_candidates <= 0:
-        return {"candidates": [], "count": 0, "errors": {}}
+    min_levels, max_levels = levels if levels is not None else (None, None)
+    if min_levels is not None and max_levels is not None and min_levels > max_levels:
+        raise ValueError(f"min_levels ({min_levels}) cannot exceed max_levels ({max_levels})")
     candidates: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
     _exc = (requests.RequestException, RuntimeError, ValueError, OSError, KeyError, TypeError, AttributeError)
     try:
         nhle = query_nhle_listed(
             lat, lon, radius_m=radius_m, grades=grades, keywords=keywords,
-            fetch_descriptions=fetch_descriptions, session=session,
+            fetch_descriptions=bool(keywords), session=session,
         )
         for row in nhle:
             score = 2.0 + 3.0 * int(row["keyword_hits"]) + (1.0 if row["grade"] in {"I", "II*"} else 0.0)
@@ -334,5 +334,5 @@ def narrow_structural(
     except _exc as exc:
         errors["osm"] = f"{type(exc).__name__}: {exc}"
     candidates.sort(key=lambda c: (-float(c["score"]), float(c["distance_m"])))
-    top = candidates[:max_candidates]
+    top = candidates[:15]
     return {"candidates": top, "count": len(top), "errors": errors}

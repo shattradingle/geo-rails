@@ -14,8 +14,10 @@ import requests
 from PIL import Image
 
 from ._offstreet_safe import (
+    GEO_HEADERS,
     decode_image_bytes,
     safe_float,
+    safe_get,
     safe_output_path,
     safe_stem,
     validate_geo,
@@ -33,7 +35,7 @@ BING_BIRDSEYE_URL = (
     "https://dev.virtualearth.net/REST/v1/Imagery/Map/Birdseye/"
     "{lat:.6f},{lon:.6f}/{zoom}"
 )
-HTTP_HEADERS = {"User-Agent": "geo-rails/0.15 (+https://github.com/shattradingle/geo-rails)"}
+HTTP_HEADERS = GEO_HEADERS
 _SKIP_EXT_RE = re.compile(r"\.(svg|pdf|djvu|tif|tiff|ogg|ogv|webm)$", re.IGNORECASE)
 
 
@@ -142,12 +144,14 @@ def fetch_wikidata_geo_photos(
         if len(views) >= max_views:
             break
         qid = info["qid"]
-        img_url = f"{COMMONS_FILEPATH}{quote(fname.replace(' ', '_'))}?width=1024"
+        img_url = f"{COMMONS_FILEPATH}{quote(fname.replace(' ', '_'), safe='')}?width=1024"
         try:
-            resp = http.get(img_url, headers=HTTP_HEADERS, timeout=TIMEOUT, allow_redirects=True)
-            resp.raise_for_status()
-            img = decode_image_bytes(resp.content)
-        except (requests.RequestException, RuntimeError, StreetApiError):
+            _, raw = safe_get(
+                http, img_url, headers=HTTP_HEADERS, timeout=TIMEOUT,
+                allowed_hosts=("wikimedia.org", "wikipedia.org"), max_bytes=12 * 1024 * 1024,
+            )
+            img = decode_image_bytes(raw)
+        except (requests.RequestException, RuntimeError, StreetApiError, ValueError):
             continue
         target = safe_output_path(root, f"wikidata_{safe_stem(qid, 24)}.jpg")
         if _save_ok(target, img):

@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from geo_rails import offstreet
+from geo_rails import _lookaround, offstreet
 
 
 def _textured_image(width: int = 256, height: int = 192, seed: int = 7) -> Image.Image:
@@ -93,7 +93,9 @@ def test_stitch_lookaround_sides_rejects_bad_face_count() -> None:
         offstreet.stitch_lookaround_sides([_textured_image()], _fake_camera_meta()[:1])
 
 
-def test_lookaround_prefers_backpack_within_radius_and_projects(tmp_path: Path) -> None:
+def test_lookaround_prefers_backpack_within_radius_and_projects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Car pano is 8m away, backpack pano is 22m away (both inside 60m radius)
     car = SimpleNamespace(
         id=101, build_id=1, lat=51.51055, lon=-0.12770,
@@ -115,9 +117,10 @@ def test_lookaround_prefers_backpack_within_radius_and_projects(tmp_path: Path) 
         Authenticator=lambda: object(),
         get_panorama_face=lambda pano, face_idx, zoom, auth: _jpeg_bytes(320, 260, seed=face_idx + 10),
     )
+    monkeypatch.setattr(_lookaround, "_load_lookaround_module", lambda: fake_la)
     views = offstreet.fetch_lookaround_views(
         51.5105, -0.1277, tmp_path, headings=(0, 90, 180, 270),
-        radius_m=60.0, pitch=-15.0, fov=75.0, prefer_backpack=True, _lookaround=fake_la,
+        radius_m=60.0, pitch=-15.0, fov=75.0, prefer_backpack=True,
     )
     assert len(views) == 4
     assert all(v["source"] == "lookaround" for v in views)
@@ -126,7 +129,9 @@ def test_lookaround_prefers_backpack_within_radius_and_projects(tmp_path: Path) 
     assert all(Path(v["path"]).is_file() for v in views)
 
 
-def test_lookaround_returns_empty_when_all_panos_outside_radius(tmp_path: Path) -> None:
+def test_lookaround_returns_empty_when_all_panos_outside_radius(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     far = SimpleNamespace(
         id=999, build_id=1, lat=51.525, lon=-0.1277,
         heading=0.0, date=None, coverage_type=SimpleNamespace(name="BACKPACK"),
@@ -137,8 +142,9 @@ def test_lookaround_returns_empty_when_all_panos_outside_radius(tmp_path: Path) 
         Authenticator=lambda: object(),
         get_panorama_face=lambda pano, face_idx, zoom, auth: _jpeg_bytes(),
     )
+    monkeypatch.setattr(_lookaround, "_load_lookaround_module", lambda: fake_la)
     views = offstreet.fetch_lookaround_views(
-        51.5105, -0.1277, tmp_path, radius_m=40.0, _lookaround=fake_la,
+        51.5105, -0.1277, tmp_path, radius_m=40.0,
     )
     assert views == []
 

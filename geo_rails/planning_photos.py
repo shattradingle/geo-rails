@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
@@ -21,6 +21,7 @@ from ._offstreet_safe import (
     decode_image_bytes,
     is_safe_public_url,
     safe_float,
+    safe_get,
     safe_output_path,
     safe_stem,
     validate_geo,
@@ -187,14 +188,13 @@ def discover_document_links(app_url: str, *, session: Any = None) -> list[dict[s
     http = session or _default_session()
     if "online-applications" in app_url:
         try:
-            http.get(app_url, headers=HTTP_HEADERS, timeout=TIMEOUT)
-        except (requests.RequestException, RuntimeError, OSError) as exc:
+            safe_get(http, app_url, headers=HTTP_HEADERS, timeout=TIMEOUT)
+        except (requests.RequestException, RuntimeError, OSError, ValueError) as exc:
             logger.debug("Idox summary pre-warm failed for %s: %s", app_url, exc)
         target_url = _idox_docs_url(app_url)
     else:
         target_url = app_url
-    reply = http.get(target_url, headers=HTTP_HEADERS, timeout=TIMEOUT)
-    reply.raise_for_status()
+    reply, _ = safe_get(http, target_url, headers=HTTP_HEADERS, timeout=TIMEOUT)
     docs: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     for row_html in _ROW_RE.findall(reply.text):
@@ -244,9 +244,10 @@ def extract_pdf_photos(
     safe_pre = safe_stem(prefix, 24, "plan")
     saved, seen_hashes = [], set()
     with tempfile.TemporaryDirectory() as tmp:
+        page_cap = str(max(12, max_images * 3))
         try:
             proc = subprocess.run(
-                [pdfimages, "-png", str(pdf), str(Path(tmp) / "img")],
+                [pdfimages, "-f", "1", "-l", page_cap, "-png", str(pdf), str(Path(tmp) / "img")],
                 capture_output=True, timeout=20, check=False,
             )
         except (subprocess.TimeoutExpired, OSError):
@@ -267,7 +268,7 @@ def extract_pdf_photos(
 
 
 def _looks_like_image(url: str, headers: Any, raw: bytes) -> bool:
-    ctype = str((headers or {}).get("Content-Type") or "").lower() if isinstance(headers, dict) else ""
+    ctype = str(headers.get("Content-Type") or headers.get("content-type") or "").lower() if isinstance(headers, Mapping) else ""
     if ctype.startswith("image/"):
         return True
     if raw[:4] in (b"\x89PNG", b"RIFF") or raw[:2] == b"\xff\xd8":
@@ -280,18 +281,13 @@ def _harvest_doc(
     http: Any, doc: dict[str, Any], out_dir: Path, prefix: str, limit: int
 ) -> list[Path]:
     url = str(doc.get("url") or "")
-    if not is_safe_public_url(url):
+    try:
+        reply, raw = safe_get(http, url, headers=HTTP_HEADERS, timeout=TIMEOUT, max_bytes=MAX_PDF_BYTES)
+    except ValueError:
         return []
-    reply = http.get(url, headers=HTTP_HEADERS, timeout=TIMEOUT)
-    reply.raise_for_status()
-    headers = getattr(reply, "headers", None)
-    if isinstance(headers, dict):
-        clen = safe_float(headers.get("Content-Length"))
-        if clen is not None and clen > MAX_PDF_BYTES:
-            return []
-    raw = reply.content
     if not raw or len(raw) > MAX_PDF_BYTES:
         return []
+    headers = getattr(reply, "headers", None)
     safe_pre = safe_stem(prefix, 24, "plan")
     if _looks_like_image(url, headers, raw):
         try:
