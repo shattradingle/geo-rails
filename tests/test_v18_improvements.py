@@ -329,3 +329,24 @@ def test_v20_ecosia_parser_auto_verify_cap_and_early_abstain_escalate(
     assert seen_models == ["p/m1", "p/m2"]
 
 
+def test_v21_commons_blocks_hardware_and_foreign_country_autopin(tmp_path: Path) -> None:
+    board = Board(tmp_path / "b.json")
+    ctx = ToolContext(
+        tmp_path / "q.png", tmp_path, board,
+        preferred_countries=frozenset({"fi"}),
+        eliminated_countries=frozenset({"de"}),
+    )
+    # 1. Hardware/product Commons titles like PinePhone Docking Bar are filtered out.
+    assert _wiki_leads.extract_wiki_coords([
+        {"title": "File:PinePhone Docking Bar.jpg", "snippet": "[coords: 29.627336,-95.383178]"},
+    ]) == []
+    # 2. Foreign geotagged Wikimedia hits conflicting with preferred country are never auto-pinned.
+    hits = [
+        {"title": "File:Houston Harbor Dock.jpg", "snippet": "[coords: 29.75,-95.28]"},
+        {"title": "File:Lehtisaari Dock.jpg", "snippet": "[coords: 62.255,25.723]"},
+    ]
+    resolved = _wiki_leads.auto_nominatim_leads([], ctx, lambda *_a: [], hits=hits)
+    assert [r["query"] for r in resolved] == ["File:Lehtisaari Dock.jpg"]
+
+
+

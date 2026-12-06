@@ -41,6 +41,10 @@ __all__ = [
 
 
 def parse_exclude(raw: dict[str, Any]) -> ExcludeArgs:
+    if not isinstance(raw.get("artifact"), str) or not raw["artifact"].strip():
+        raise ValueError(
+            "artifact must be non-blank text (pass the inspected filename, e.g. street_contact_sheet.png or sat_grid_*.png)"
+        )
     return ExcludeArgs(_text(raw, "candidate_id"), _text(raw, "reason"),
                        _text(raw, "artifact"), _text(raw, "covers", "artifact view"))
 

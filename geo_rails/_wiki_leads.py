@@ -6,6 +6,7 @@ import re
 from typing import Any
 from urllib.parse import unquote
 
+from . import _country_geo
 from ._detective_tools_base import ToolContext, ToolError, upsert_candidate
 
 _FILE_TITLE = re.compile(r"^File:(.+?)\.(?:jpe?g|png|webp|gif|svg|tif+)$", re.I)
@@ -14,7 +15,8 @@ _WIKI_TITLE = re.compile(r"^(.+?)\s+[-\u2013\u2014]\s+Wikipedia\b", re.I)
 _PAREN_YEAR = re.compile(r"\s*\((?:[^)]*\d{4}[^)]*|\d{2,5})\)\s*$")
 _TRAILING_DATE = re.compile(r"(?:\s+\d{4}(?:[-_]\d{2}){1,2}|\s+\(\d+\))$")
 _NON_PLACE_WORDS = re.compile(
-    r"\b(?:logo|coat of arms|flag|map|locator|emblem|icon|diagram|seal|portrait)\b",
+    r"\b(?:logo|coat of arms|flag|map|locator|emblem|icon|diagram|seal|portrait|"
+    r"docking|smartphone|iphone|pinephone|screenshot|wallpaper|avatar)\b",
     re.I,
 )
 
@@ -83,6 +85,8 @@ def extract_wiki_coords(hits: Any, limit: int = 2) -> list[dict[str, Any]]:
             continue
         seen.add(key)
         title = str(hit.get("title") or "Wikimedia geotag").strip()
+        if _NON_PLACE_WORDS.search(title):
+            continue
         if not title.startswith("File:") and "," not in title and len(title.split()) < 2:
             # Skip broad single-word country/island entity articles like "Sardinia".
             continue
@@ -92,13 +96,28 @@ def extract_wiki_coords(hits: Any, limit: int = 2) -> list[dict[str, Any]]:
     return found
 
 
+def _coords_conflict(lat: float, lon: float, ctx: ToolContext) -> bool:
+    pref = getattr(ctx, "preferred_countries", frozenset())
+    elim = getattr(ctx, "eliminated_countries", frozenset())
+    if not pref and not elim:
+        return False
+    codes = _country_geo.iso2_set(_country_geo.countries_at(lat, lon))
+    if not codes:
+        return False
+    if elim and codes <= elim:
+        return True
+    return bool(pref and not (codes & pref))
+
+
 def auto_nominatim_leads(
     leads: list[str], ctx: ToolContext, nominatim_fn: Any, max_queries: int = 2,
     hits: Any = None,
 ) -> list[dict[str, Any]]:
-    """Register geotagged Wikimedia hits directly, then Nominatim-geocode comma place leads."""
+    """Register aligned geotagged Wikimedia hits directly, then Nominatim-geocode leads."""
     resolved: list[dict[str, Any]] = []
     for geo in extract_wiki_coords(hits, limit=max_queries):
+        if _coords_conflict(geo["lat"], geo["lon"], ctx):
+            continue
         cid = upsert_candidate(
             ctx.board, geo["title"], geo["lat"], geo["lon"],
             f"wikimedia geotag: {geo['title']}",
