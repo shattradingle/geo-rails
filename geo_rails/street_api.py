@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, make_dataclass
 from pathlib import Path
 from typing import Any
@@ -232,7 +233,7 @@ def _pano_equirect_views(session: requests.Session, lat: float, lon: float, out_
         if _save_ok(target, crop):
             views.append(_view("panoramax", target, photo.lat, photo.lon, heading, photo.photo_id, None, (lat, lon)))
     return views
-def _pano_flat_views(session: requests.Session, lat: float, lon: float, out_dir: Path, headings: list[float], photos: list[PanoPhoto]) -> list[StreetView]:
+def _pick_flat_views(session: requests.Session, source: str, lat: float, lon: float, out_dir: Path, headings: list[float], photos: Sequence[PanoPhoto | KartaPhoto], *, sanitize_id: bool = False) -> list[StreetView]:
     loaded: dict[str, Image.Image | None] = {}
     views: list[StreetView] = []
     for heading in headings:
@@ -243,10 +244,15 @@ def _pano_flat_views(session: requests.Session, lat: float, lon: float, out_dir:
             except (requests.RequestException, StreetApiError):
                 loaded[chosen.photo_id] = None
         image = loaded[chosen.photo_id]
-        target = out_dir / f"panoramax_{chosen.photo_id[:24]}_{int(heading)}.jpg"
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", chosen.photo_id)[:32] if sanitize_id else chosen.photo_id[:24]
+        target = out_dir / f"{source}_{stem}_{int(heading)}.jpg"
         if image is not None and _save_ok(target, image):
-            views.append(_view("panoramax", target, chosen.lat, chosen.lon, heading, chosen.photo_id, None, (lat, lon)))
+            views.append(_view(source, target, chosen.lat, chosen.lon, heading, chosen.photo_id, None, (lat, lon)))
     return views
+
+
+def _pano_flat_views(session: requests.Session, lat: float, lon: float, out_dir: Path, headings: list[float], photos: list[PanoPhoto]) -> list[StreetView]:
+    return _pick_flat_views(session, "panoramax", lat, lon, out_dir, headings, photos)
 def fetch_panoramax_views(session: requests.Session, lat: float, lon: float, out_dir: Path, headings: list[float], radius_m: float, *, pitch: float = 0.0, fov: float = 90.0) -> list[StreetView]:
     photos = _fetch_panoramax_photos(session, lat, lon, radius_m)
     if not photos:
@@ -290,21 +296,7 @@ def fetch_kartaview_views(session: requests.Session, lat: float, lon: float, out
     if not photos:
         return []
     photos.sort(key=lambda p: distance_m(lat, lon, p.lat, p.lon))
-    loaded: dict[str, Image.Image | None] = {}
-    views: list[StreetView] = []
-    for heading in headings:
-        chosen = min(photos, key=lambda p: (_heading_delta(p.heading or 0.0, heading), distance_m(lat, lon, p.lat, p.lon)))
-        if chosen.photo_id not in loaded:
-            try:
-                loaded[chosen.photo_id] = _fetch_image(session, chosen.url)
-            except (requests.RequestException, StreetApiError):
-                loaded[chosen.photo_id] = None
-        image = loaded[chosen.photo_id]
-        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", chosen.photo_id)[:32]
-        target = out_dir / f"kartaview_{safe_id}_{int(heading)}.jpg"
-        if image is not None and _save_ok(target, image):
-            views.append(_view("kartaview", target, chosen.lat, chosen.lon, heading, chosen.photo_id, None, (lat, lon)))
-    return views
+    return _pick_flat_views(session, "kartaview", lat, lon, out_dir, headings, photos, sanitize_id=True)
 def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
     """Try sources in order and return the first one that yields usable views."""
     _validate(lat, lon, radius_m)

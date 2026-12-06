@@ -15,7 +15,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
@@ -175,11 +174,6 @@ def _result_from_probs(image_path: str | os.PathLike[str], coords: np.ndarray,
     return GeoClipResult(str(image_path), backend, time.monotonic() - started,
                          predictions, hotspots)
 
-
-def _torch_components() -> dict[str, Any]:
-    """Expose the aidet-venv torch stack for the determinism regression test."""
-    from ._geoclip_torch import COMPONENTS
-    return COMPONENTS
 
 def _cached_inference(
     image_path: str | os.PathLike[str], top_k: int, radius_km: float, root: Path
