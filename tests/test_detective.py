@@ -693,3 +693,24 @@ def test_parallel_batch_sibling_crash_preserves_trace(
     assert [(e["action"], e["ok"]) for e in payload["trace"][:2]] == [
         ("crop", True), ("nominatim", False),
     ]
+
+
+def test_parse_action_json_string_args_and_schema_recovery(
+    tmp_path: Path, photo: Path, settings: LlmSettings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    parsed = detective.parse_action({"action": "crop", "args": '{"box": [0.1, 0.1, 0.3, 0.3]}'})
+    assert parsed.args == {"box": [0.1, 0.1, 0.3, 0.3]}
+
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    turns = iter([
+        json.dumps({"action": "crop", "args": ["not-an-object"]}),
+        action("crop", box=[0.1, 0.1, 0.3, 0.3]),
+        action("finish", proposed_tier="RING"),
+    ])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "recover"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=5,
+    )
+    assert "error" not in payload
+    assert [e["action"] for e in payload["trace"]] == ["_schema_error", "crop", "finish"]

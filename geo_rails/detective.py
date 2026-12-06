@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -37,18 +38,25 @@ class Action:
     args: dict[str, Any]
 
 
+def _parse_args_obj(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str) and raw.strip().startswith("{"):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise TypeError("args must be an object") from exc
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise TypeError("args must be an object")
+    return raw
+
+
 def parse_action(doc: dict[str, Any]) -> Action:
     action = doc.get("action")
     if not isinstance(action, str) or not action.strip():
         raise ValueError("action must be a non-blank string")
-    args = doc.get("args")
-    if args is None:
-        args = {}
-    if not isinstance(args, dict):
-        raise TypeError("args must be an object")
     thought = doc.get("thought")
-    return Action(thought.strip() if isinstance(thought, str) else "",
-                  action.strip(), args)
+    return Action(thought.strip() if isinstance(thought, str) else "", action.strip(), _parse_args_obj(doc.get("args")))
 
 
 MAX_BATCH_ACTIONS = 3
@@ -247,6 +255,7 @@ def _run_loop(
     last: dict[str, Any] | None = None
     artifacts: list[str] = []
     llm_error, escalated = "", False
+    schema_streak = 0
     for step in range(max_steps):
         if len(trace) >= max_steps:
             break
@@ -257,9 +266,22 @@ def _run_loop(
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
                 max_steps - len(trace), history, last, artifacts, intake)
-        except (LlmError, ValueError, TypeError) as exc:
+        except LlmError as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
+        except (ValueError, TypeError) as exc:
+            schema_streak += 1
+            err_msg = f"{type(exc).__name__}: {exc}"
+            trace.append({"step": step, "thought": "", "action": "_schema_error",
+                          "args": {}, "ok": False, "result": {"error": err_msg}})
+            history.append({"step": step, "action": "_schema_error", "ok": False, "thought": ""})
+            last = {"action": "_schema_error", "ok": False,
+                    "error": f"{err_msg}. Reply ONLY with JSON having 'action' and object 'args'."}
+            if schema_streak >= 3 or len(trace) >= max_steps:
+                llm_error = err_msg
+                break
+            continue
+        schema_streak = 0
         for action, result, payload in zip(actions, results, payloads, strict=True):
             trace.append({"step": step, "thought": action.thought,
                           "action": action.action, "args": action.args,

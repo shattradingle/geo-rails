@@ -113,3 +113,13 @@ def test_apply_soft_cues_accepts_strings_and_rejects_malformed():
         cues_auto.apply_soft_cues({"United Kingdom": 1.0}, soft_cues=[42])
     with pytest.raises(ValueError):
         cues_auto.apply_soft_cues({"United Kingdom": 1.0}, soft_weight=-1)
+
+
+def test_low_margin_binary_cue_is_dropped(tmp_path):
+    image = tmp_path / "flip.png"
+    make_image(image)
+    result = cues_auto.extract_visual_cues(
+        image,
+        scorer=scorer("on the left side", high=0.51, rest=0.49),
+    )
+    assert all(d.trait != "driving_side" for d in (*result.hard_cues, *result.soft_cues))
