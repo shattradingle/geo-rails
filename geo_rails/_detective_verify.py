@@ -97,17 +97,33 @@ def _top_unverified(board: Board, trace: list[dict[str, Any]], limit: int = 1) -
     return active[:limit]
 
 
+MAX_AUTO_VERIFY_CANDS = 2
+
+
 def _match_staged_views(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext, seen: set[str],
 ) -> tuple[bool, bool]:
     changed = False
-    for cid, paths in list(ctx.candidate_views.items()):
+    # Prioritize non-prior hypotheses and newest staged candidates so verify finishes fast.
+    ordered = sorted(
+        list(ctx.candidate_views.items()),
+        key=lambda kv: (
+            kv[0] in board.candidates and not kv[0].startswith("p"),
+            len(board.candidates[kv[0]].evidence) if kv[0] in board.candidates else 0,
+        ),
+        reverse=True,
+    )
+    checked = 0
+    for cid, paths in ordered:
+        if checked >= MAX_AUTO_VERIFY_CANDS:
+            break
         cand = board.candidates.get(cid)
         if cand is None or cand.status == "excluded":
             continue
         unmatched = [p for p in paths if Path(p).is_file() and str(Path(p).resolve()) not in seen]
         if not unmatched:
             continue
+        checked += 1
         args = {"candidate_id": cid, "query_image": "query", "candidate_images": unmatched[:12]}
         try:
             res = run_match(args, ctx)

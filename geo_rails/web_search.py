@@ -23,8 +23,10 @@ from ._web_search_extra import (
 )
 from ._web_search_extra import (
     WIKI_URL,
+    bing_cooled_down,
     fetch_wiki_and_commons,
     filter_bing_honeypot,
+    note_bing_result,
 )
 
 try:  # Browser-like TLS helps against DDG's light anti-bot page.
@@ -211,14 +213,21 @@ def _bing_get(query: str, timeout: float) -> Any:
 
 
 def _fetch_bing(query: str, limit: int, timeout: float) -> list[SearchHit]:
+    if bing_cooled_down():
+        return []
     response = _bing_get(query, timeout=timeout)
     status = int(getattr(response, "status_code", 0))
     text = getattr(response, "text", "") or ""
     if status >= 400:
         return []
-    hits = filter_bing_honeypot(parse_bing_results(text, limit), query)
+    raw_hits = parse_bing_results(text, limit)
+    hits = filter_bing_honeypot(raw_hits, query)
     if hits:
+        note_bing_result(clean=True)
         return hits
+    if raw_hits and not hits:
+        note_bing_result(clean=False)
+        return []
     if is_blocked(text) or '"' not in query:
         return []
     # Bing rejects near-miss OCR when wrapped in quotes; retry unquoted once.

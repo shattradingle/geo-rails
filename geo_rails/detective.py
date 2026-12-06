@@ -235,6 +235,7 @@ def _run_loop(
     last: dict[str, Any] | None = None
     artifacts: list[str] = []
     llm_error, escalated, schema_streak, guard = "", False, 0, LoopGuard()
+    abstain_nudged = False
     for step in range(max_steps):
         if len(trace) >= max_steps:
             break
@@ -261,6 +262,20 @@ def _run_loop(
                 break
             continue
         schema_streak = 0
+        early_abstain = (
+            escalate_role and not escalated and not abstain_nudged
+            and step + 2 < max_steps
+            and any(a.action == "finish" and str(a.args.get("proposed_tier") or "ABSTAIN").upper() == "ABSTAIN"
+                    for a in actions)
+            and sum(1 for e in trace if e.get("action") in {"street", "match"}) < 2
+        )
+        if early_abstain:
+            abstain_nudged = True
+            session.switch_role(escalate_role, free_first=False)
+            escalated = True
+            last = {"action": "finish", "ok": False,
+                    "error": "Premature ABSTAIN blocked before street verification; test top candidate with street+match or search tools first."}
+            continue
         for action, result, payload in zip(actions, results, payloads, strict=True):
             trace.append({"step": step, "thought": action.thought, "action": action.action,
                           "args": action.args, "ok": result.ok, "result": payload})
