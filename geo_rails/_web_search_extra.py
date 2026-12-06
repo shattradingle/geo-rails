@@ -2,15 +2,23 @@
 
 from __future__ import annotations
 
+import html
 import re
+import time
 import unicodedata
 from typing import Any
 from urllib.parse import urlparse
 
 import requests
 
+try:
+    from curl_cffi import requests as cffi_requests
+except ImportError:  # pragma: no cover - slim installs only
+    cffi_requests = None
+
 COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
+ECOSIA_URL = "https://www.ecosia.org/search"
 WIKI_HEADERS = {"User-Agent": "geo-rails/1.0"}
 _STOP_TERMS = frozenset({"and", "the", "for", "with", "site", "inurl", "intitle", "or"})
 _PORTAL_SPAM = frozenset({
@@ -81,15 +89,24 @@ def wiki_host_for(query: str) -> str:
 
 
 def _page_relevant(title: str, extract: str, query: str, namespace: int) -> bool:
-    if namespace == 6:
-        return True
-    quoted = [q.strip() for q in re.findall(r'"([^"]{4,60})"', query) if len(q.strip()) >= 4]
     blob = _fold(f"{title} {extract}")
+    terms = query_terms(query)
+    if namespace == 6:
+        if title.startswith("File:ISS0"):
+            return False
+        non_num = [t for t in terms if not t.isdigit()]
+        # Reject camera-number/digit-only matches (e.g. phone "9333" hitting "IMG 9333.jpg").
+        if non_num and not any(t in blob for t in non_num):
+            return False
+        return True
+    quoted = [
+        q.strip() for q in re.findall(r'"([^"]{4,60})"', query)
+        if sum(ch.isalpha() for ch in q) >= 4
+    ]
     if quoted:
         non_generic = [q for q in quoted if _fold(q) not in {"comune di", "city of"}]
         if non_generic and not any(_fold(q) in blob for q in non_generic):
             return False
-    terms = query_terms(query)
     if len(terms) >= 2 and not any(t in blob for t in terms):
         return False
     return True
@@ -130,18 +147,98 @@ def query_mediawiki(
     return hits
 
 
-def fetch_wiki_and_commons(
-    query: str, limit: int, timeout: float, hit_cls: Any,
-    wiki_url: str = WIKI_URL,
-) -> list[Any]:
+def _ecosia_get(query: str, timeout: float) -> Any:
+    if cffi_requests is not None:
+        return cffi_requests.get(
+            ECOSIA_URL, params={"q": query}, impersonate="chrome",
+            timeout=min(timeout, 6.0), allow_redirects=True,
+        )
+    return requests.get(
+        ECOSIA_URL, params={"q": query}, headers={"User-Agent": "Mozilla/5.0 Chrome/125.0"},
+        timeout=min(timeout, 6.0), allow_redirects=True,
+    )
+
+
+def parse_ecosia_results(text: str, limit: int, hit_cls: Any) -> list[Any]:
+    """Parse Ecosia organic web cards (Google-backed), skipping Ecosia chrome."""
+    blocks = re.findall(
+        r'<div[^>]*data-test-id="mainline-result-web"[^>]*>(.*?)'
+        r'(?=<div[^>]*data-test-id="mainline-result-web"|$)',
+        text, re.S,
+    )
     hits: list[Any] = []
+    seen: set[str] = set()
+    for block in blocks:
+        link_m = re.search(
+            r'data-test-id="result-link"[^>]+href="([^"]+)"'
+            r'|href="([^"]+)"[^>]+data-test-id="result-link"',
+            block,
+        )
+        if not link_m:
+            continue
+        url = html.unescape((link_m.group(1) or link_m.group(2)).strip())
+        host = urlparse(url).netloc.lower()
+        if not url.startswith(("http://", "https://")) or "ecosia.org" in host or url in seen:
+            continue
+        t_m = re.search(
+            r'<a[^>]+data-test-id="result-title"[^>]*>(.*?)</a>|<h2[^>]*>(.*?)</h2>',
+            block, re.S,
+        )
+        s_m = re.search(
+            r'data-test-id="web-result-description"[^>]*>(.*?)</div>'
+            r'|<p[^>]*class="[^"]*description[^"]*"[^>]*>(.*?)</p>',
+            block, re.S,
+        )
+        raw_title = (t_m.group(1) or t_m.group(2)) if t_m else ""
+        raw_snip = (s_m.group(1) or s_m.group(2)) if s_m else ""
+        title = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw_title)).split())
+        snip = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw_snip)).split())
+        if not title:
+            continue
+        seen.add(url)
+        hits.append(hit_cls(title[:300], url, snip[:500]))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
+def fetch_ecosia(query: str, limit: int, timeout: float, hit_cls: Any) -> list[Any]:
+    """Fetch Ecosia organic hits; if a quoted query returns empty, retry unquoted once."""
+    for candidate in (query, " ".join(query.replace('"', "").split())):
+        if not candidate:
+            continue
+        try:
+            resp = _ecosia_get(candidate, timeout)
+        except (*_REQUEST_ERRORS, ValueError):
+            return []
+        if int(getattr(resp, "status_code", 0)) >= 400:
+            continue
+        hits = filter_bing_honeypot(
+            parse_ecosia_results(getattr(resp, "text", "") or "", limit, hit_cls),
+            candidate,
+        )
+        if hits:
+            return hits
+        if '"' not in query:
+            break
+    return []
+
+
+def _collect_mediawiki_hits(
+    query: str, limit: int, timeout: float, hit_cls: Any, wiki_url: str,
+) -> tuple[list[Any], list[Any], set[str]]:
+    geotagged: list[Any] = []
+    wiki_only: list[Any] = []
     seen: set[str] = set()
     urls = [COMMONS_URL]
     host = wiki_host_for(query)
     if host != "en.wikipedia.org":
         urls.append(f"https://{host}/w/api.php")
     urls.append(wiki_url)
-    quoted = [q.strip() for q in re.findall(r'"([^"]{4,60})"', query) if len(q.strip()) >= 4]
+    quoted = [
+        q.strip() for q in re.findall(r'"([^"]{4,60})"', query)
+        if sum(ch.isalpha() for ch in q) >= 4
+    ]
     for api_url in urls:
         ns = 6 if api_url == COMMONS_URL else 0
         try:
@@ -155,7 +252,43 @@ def fetch_wiki_and_commons(
             if hit.url in seen:
                 continue
             seen.add(hit.url)
-            hits.append(hit)
-            if len(hits) >= limit:
-                return hits
-    return hits
+            target = geotagged if "[coords:" in (hit.snippet or "") else wiki_only
+            target.append(hit)
+            if len(geotagged) >= limit:
+                return geotagged, wiki_only, seen
+    return geotagged, wiki_only, seen
+
+
+def fetch_wiki_and_commons(
+    query: str, limit: int, timeout: float, hit_cls: Any,
+    wiki_url: str = WIKI_URL,
+) -> list[Any]:
+    """Combine Wikimedia Commons geotags, localized Wikipedia, and Ecosia Google web hits."""
+    hits, wiki_only, seen = _collect_mediawiki_hits(query, limit, timeout, hit_cls, wiki_url)
+    if len(hits) < limit:
+        for hit in fetch_ecosia(query, limit - len(hits), timeout, hit_cls):
+            if hit.url not in seen:
+                seen.add(hit.url)
+                hits.append(hit)
+    hits.extend(wiki_only[: max(0, limit - len(hits))])
+    return hits[:limit]
+
+
+_BING_HONEYPOT_UNTIL = 0.0
+_BING_HONEYPOT_STREAK = 0
+BING_HONEYPOT_COOLDOWN_S = 180.0
+
+
+def bing_cooled_down() -> bool:
+    return time.monotonic() < _BING_HONEYPOT_UNTIL
+
+
+def note_bing_result(*, clean: bool) -> None:
+    global _BING_HONEYPOT_UNTIL, _BING_HONEYPOT_STREAK
+    if clean:
+        _BING_HONEYPOT_STREAK = 0
+        _BING_HONEYPOT_UNTIL = 0.0
+        return
+    _BING_HONEYPOT_STREAK += 1
+    if _BING_HONEYPOT_STREAK >= 2:
+        _BING_HONEYPOT_UNTIL = time.monotonic() + BING_HONEYPOT_COOLDOWN_S

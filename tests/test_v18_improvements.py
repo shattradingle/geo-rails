@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ from geo_rails import (
     _spot_snap,
     _web_search_extra,
     _wiki_leads,
+    detective,
     match,
     overpass_intersect,
     web_search,
@@ -40,6 +42,8 @@ def test_web_search_rejects_bing_portal_honeypot_and_uses_wiki_coords(
     )
     monkeypatch.setattr(web_search, "_post", lambda *_a, **_k: SimpleNamespace(status_code=200, text="<html></html>"))
     monkeypatch.setattr(web_search, "_bing_get", lambda *_a, **_k: SimpleNamespace(status_code=200, text=spam))
+    monkeypatch.setattr(_web_search_extra, "_BING_HONEYPOT_UNTIL", 0.0)
+    monkeypatch.setattr(_web_search_extra, "_BING_HONEYPOT_STREAK", 0)
     monkeypatch.setattr(
         web_search, "_fetch_wiki",
         lambda *_a, **_k: [web_search.SearchHit(
@@ -255,4 +259,73 @@ def test_v19_honeypot_digits_island_filter_overpass_mirror_and_nonperson_prior(
         g.record_dispatch("sat_grid", {"lat": 1.0 + i, "lon": 2.0})
     assert "sat_grid budget" in (g.duplicate_reason("sat_grid", {"lat": 9.0, "lon": 9.0}) or "")
     assert "sat_grid" in g.exhausted_tools()
+
+
+def test_v20_ecosia_parser_auto_verify_cap_and_early_abstain_escalate(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    # 1. Ecosia organic card parsing ignores Ecosia chrome and unquotes on 0 hits.
+    sample_html = (
+        '<div data-test-id="mainline-result-web">'
+        '<a data-test-id="result-link" href="https://www.ecosia.org/privacy">Privacy</a>'
+        '</div>'
+        '<div data-test-id="mainline-result-web">'
+        '<a data-test-id="result-link" href="https://www.unipolrental.it/sedi">x</a>'
+        '<a data-test-id="result-title">UnipolRental Sedi Bologna</a>'
+        '<div data-test-id="web-result-description">Via Emilia Ponente 123, Bologna.</div>'
+        '</div>'
+    )
+    queries: list[str] = []
+    def fake_eco(q: str, _t: float):
+        queries.append(q)
+        return SimpleNamespace(status_code=200, text="" if '"' in q else sample_html)
+    monkeypatch.setattr(_web_search_extra, "_ecosia_get", fake_eco)
+    hits = _web_search_extra.fetch_ecosia('"UnipolRental" Bologna', 5, 5.0, web_search.SearchHit)
+    assert len(hits) == 1 and "unipolrental.it" in hits[0].url
+    assert queries == ['"UnipolRental" Bologna', "UnipolRental Bologna"]
+
+    # 2. Auto-verify checks h* before p* and caps at 2 candidates.
+    img = tmp_path / "q.png"
+    Image.new("RGB", (64, 64)).save(img)
+    board = Board(tmp_path / "b.json")
+    for cid, lat in (("p01", 10.0), ("p02", 11.0), ("h01", 12.0), ("h02", 13.0)):
+        board.add_candidate(cid, cid, lat, 10.0, 0.2)
+    ctx = ToolContext(img, tmp_path, board)
+    for cid in ("p01", "p02", "h01", "h02"):
+        vp = tmp_path / f"{cid}.jpg"
+        Image.new("RGB", (64, 64)).save(vp)
+        ctx.candidate_views[cid] = [str(vp)]
+    checked: list[str] = []
+    monkeypatch.setattr(
+        _detective_verify, "run_match",
+        lambda a, _c: (checked.append(a["candidate_id"]), ToolResult("match", False, {"decision": "ABSTAIN", "inliers": 3}))[1],
+    )
+    _detective_verify.verify_unmatched_or_top_pin(board, [], ctx)
+    assert len(checked) == 2 and all(c.startswith("h") for c in checked)
+
+    # 3. Premature ABSTAIN at step 0 with escalate_role switches role immediately instead of exiting.
+    from geo_rails._detective_llm import LlmSettings, Provider
+    settings = LlmSettings(
+        {"p": Provider("p", "http://127.0.0.1:9", ("K",), (), {}, {})},
+        {"vision": ("p/m1",), "vision-high": ("p/m2",)},
+        tmp_path / "roles.json",
+    )
+    seen_models: list[str] = []
+    replies = iter([
+        {"thought": "give up", "action": "finish", "args": {"proposed_tier": "ABSTAIN"}},
+        {"thought": "done", "action": "finish", "args": {"proposed_tier": "ABSTAIN", "summary": "checked"}},
+    ])
+    def fake_llm(_m, **kw):
+        seen_models.append(kw.get("model_id", ""))
+        return {"content": next(replies)}
+    # Wire LlmSession cleanly via monkeypatch on _invoke so we observe escalated role.
+    from geo_rails._detective_llm import LlmSession
+    monkeypatch.setattr(LlmSession, "_invoke", lambda _s, model_id, _msgs: (seen_models.append(model_id), json.dumps(next(replies)))[1])
+    detective.investigate(
+        str(img), str(tmp_path / "esc"), llm_fn=fake_llm, settings=settings,
+        max_steps=6, model_role="vision", free_first=False,
+        escalate_role="vision-high", escalate_step=4,
+    )
+    assert seen_models == ["p/m1", "p/m2"]
+
 
