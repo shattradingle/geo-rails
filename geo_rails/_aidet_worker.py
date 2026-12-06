@@ -248,14 +248,15 @@ def _op_streetclip_scores(payload: dict[str, Any]) -> dict[str, Any]:
     return worker_scores(_CACHE, payload)
 
 
+def _op_loftr(payload: dict[str, Any]) -> dict[str, Any]:
+    from .match_loftr import worker_op
+    return worker_op(_CACHE, payload)
+
+
 HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
-    "vpr": _op_vpr,
-    "xfeat": _op_xfeat,
-    "plonk": _op_plonk,
-    "geoclip": _op_geoclip,
-    "lightglue": _op_lightglue,
-    "streetclip": _op_streetclip,
-    "streetclip_scores": _op_streetclip_scores,
+    "vpr": _op_vpr, "xfeat": _op_xfeat, "plonk": _op_plonk,
+    "geoclip": _op_geoclip, "lightglue": _op_lightglue, "loftr": _op_loftr,
+    "streetclip": _op_streetclip, "streetclip_scores": _op_streetclip_scores,
 }
 
 

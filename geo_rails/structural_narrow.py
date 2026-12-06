@@ -276,60 +276,67 @@ def query_osm_structure(
     return {"courtyards": courtyards[:25], "furniture": furniture[:25]}
 
 
+def _heritage_candidates(
+    lat: float, lon: float, radius_m: float, grades: Sequence[str],
+    keywords: Sequence[str], session: Any, errors: dict[str, str],
+) -> list[dict[str, Any]]:
+    _exc = (requests.RequestException, RuntimeError, ValueError, OSError, KeyError, TypeError, AttributeError)
+    if 49.8 <= lat <= 55.9 and -6.5 <= lon <= 1.85:
+        try:
+            return [{
+                "source": "nhle", "label": f"{r['name']} (Grade {r['grade']})",
+                "lat": r["lat"], "lon": r["lon"], "distance_m": r["distance_m"],
+                "score": round(2.0 + 3.0 * int(r["keyword_hits"]) + (1.0 if r["grade"] in {"I", "II*"} else 0.0), 2),
+                "reasons": r["matched_keywords"] or [f"grade_{r['grade']}"], "url": r["url"], "excerpt": r["excerpt"],
+            } for r in query_nhle_listed(lat, lon, radius_m=radius_m, grades=grades, keywords=keywords, fetch_descriptions=bool(keywords), session=session)]
+        except _exc as exc:
+            errors["nhle"] = f"{type(exc).__name__}: {exc}"
+            return []
+    try:
+        from . import doc_exhaust
+        return [{
+            "source": "global_heritage", "label": r["label"], "lat": r["lat"], "lon": r["lon"],
+            "distance_m": r["distance_m"],
+            "score": round(2.0 + 3.0 * int(r["keyword_hits"]) + (1.0 if r["is_heritage"] else 0.0), 2),
+            "reasons": r["matched_keywords"] or ["wikidata_heritage"], "excerpt": r["description"],
+        } for r in doc_exhaust.query_global_heritage(lat, lon, radius_m=radius_m, keywords=keywords, session=session)]
+    except _exc as exc:
+        errors["global_heritage"] = f"{type(exc).__name__}: {exc}"
+        return []
+
+
 def narrow_structural(
-    lat: float,
-    lon: float,
-    radius_m: float = 350.0,
-    *,
-    keywords: Sequence[str] = (),
-    grades: Sequence[str] = (),
-    asset_ref: str | None = None,
-    levels: tuple[float | None, float | None] | None = None,
-    material: str | None = None,
-    session: Any = None,
+    lat: float, lon: float, radius_m: float = 350.0, *,
+    keywords: Sequence[str] = (), grades: Sequence[str] = (),
+    asset_ref: str | None = None, levels: tuple[float | None, float | None] | None = None,
+    material: str | None = None, session: Any = None,
 ) -> dict[str, Any]:
-    """Fuse NHLE listed fabric + OSM courtyards + street-furniture refs into ranked pins."""
+    """Fuse NHLE/global heritage + OSM courtyards + street-furniture refs into ranked pins."""
     validate_geo(lat, lon, radius_m)
     min_levels, max_levels = levels if levels is not None else (None, None)
     if min_levels is not None and max_levels is not None and min_levels > max_levels:
         raise ValueError(f"min_levels ({min_levels}) cannot exceed max_levels ({max_levels})")
-    candidates: list[dict[str, Any]] = []
     errors: dict[str, str] = {}
+    candidates = _heritage_candidates(lat, lon, radius_m, grades, keywords, session, errors)
     _exc = (requests.RequestException, RuntimeError, ValueError, OSError, KeyError, TypeError, AttributeError)
-    try:
-        nhle = query_nhle_listed(
-            lat, lon, radius_m=radius_m, grades=grades, keywords=keywords,
-            fetch_descriptions=bool(keywords), session=session,
-        )
-        for row in nhle:
-            score = 2.0 + 3.0 * int(row["keyword_hits"]) + (1.0 if row["grade"] in {"I", "II*"} else 0.0)
-            candidates.append({
-                "source": "nhle", "label": f"{row['name']} (Grade {row['grade']})",
-                "lat": row["lat"], "lon": row["lon"], "distance_m": row["distance_m"],
-                "score": round(score, 2), "reasons": row["matched_keywords"] or [f"grade_{row['grade']}"],
-                "url": row["url"], "excerpt": row["excerpt"],
-            })
-    except _exc as exc:
-        errors["nhle"] = f"{type(exc).__name__}: {exc}"
     try:
         osm = query_osm_structure(
             lat, lon, radius_m=radius_m, asset_ref=asset_ref,
             min_levels=min_levels, max_levels=max_levels, material=material, session=session,
         )
         for item in osm["furniture"]:
-            score = 12.0 if item["ref_match"] else 1.0
             if item["ref_match"] or not asset_ref:
                 candidates.append({
                     "source": "osm_furniture", "label": f"{item['kind']} {item['ref']}".strip(),
                     "lat": item["lat"], "lon": item["lon"], "distance_m": item["distance_m"],
-                    "score": score, "reasons": ["asset_ref_match"] if item["ref_match"] else [item["kind"]],
+                    "score": 12.0 if item["ref_match"] else 1.0,
+                    "reasons": ["asset_ref_match"] if item["ref_match"] else [item["kind"]],
                 })
         for court in osm["courtyards"]:
             candidates.append({
                 "source": "osm_courtyard", "label": court["name"],
                 "lat": court["lat"], "lon": court["lon"], "distance_m": court["distance_m"],
-                "score": round(2.0 + 1.5 * len(court["reasons"]), 2),
-                "reasons": court["reasons"],
+                "score": round(2.0 + 1.5 * len(court["reasons"]), 2), "reasons": court["reasons"],
             })
     except _exc as exc:
         errors["osm"] = f"{type(exc).__name__}: {exc}"

@@ -196,6 +196,27 @@ def parse_payload(stdout: str) -> list[LightGlueMatch]:
     return [_parse_result(item) for item in raw]
 
 
+def _run_raw_lightglue(
+    target: Path, candidates: list[Path], feature: str, timeout: float, python_exe: Path | None
+) -> list[LightGlueMatch]:
+    exe = python_exe or AIDET_PYTHON
+    if not exe.is_file():
+        raise LightGlueError(f"aidet interpreter missing: {exe}")
+    cmd = [
+        str(exe), "-m", "geo_rails.match_lg", "--worker",
+        "--target", str(target), "--feature", feature,
+        "--candidates", *map(str, candidates),
+    ]
+    env = os.environ | {"PYTHONPATH": str(ROOT)}
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=ROOT, env=env, check=False)
+    except subprocess.TimeoutExpired as exc:
+        raise LightGlueError(f"LightGlue worker exceeded {timeout}s") from exc
+    if proc.returncode != 0:
+        raise LightGlueError(f"LightGlue worker rc={proc.returncode}: {proc.stderr.strip()[-400:]}")
+    return parse_payload(proc.stdout)
+
+
 def match_lightglue(
     target_path: str | os.PathLike[str],
     candidate_paths: list[str | os.PathLike[str]],
@@ -203,6 +224,7 @@ def match_lightglue(
     feature: str = DEFAULT_FEATURE,
     timeout: float = 120.0,
     python_exe: Path | None = None,
+    dense_fallback: bool = True,
 ) -> list[LightGlueMatch]:
     """Batch every candidate into one worker call so the model loads exactly once."""
     target = Path(target_path)
@@ -213,38 +235,11 @@ def match_lightglue(
         raise ValueError("no candidate images supplied")
     if candidate_feature_error := _validate_feature(feature):
         raise LightGlueError(candidate_feature_error)
-    exe = python_exe or AIDET_PYTHON
-    if not exe.is_file():
-        raise LightGlueError(f"aidet interpreter missing: {exe}")
-    cmd = [
-        str(exe),
-        "-m",
-        "geo_rails.match_lg",
-        "--worker",
-        "--target",
-        str(target),
-        "--feature",
-        feature,
-        "--candidates",
-        *map(str, candidates),
-    ]
-    env = os.environ | {"PYTHONPATH": str(ROOT)}
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            cwd=ROOT,
-            env=env,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise LightGlueError(f"LightGlue worker exceeded {timeout}s") from exc
-    if proc.returncode != 0:
-        tail = proc.stderr.strip()[-400:]
-        raise LightGlueError(f"LightGlue worker rc={proc.returncode}: {tail}")
-    return parse_payload(proc.stdout)
+    results = _run_raw_lightglue(target, candidates, feature, timeout, python_exe)
+    if dense_fallback and results and max(r.inliers for r in results) < 12:
+        from . import match_loftr
+        return match_loftr.dense_rescue(target, results, timeout=timeout, python_exe=python_exe)
+    return results
 
 
 def main(argv: list[str] | None = None) -> int:

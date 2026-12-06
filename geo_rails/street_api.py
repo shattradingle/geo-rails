@@ -48,6 +48,8 @@ PanoPhoto = make_dataclass("PanoPhoto", [("photo_id", str), ("lat", float), ("lo
 KartaPhoto = make_dataclass("KartaPhoto", [("photo_id", str), ("lat", float), ("lon", float), ("heading", float | None), ("url", str)], frozen=True)
 StreetView = make_dataclass("StreetView", [("source", str), ("path", str), ("lat", float), ("lon", float), ("heading", float), ("panoid", str | None), ("date", str | None), ("distance_m", float), ("status", str)], frozen=True)
 def _validate(lat: float, lon: float, radius_m: float) -> None:
+    if isinstance(lat, bool) or isinstance(lon, bool) or isinstance(radius_m, bool):
+        raise TypeError("lat/lon/radius_m must be numeric, not bool")
     if not math.isfinite(lat) or not math.isfinite(lon):
         raise ValueError(f"lat/lon must be finite: {lat},{lon}")
     if not -90.0 <= lat <= 90.0 or not -180.0 <= lon <= 180.0:
@@ -304,17 +306,18 @@ def _dispatch_source(source: str, http: requests.Session, lat: float, lon: float
         from . import offstreet
         if source == "lookaround":
             return offstreet.fetch_lookaround_views(lat, lon, root, headings=bearings, radius_m=radius_m, **lens)
-        if source == "geograph":
-            return offstreet.fetch_geograph_views(lat, lon, root, radius_m=radius_m, max_views=len(bearings), session=http)
-        return offstreet.fetch_commons_geo_views(lat, lon, root, radius_m=radius_m, max_views=len(bearings), session=http)
-    fetchers = {"gsv": fetch_gsv_views, "panoramax": fetch_panoramax_views, "kartaview": fetch_kartaview_views}
-    fetcher = fetchers.get(source)
+        fn = offstreet.fetch_geograph_views if source == "geograph" else offstreet.fetch_commons_geo_views
+        return fn(lat, lon, root, radius_m=radius_m, max_views=len(bearings), session=http)
+    if source in {"streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"}:
+        from . import global_street
+        return global_street.fetch_provider_views(source, lat, lon, root, headings=bearings, radius_m=radius_m, **lens)
+    fetcher = {"gsv": fetch_gsv_views, "panoramax": fetch_panoramax_views, "kartaview": fetch_kartaview_views}.get(source)
     if fetcher is None:
         raise ValueError(f"unknown street view source: {source}")
     views = fetcher(http, lat, lon, root, bearings, radius_m, **lens) if (lens and source != "kartaview") else fetcher(http, lat, lon, root, bearings, radius_m)
     return [asdict(view) for view in views]
 
-
+_VALID_SOURCES = frozenset({"gsv", "panoramax", "kartaview", "lookaround", "geograph", "commons", "streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"})
 def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
     """Try sources in order and return the first one that yields usable views."""
     _validate(lat, lon, radius_m)
@@ -326,11 +329,14 @@ def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], 
     bearings = _clean_headings(headings)
     if not bearings:
         raise ValueError("headings must not be empty")
+    if tuple(sources) == ("auto",):
+        from . import global_street
+        sources = global_street.regional_sources(lat, lon)
     root = Path(out_dir)
     root.mkdir(parents=True, exist_ok=True)
     http = session or requests.Session()
     for source in sources:
-        if source not in {"gsv", "panoramax", "kartaview", "lookaround", "geograph", "commons"}:
+        if source not in _VALID_SOURCES:
             raise ValueError(f"unknown street view source: {source}")
         try:
             got = _dispatch_source(source, http, lat, lon, root, bearings, radius_m, lens)
