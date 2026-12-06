@@ -251,6 +251,47 @@ def embed_vpr(
         raise VprError("VPR backends failed: " + "; ".join(errors)) from exc
 
 
+def upper_crop_paths(paths: list[Path], tmp_dir: Path, frac: float = 0.62) -> dict[str, Path]:
+    """Save upper-band street-view crops to lift brick/upper-facade VPR recall."""
+    import cv2
+
+    if not 0.2 <= frac < 1.0:
+        raise ValueError(f"upper crop frac must be in [0.2, 1.0): {frac}")
+    mapping: dict[str, Path] = {}
+    for idx, src in enumerate(paths):
+        img = cv2.imread(str(src), cv2.IMREAD_COLOR)
+        if img is None:
+            continue
+        cut = max(32, int(img.shape[0] * frac))
+        if cut >= img.shape[0]:
+            continue
+        dest = tmp_dir / f"upper_{idx}_{src.stem}.jpg"
+        if cv2.imwrite(str(dest), img[:cut, :]):
+            mapping[str(src)] = dest
+    return mapping
+
+
+def top_vpr_paths(
+    target_vector: np.ndarray,
+    usable: list[Path],
+    vectors: dict[str, np.ndarray],
+    upper_vectors: dict[str, np.ndarray],
+    top_k: int,
+) -> tuple[dict[str, float], set[str]]:
+    """Compute max(full, upper_band) cosine similarity and return top_k paths for geometry."""
+    sims: dict[str, float] = {}
+    for path in usable:
+        key = str(path)
+        sim = float(np.dot(target_vector, vectors[key]))
+        if key in upper_vectors:
+            sim = max(sim, float(np.dot(target_vector, upper_vectors[key])))
+        sims[key] = sim
+    if len(usable) <= top_k:
+        return sims, set(sims)
+    ranked = sorted(sims, key=lambda p: sims[p], reverse=True)
+    return sims, set(ranked[:top_k])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Universal VPR descriptors")
     parser.add_argument("images", nargs="+")

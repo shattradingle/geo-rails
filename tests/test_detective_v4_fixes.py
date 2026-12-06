@@ -221,7 +221,7 @@ def _stage2_visual(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch,
         "candidate_id": "h01"}, ctx)
     assert result.payload["escalated"] is True
     assert result.payload["stage1_inliers"] == 8
-    assert calls and calls[0]["pitch"] == 12.0 and calls[0]["fov"] == 60.0
+    assert calls and calls[0]["pitch"] == -12.0 and calls[0]["fov"] == 60.0
     assert ranks[1][0] == crop and "p12_f60" in ranks[1][1][0]
     return [result.payload]
 

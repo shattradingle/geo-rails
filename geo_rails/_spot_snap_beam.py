@@ -15,7 +15,7 @@ BEAM_MAX = 3
 PROBE_RADIUS_M = 110.0
 HEADINGS = (0.0, 90.0, 180.0, 270.0)
 ZOOM_FOV = 55.0
-ZOOM_PITCH = 10.0
+ZOOM_PITCH = -10.0
 
 
 def beam_candidates(board: Any, trace: list[dict[str, Any]], primary: Candidate) -> list[Candidate]:

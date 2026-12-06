@@ -47,6 +47,15 @@ SOFT_VOCABULARY = {
     "camera_era": ("clear_day", "golden_hour", "overcast", "night"),
 }
 SOFT_TRAITS = frozenset(SOFT_VOCABULARY)
+ABSENT_VALUE = "__none__"
+ABSENT_PROMPTS: Mapping[str, str] = {
+    "bollards": "a street view photo with no bollards or roadside posts",
+    "poles": "a street view photo with no utility poles or masts",
+    "plates": "a street view photo with no visible vehicle licence plates",
+    "signage": "a street view photo with no road signs or street signs",
+    "road_lines": "a street view photo with no painted road markings",
+    "guardrails": "a street view photo with no roadside guardrail",
+}
 META_CATEGORY = {
     "poles": "utility_poles", "guardrails": "guardrails",
     "plates": "license_plates", "signage": "street_signs",
@@ -135,24 +144,22 @@ def _groups(
     for trait, values in vocabulary.items():
         start = len(prompts)
         prompts.extend(render_prompt(trait, value) for value in values)
-        groups.append((trait, values, start, len(prompts)))
+        group_values = tuple(values)
+        if trait in ABSENT_PROMPTS:
+            prompts.append(ABSENT_PROMPTS[trait])
+            group_values = (*group_values, ABSENT_VALUE)
+        groups.append((trait, group_values, start, len(prompts)))
     return prompts, groups
 
 
 def _best_scores(
-    probes: Sequence[Probe],
-    prompts: Sequence[str],
-    groups: Sequence[tuple[str, Sequence[str], int, int]],
-    scorer: Scorer,
+    probes: Sequence[Probe], prompts: Sequence[str],
+    groups: Sequence[tuple[str, Sequence[str], int, int]], scorer: Scorer,
 ) -> dict[str, dict[str, tuple[float, str]]]:
-    best = {
-        trait: {value: (-1.0, "") for value in values}
-        for trait, values, _start, _end in groups
-    }
+    best = {t: {v: (-1.0, "") for v in vals} for t, vals, _s, _e in groups}
     for probe in probes:
         try:
-            raw = scorer(probe.path, prompts)
-            probs = validate_scores(raw, len(prompts))
+            probs = validate_scores(scorer(probe.path, prompts), len(prompts))
         except (ZeroShotError, OSError, TypeError, ValueError) as exc:
             raise CueError(f"scorer failed on {probe.path}: {exc}") from exc
         for trait, values, start, end in groups:
@@ -179,21 +186,17 @@ def _detections(
     raw: dict[str, dict[str, float]] = {}
     for trait, values in best.items():
         ranked = sorted(values.items(), key=lambda item: -item[1][0])
-        raw[trait] = {value: round(score, 6) for value, (score, _crop) in ranked}
-        score, crop = ranked[0][1]
+        raw[trait] = {v: round(s, 6) for v, (s, _c) in ranked if v != ABSENT_VALUE}
+        top_val, (score, crop) = ranked[0]
+        if top_val == ABSENT_VALUE:
+            continue
         second = ranked[1][1][0] if len(ranked) > 1 else 0.0
         margin = max(score - second, 0.0)
         if score < MEDIUM_SCORE or margin < MEDIUM_MARGIN:
             continue
         is_soft = trait in SOFT_TRAITS
-        detection = Detection(
-            trait, ranked[0][0], score, margin, crop,
-            SOFT_WEIGHT if is_soft else _log_odds(score),
-        )
-        if not is_soft and score >= HIGH_SCORE and margin >= HIGH_MARGIN:
-            hard.append(detection)
-        else:
-            soft.append(detection)
+        det = Detection(trait, top_val, score, margin, crop, SOFT_WEIGHT if is_soft else _log_odds(score))
+        (soft if is_soft or score < HIGH_SCORE or margin < HIGH_MARGIN else hard).append(det)
     return hard, soft, raw
 
 
@@ -241,10 +244,7 @@ def extract_visual_cues(
     calls = _meta_calls([*hard, *soft])
     recommended: dict[str, object] = {
         "cues": [f"{d.trait}:{d.value}" for d in hard],
-        "soft_cues": [
-            {"cue": f"{d.trait}:{d.value}", "weight": round(d.weight, 4)}
-            for d in soft
-        ],
+        "soft_cues": [{"cue": f"{d.trait}:{d.value}", "weight": round(d.weight, 4)} for d in soft],
         "meta_calls": calls,
         "categories": sorted({call["category"] for call in calls}),
     }
@@ -259,19 +259,15 @@ def _coerce_detection(cue: object) -> Detection:
         return cue
     if isinstance(cue, str):
         trait, value = meta.parse_cue(cue)
-        weight = SOFT_WEIGHT if trait in SOFT_TRAITS else 1.0
-        return Detection(trait, value, 0.0, 0.0, "", weight)
+        return Detection(trait, value, 0.0, 0.0, "", SOFT_WEIGHT if trait in SOFT_TRAITS else 1.0)
     if isinstance(cue, Mapping):
-        trait, value = cue.get("trait"), cue.get("value")
-        weight = cue.get("weight", 1.0)
+        trait, value, weight = cue.get("trait"), cue.get("value"), cue.get("weight", 1.0)
         if not isinstance(trait, str) or not trait.strip():
             raise CueError(f"cue trait is empty: {cue!r}")
         if not isinstance(value, str) or not value.strip():
             raise CueError(f"cue value is empty: {cue!r}")
-        if isinstance(weight, bool) or not isinstance(weight, (int, float)):
-            raise CueError(f"cue weight is not numeric: {weight!r}")
-        if not math.isfinite(weight):
-            raise CueError(f"cue weight is not finite: {weight!r}")
+        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight):
+            raise CueError(f"cue weight invalid: {weight!r}")
         clean_trait = trait.strip()
         if "weight" not in cue and clean_trait in SOFT_TRAITS:
             weight = SOFT_WEIGHT

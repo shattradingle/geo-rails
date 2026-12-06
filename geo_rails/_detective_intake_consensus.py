@@ -6,7 +6,8 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from . import geo_math
+from . import geo_math, meta
+from ._country_geo import country_plausibility, eliminated_country_at
 from ._detective_tools_base import next_id, upsert_candidate
 from .board import Board
 
@@ -54,11 +55,38 @@ def _collect_spots(
     return spots
 
 
+def _meta_country_scores(meta_res: dict[str, Any] | None) -> dict[str, float]:
+    if not isinstance(meta_res, dict) or not meta_res.get("ok"):
+        return {}
+    out: dict[str, float] = {}
+    for row in (meta_res.get("countries") or ())[:4]:
+        if isinstance(row, dict) and isinstance(row.get("label"), str):
+            val = _finite(row.get("score"))
+            if val is not None and val > 0.0:
+                out[row["label"]] = val
+    return out
+
+
+def _eliminated_countries(cues_res: dict[str, Any] | None) -> set[str]:
+    if not isinstance(cues_res, dict) or not cues_res.get("ok"):
+        return set()
+    hard = [str(c) for c in (cues_res.get("hard_cues") or ()) if isinstance(c, str)]
+    if not hard:
+        return set()
+    try:
+        return {item.country for item in meta.filter_regions(hard).eliminated}
+    except ValueError:
+        return set()
+
+
 def rank_consensus_spots(
     plonk_res: dict[str, Any], geoclip_res: dict[str, Any],
+    meta_res: dict[str, Any] | None = None, cues_res: dict[str, Any] | None = None,
 ) -> list[PriorSpot]:
-    """Score PLONK + GeoCLIP hotspots by self weight + cross-model 250km agreement."""
+    """Score PLONK + GeoCLIP hotspots by self weight, cross-model agreement, and meta plausibility."""
     raw = _collect_spots(plonk_res, geoclip_res)
+    meta_scores = _meta_country_scores(meta_res)
+    eliminated = _eliminated_countries(cues_res)
     scored: list[PriorSpot] = []
     for idx, (src, lat, lon, prob) in enumerate(raw):
         base = prob * SOURCE_WEIGHT.get(src, 1.0)
@@ -72,16 +100,20 @@ def rank_consensus_spots(
             kernel = math.exp(-dist_km / CLUSTER_SCALE_KM)
             mult = 0.75 if other_src != src else 0.25
             cross += mult * oprob * SOURCE_WEIGHT.get(other_src, 1.0) * kernel
-        scored.append(PriorSpot(src, lat, lon, prob, base + cross))
+        weight = 1.0 + 0.8 * country_plausibility(lat, lon, meta_scores)
+        if eliminated_country_at(lat, lon, eliminated) is not None:
+            weight *= 0.25
+        scored.append(PriorSpot(src, lat, lon, prob, (base + cross) * weight))
     scored.sort(key=lambda s: (s.score, s.source == "plonk", s.prob), reverse=True)
     return scored
 
 
 def register_consensus_priors(
     board: Board, plonk_res: dict[str, Any], geoclip_res: dict[str, Any],
+    *, meta_res: dict[str, Any] | None = None, cues_res: dict[str, Any] | None = None,
 ) -> list[str]:
     """Deterministically insert up to 6 deduplicated Turn-0 priors by consensus rank."""
-    ranked = rank_consensus_spots(plonk_res, geoclip_res)
+    ranked = rank_consensus_spots(plonk_res, geoclip_res, meta_res=meta_res, cues_res=cues_res)
     if not ranked:
         return []
     ids: list[str] = []

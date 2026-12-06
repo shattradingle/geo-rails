@@ -73,8 +73,15 @@ def parse_finish(raw: dict[str, Any]) -> FinishArgs:
 def run_exclude(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_exclude(raw)
     ctx.board.exclude_candidate(args.candidate_id, args.reason, args.artifact, args.covers)
-    return ToolResult("exclude", True, {"candidate_id": args.candidate_id,
-                                        "reason": args.reason})
+    out: dict[str, Any] = {"candidate_id": args.candidate_id, "reason": args.reason}
+    active_h = [c for c in ctx.board.candidates.values()
+                if c.status != "excluded" and not c.id.startswith("p")]
+    if args.candidate_id.startswith("h") and not active_h:
+        out["next_hint"] = (
+            "All h* anchors are now excluded; if only one street pin failed to match, "
+            "add_hypothesis nearby rather than falling back to distant p* priors."
+        )
+    return ToolResult("exclude", True, out)
 
 
 def run_add_hypothesis(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:

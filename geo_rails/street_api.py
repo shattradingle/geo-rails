@@ -100,7 +100,7 @@ def parse_gsv_metadata(text: str) -> GsvMeta | None:
         panoid = str(body[1][1])
         location = body[5][0][1]
         lat, lon = float(location[0][2]), float(location[0][3])
-        heading = _number(location[2][0]) if location[2] else None
+        heading = _number(location[2][0]) if len(location) > 2 and location[2] else None
     except (IndexError, TypeError, ValueError, KeyError) as exc:
         raise ValueError("GSV result body has an unexpected shape") from exc
     try:
@@ -110,8 +110,9 @@ def parse_gsv_metadata(text: str) -> GsvMeta | None:
     return GsvMeta(panoid, lat, lon, heading, date)
 def _grpc_query(lat: float, lon: float, radius_m: float) -> str:
     return json.dumps([
-        [["apiv3", None, None, None, "US", None, None, None, None, None, [[0]]]], [[None, None, lat, lon], radius_m],
-        [None, ["en", "US"], None, None, None, None, None, None, [2], None, [[[2, True, 2]]]], [[1, 2, 3, 4, 8, 6]]])
+        ["apiv3"], [[None, None, lat, lon], radius_m],
+        [None, ["en", "US"], None, None, None, None, None, None, [2], None, None],
+        [[1, 2, 3, 4, 8, 6]]])
 def _fetch_gsv_meta(session: requests.Session, lat: float, lon: float, radius_m: float) -> GsvMeta | None:
     headers = {**GSV_HEADERS, "Content-Type": "application/json+protobuf", "X-User-Agent": "grpc-web-javascript/0.1"}
     grpc = session.post(GSV_GRPC_URL, data=_grpc_query(lat, lon, radius_m), headers=headers, timeout=TIMEOUT)
@@ -260,7 +261,8 @@ def fetch_panoramax_views(session: requests.Session, lat: float, lon: float, out
     photos.sort(key=lambda p: distance_m(lat, lon, p.lat, p.lon))
     equirect = next((p for p in photos if p.equirect), None)
     if equirect is not None:
-        return _pano_equirect_views(session, lat, lon, out_dir, headings, equirect, pitch=pitch, fov=fov)
+        # Match GSV pitch sign (negative tilts upward) before equirect math (+ tilts up).
+        return _pano_equirect_views(session, lat, lon, out_dir, headings, equirect, pitch=-pitch, fov=fov)
     return _pano_flat_views(session, lat, lon, out_dir, headings, photos)
 def _kartaview_url(path: str) -> str:
     clean = None if path.startswith(("http://", "https://")) else path.lstrip("/")

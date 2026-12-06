@@ -41,7 +41,7 @@ __all__ = ["ACTIONS", "StreetWalkArgs", "parse_street_walk", "run",
 logger = logging.getLogger(__name__)
 ACTIONS = frozenset({"street", "match", "street_walk"})
 STREET_REUSE_M = 25.0
-ESCALATION_PITCH, ESCALATION_FOV = 12.0, 60.0
+ESCALATION_PITCH, ESCALATION_FOV = -12.0, 60.0
 ESCALATION_MIN, ESCALATION_MAX = 3, 20
 STREET_NEXT_HINT = (
     "Call match with these candidate_images to verify geometrically before "

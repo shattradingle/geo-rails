@@ -243,51 +243,45 @@ def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     engines: list[dict[str, Any]] = []
     serp = _reverse_serpapi.serpapi_lens_reverse(source, timeout=ctx.timeout)
     if serp is not None:
-        engines.append({"engine": serp.engine, "status": serp.status,
-                        "count": len(serp.hits), "detail": serp.detail})
+        engines.append({"engine": serp.engine, "status": serp.status, "count": len(serp.hits), "detail": serp.detail})
         for hit in serp.hits:
-            collected.append({"title": hit.title, "url": hit.url,
-                              "snippet": hit.snippet, "engine": serp.engine})
+            collected.append({"title": hit.title, "url": hit.url, "snippet": hit.snippet, "engine": serp.engine})
         if collected:
             hits = reverse.aggregate_hits(collected)
-            payload = {"image": str(source), "results": hits,
-                       "tags": list(serp.tags), "engines": engines}
+            payload = {"image": str(source), "results": hits, "tags": list(serp.tags), "engines": engines}
             ctx.reverse_cache[cache_key] = {"ok": True, **payload}
             return ToolResult("reverse", True, payload)
     for result in _reverse_engines.reverse_engines(source, timeout=ctx.timeout):
-        engines.append({"engine": result.engine, "status": result.status,
-                        "count": len(result.hits), "detail": result.detail})
+        engines.append({"engine": result.engine, "status": result.status, "count": len(result.hits), "detail": result.detail})
         for hit in result.hits:
-            collected.append({"title": hit.title, "url": hit.url,
-                              "snippet": hit.snippet, "engine": result.engine})
+            collected.append({"title": hit.title, "url": hit.url, "snippet": hit.snippet, "engine": result.engine})
     # Bing is the legacy Playwright rail; its failure must not discard direct hits.
     try:
-        bing = reverse.search("bing", source, ctx.out_dir / "reverse",
-                              timeout=ctx.timeout)
+        bing = reverse.search("bing", source, ctx.out_dir / "reverse", timeout=ctx.timeout)
     except (ImportError, reverse.ReverseError, OSError, RuntimeError) as exc:
-        engines.append({"engine": "bing", "status": "error", "count": 0,
-                        "detail": str(exc)})
+        engines.append({"engine": "bing", "status": "error", "count": 0, "detail": str(exc)})
     else:
-        engines.append({"engine": "bing", "status": bing.status,
-                        "count": len(bing.results), "detail": bing.detail})
+        engines.append({"engine": "bing", "status": bing.status, "count": len(bing.results), "detail": bing.detail})
         for hit in bing.results:
-            collected.append({"title": hit.title, "url": hit.url,
-                              "snippet": "", "engine": "bing"})
+            collected.append({"title": hit.title, "url": hit.url, "snippet": "", "engine": "bing"})
     hits = reverse.aggregate_hits(collected)
-    return ToolResult("reverse", bool(hits), {"image": str(source),
-                                              "results": hits,
-                                              "engines": engines})
+    return ToolResult("reverse", bool(hits), {"image": str(source), "results": hits, "engines": engines})
 
 
 def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_web_search(raw)
-    from . import web_search
+    from . import _wiki_leads, web_search
     payload = web_search.search_web_text(
-        args.query, max_results=args.max_results,
-        timeout=min(ctx.timeout, 20.0),
+        args.query, max_results=args.max_results, timeout=min(ctx.timeout, 20.0),
     )
-    return ToolResult("web_search", bool(payload.get("ok")), payload,
-                      error=payload.get("error"))
+    leads = _wiki_leads.extract_wiki_place_leads(payload.get("results"))
+    if leads:
+        payload["place_leads"] = leads
+        resolved = _wiki_leads.auto_nominatim_leads(leads, ctx, nominatim_search)
+        if resolved:
+            payload["auto_nominatim"] = resolved
+            payload["hint"] = f"Auto-geocoded Wikimedia/Wikipedia place lead ({resolved[0]['candidate_id']}); run street + match on it now."
+    return ToolResult("web_search", bool(payload.get("ok")), payload, error=payload.get("error"))
 
 
 def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:

@@ -155,19 +155,14 @@ def _atomic_png(image: np.ndarray, dest: Path) -> Path:
     return dest
 
 
-def prepare_match_query(
-    image_path: str | Path, out_dir: str | Path, auto_mask: bool = True
-) -> Path:
-    """Return a masked copy when a person/caption is obvious, else the original.
-
-    A clean outdoor scene pays one cheap grayscale/edge pass and gets no file
-    write, so the fast path stays effectively free.
-    """
+def _foreground_boxes(
+    image_path: str | Path, auto_mask: bool,
+) -> tuple[Path, np.ndarray, MaskBox | None, list[MaskBox]] | None:
     src = Path(image_path).expanduser()
     if not src.is_file():
         raise FileNotFoundError(f"query image missing: {src}")
     if not auto_mask:
-        return src
+        return None
     image = cv2.imread(str(src), cv2.IMREAD_COLOR)
     if image is None:
         raise FileNotFoundError(f"cannot decode query image: {src}")
@@ -178,6 +173,74 @@ def prepare_match_query(
         boxes.append(person)
     boxes.extend(_caption_boxes(image))
     chosen = _budget_boxes(boxes, width * height)
+    return src, image, person, chosen
+
+
+def prepare_match_query(
+    image_path: str | Path, out_dir: str | Path, auto_mask: bool = True
+) -> Path:
+    """Return a masked copy when a person/caption is obvious, else the original.
+
+    A clean outdoor scene pays one cheap grayscale/edge pass and gets no file
+    write, so the fast path stays effectively free.
+    """
+    detected = _foreground_boxes(image_path, auto_mask)
+    if detected is None:
+        return Path(image_path).expanduser()
+    src, image, _person, chosen = detected
     if not chosen:
         return src
     return _atomic_png(_paint(image, chosen), Path(out_dir) / "masked_query.png")
+
+
+def _strip_clear(strip: MaskBox, boxes: list[MaskBox]) -> bool:
+    return not any(strip.x0 < b.x1 and strip.x1 > b.x0 and strip.y0 < b.y1 and strip.y1 > b.y0
+                   for b in boxes)
+
+
+def extract_pure_crops(
+    image_path: str | Path, out_dir: str | Path, auto_mask: bool = True,
+) -> list[Path]:
+    """Save up to 2 unmasked rectangular subcrops free of people and foreground stickers."""
+    detected = _foreground_boxes(image_path, auto_mask)
+    if detected is None:
+        return []
+    _src, image, person, chosen = detected
+    if not chosen:
+        return []
+    height, width = image.shape[:2]
+    margin = 6
+    union = MaskBox(
+        max(0, min(b.x0 for b in chosen) - margin),
+        max(0, min(b.y0 for b in chosen) - margin),
+        min(width, max(b.x1 for b in chosen) + margin),
+        min(height, max(b.y1 for b in chosen) + margin),
+    )
+    strips = [
+        MaskBox(0, 0, union.x0, height),
+        MaskBox(union.x1, 0, width, height),
+        MaskBox(0, 0, width, union.y0),
+        MaskBox(0, union.y1, width, height),
+    ]
+    min_area = 0.06 * float(width * height)
+    usable = [
+        s for s in strips
+        if (s.x1 - s.x0) >= 64 and (s.y1 - s.y0) >= 64
+        and s.area >= min_area and _strip_clear(s, chosen)
+    ]
+    if not usable and len(chosen) > 1 and person is not None:
+        p = person
+        usable = [
+            s for s in (
+                MaskBox(0, 0, max(0, p.x0 - margin), height),
+                MaskBox(min(width, p.x1 + margin), 0, width, height),
+                MaskBox(0, 0, width, max(0, p.y0 - margin)),
+            )
+            if (s.x1 - s.x0) >= 64 and (s.y1 - s.y0) >= 64 and s.area >= min_area
+        ]
+    usable.sort(key=lambda s: s.area, reverse=True)
+    saved: list[Path] = []
+    for idx, strip in enumerate(usable[:2]):
+        tile = image[strip.y0 : strip.y1, strip.x0 : strip.x1]
+        saved.append(_atomic_png(tile, Path(out_dir) / f"pure_bg_{idx}.png"))
+    return saved

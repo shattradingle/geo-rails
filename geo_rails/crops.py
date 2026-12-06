@@ -137,6 +137,24 @@ def background_regions(box: BBox, w: int, h: int, margin: int = 8) -> tuple[BBox
     return left, right
 
 
+def pure_background_boxes(box: BBox, w: int, h: int, margin: int = 8) -> list[BBox]:
+    """Return usable person-free background strips sorted largest-area first."""
+    candidates = (
+        BBox(0, 0, max(0, box.x0 - margin), h).clamped(w, h),
+        BBox(min(w, box.x1 + margin), 0, w, h).clamped(w, h),
+        BBox(0, 0, w, max(0, box.y0 - margin)).clamped(w, h),
+        BBox(0, min(h, box.y1 + margin), w, h).clamped(w, h),
+    )
+    min_area = 0.06 * float(w * h)
+    usable = [
+        strip for strip in candidates
+        if strip.width >= 64 and strip.height >= 64
+        and (strip.width * strip.height) >= min_area
+    ]
+    usable.sort(key=lambda strip: strip.width * strip.height, reverse=True)
+    return usable[:2]
+
+
 def crop(img: np.ndarray, box: BBox) -> np.ndarray:
     return img[box.y0 : box.y1, box.x0 : box.x1].copy()
 
