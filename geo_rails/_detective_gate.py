@@ -51,7 +51,9 @@ def visual_lock_ok(inliers: float, decision: str, vpr_sim: float | None = None) 
 def anchor_quality(cand: Candidate) -> int:
     """Rank semantic Wikimedia/Nominatim anchors ahead of blind street probes."""
     notes = " ".join(str(ev.get("note") if isinstance(ev, dict) else ev).lower() for ev in cand.evidence)
-    if not _has_positive_match(cand) and ("match decision abstain" in notes or "spot_snap abstain" in notes):
+    if not _has_positive_match(cand) and (
+        "match decision abstain" in notes or "spot_snap abstain" in notes or "country_conflict" in notes
+    ):
         return -1
     if cand.label.startswith("File:") or "wikimedia geotag" in notes:
         return 2

@@ -193,6 +193,85 @@ class Stage2Hooks:
     apply_snap: Callable[..., dict[str, Any]]
 
 
+def _rank_stage2_views(
+    run: Stage2Pass, hooks: Stage2Hooks, views: list[SnapView], budget: float,
+) -> dict[str, Any] | None:
+    if not views:
+        return None
+    try:
+        winners = hooks.rank_winners(run.query, views, budget, run.rank_fn, TOP_K)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        logger.warning("spot_snap stage2 rank failed: %s: %s", type(exc).__name__, exc)
+        return None
+    ordered = tiebreak(winners, run.query, run.vlm_fn, budget)
+    for winner in ordered:
+        if hooks.should_snap(run.cand, winner):
+            result = hooks.apply_snap(
+                run.board, run.trace, run.cand, run.query, winner,
+                run.total_views + len(views),
+            )
+            result["stage"] = 2
+            return result
+    return None
+
+
+def offstreet_fetch(
+    lat: float, lon: float, out_dir: Path, _headings: tuple[float, ...] = (0.0,),
+    radius_m: float = 300.0, seq: int = 1,
+) -> list[dict[str, Any]]:
+    """Fetch Commons + Lookaround frames around an h* anchor when GSV cannot lock."""
+    from . import offstreet
+
+    return stage_views(
+        out_dir, f"_snapo{seq:02d}", f"snapo{seq:02d}_",
+        lambda stage: offstreet.fetch_offstreet_views(
+            lat, lon, stage, sources=("commons", "lookaround"),
+            radius_m=radius_m, max_per_source=4,
+        ).get("views", []),
+    )
+
+
+def try_offstreet_upgrade(
+    run: Stage2Pass, hooks: Stage2Hooks, current: dict[str, Any] | None = None,
+    offstreet_fn: Callable[..., list[dict[str, Any]]] | None = None,
+) -> dict[str, Any] | None:
+    """Check Commons/Lookaround around an h* anchor when GSV failed to LOCK."""
+    from ._detective_gate import visual_lock_ok
+
+    if run.cand.id.startswith("p") or (current and current.get("locked")):
+        return None
+    if offstreet_fn is None and (run.fetch_fn is not None or run.stage2_fetch_fn is not None):
+        return None
+    try:
+        budget = bounded_timeout(run.timeout)
+    except ValueError:
+        return None
+    try:
+        views = hooks.collect_views(
+            [(run.cand.lat, run.cand.lon)], run.out_dir, (0.0,), 300.0,
+            offstreet_fn or offstreet_fetch, run.seen_panos, run.seen_coords,
+        )
+    except (OSError, ValueError, RuntimeError, LookupError):
+        return None
+    if not views:
+        return None
+    try:
+        ranked = hooks.rank_winners(run.query, views, budget, run.rank_fn, 1)
+    except (OSError, ValueError, RuntimeError, LookupError):
+        return None
+    if not ranked:
+        return None
+    winner = ranked[0]
+    if not (visual_lock_ok(winner.inliers, winner.decision, winner.vpr_sim)
+            or (current is None and hooks.should_snap(run.cand, winner))):
+        return None
+    result = hooks.apply_snap(
+        run.board, run.trace, run.cand, run.query, winner, run.total_views + len(views),
+    )
+    result["stage"] = "offstreet"
+    return result
+
+
 def attempt(
     run: Stage2Pass, hooks: Stage2Hooks,
 ) -> tuple[dict[str, Any] | None, int]:
@@ -217,32 +296,24 @@ def attempt(
     except (OSError, ValueError, RuntimeError, street_api.StreetApiError) as exc:
         logger.warning("spot_snap stage2 fetch failed: %s: %s", type(exc).__name__, exc)
         return None, 0
-    if not views and run.stage2_fetch_fn is None and run.fetch_fn is None:
-        # Regions without Panoramax/KartaView (e.g. Brazil, Japan, Australia) need GSV fallback.
+    res = _rank_stage2_views(run, hooks, views, budget)
+    if res is not None:
+        return res, len(views)
+    total_extra = len(views)
+    if run.stage2_fetch_fn is None and run.fetch_fn is None:
         try:
-            views = hooks.collect_views(
+            gsv_views = hooks.collect_views(
                 probes, run.out_dir, HEADINGS, FETCH_RADIUS_M,
                 _gsv_fetch, run.seen_panos, run.seen_coords,
             )
         except (OSError, ValueError, RuntimeError, street_api.StreetApiError):
-            views = []
-    if not views:
-        return None, 0
-    try:
-        winners = hooks.rank_winners(run.query, views, budget, run.rank_fn, TOP_K)
-    except (OSError, ValueError, RuntimeError, LookupError) as exc:
-        logger.warning("spot_snap stage2 rank failed: %s: %s", type(exc).__name__, exc)
-        return None, len(views)
-    ordered = tiebreak(winners, run.query, run.vlm_fn, budget)
-    for winner in ordered:
-        if hooks.should_snap(run.cand, winner):
-            result = hooks.apply_snap(
-                run.board, run.trace, run.cand, run.query, winner,
-                run.total_views + len(views),
-            )
-            result["stage"] = 2
-            return result, len(views)
-    return None, len(views)
+            gsv_views = []
+        total_extra += len(gsv_views)
+        if gsv_res := _rank_stage2_views(
+            replace(run, total_views=run.total_views + len(views)), hooks, gsv_views, budget,
+        ):
+            return gsv_res, total_extra
+    return None, total_extra
 
 
 def _miss_m(run: Stage2Pass) -> float:
@@ -252,7 +323,7 @@ def _miss_m(run: Stage2Pass) -> float:
 
 
 def retry_or_below(run: Stage2Pass, hooks: Stage2Hooks) -> dict[str, Any]:
-    """Run the widened pass, bounded beam fallback, then return snapped or below-threshold."""
+    """Run the widened pass, bounded beam fallback, offstreet upgrade, then below-threshold."""
     vlm = run.vlm_fn
     if vlm is None and run.fetch_fn is None and run.stage2_fetch_fn is None:
         vlm = default_vlm
@@ -263,4 +334,8 @@ def retry_or_below(run: Stage2Pass, hooks: Stage2Hooks) -> dict[str, Any]:
     beam_res, beam_extra = beam.beam_fallback(replace(run, total_views=run.total_views + extra), hooks)
     if beam_res is not None:
         return beam_res
+    if os_res := try_offstreet_upgrade(
+        replace(run, total_views=run.total_views + extra + beam_extra), hooks,
+    ):
+        return os_res
     return below_threshold(run.winner, run.total_views + extra + beam_extra)

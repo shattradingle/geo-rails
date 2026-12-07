@@ -318,7 +318,8 @@ def maybe_spot_snap(
         return stage2.Stage2Pass(board, trace, cand, w, query, out_dir, ctx.timeout, n, fetcher, stage2_fetch_fn, ranker, vlm_fn, seen_panos, seen_coords)
     views = _collect_views(probes, out_dir, RING_HEADINGS, RING_FETCH_RADIUS_M, fetcher, seen_panos, seen_coords)
     if not views:
-        return snap_beam.beam_or_reason(_empty(0), hooks, "no_street_coverage")
+        beam_or = snap_beam.beam_or_reason(_empty(0), hooks, "no_street_coverage")
+        return beam_or if beam_or.get("snapped") else (stage2.try_offstreet_upgrade(_empty(0), hooks) or beam_or)
     try:
         winner = _rank_views(query, views, ctx.timeout, ranker)
     except (OSError, ValueError, RuntimeError, LookupError) as exc:
@@ -332,9 +333,11 @@ def maybe_spot_snap(
         total_views += micro_count
     winner, total_views = snap_beam.maybe_zoom_lock(
         winner, total_views, query, out_dir, ctx.timeout, _parse_snap_row, ranker, _rank_winners, fetch_fn is None)
+    pass_ctx = stage2.Stage2Pass(
+        board, trace, cand, winner, query, out_dir, ctx.timeout, total_views,
+        fetch_fn=fetch_fn, stage2_fetch_fn=stage2_fetch_fn, rank_fn=ranker,
+        vlm_fn=vlm_fn, seen_panos=seen_panos, seen_coords=seen_coords)
     if not _should_snap(cand, winner):
-        return stage2.retry_or_below(stage2.Stage2Pass(
-            board, trace, cand, winner, query, out_dir, ctx.timeout, total_views,
-            fetch_fn=fetch_fn, stage2_fetch_fn=stage2_fetch_fn, rank_fn=ranker,
-            vlm_fn=vlm_fn, seen_panos=seen_panos, seen_coords=seen_coords), hooks)
-    return _apply_snap(board, trace, cand, query, winner, total_views)
+        return stage2.retry_or_below(pass_ctx, hooks)
+    snapped = _apply_snap(board, trace, cand, query, winner, total_views)
+    return snapped if snapped.get("locked") else (stage2.try_offstreet_upgrade(pass_ctx, hooks, current=snapped) or snapped)
