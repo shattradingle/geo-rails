@@ -129,9 +129,17 @@ def create_street_candidate(ctx: ToolContext, lat: float, lon: float) -> tuple[s
     return cid, conflict
 
 
+def _site_non_wiki(source_query: str) -> bool:
+    for m in re.finditer(r"\bsite:([^\s]+)", source_query, re.I):
+        host = m.group(1).lower()
+        if "wikipedia.org" not in host and "wikimedia.org" not in host:
+            return True
+    return False
+
+
 def auto_nominatim_leads(
     leads: list[str], ctx: ToolContext, nominatim_fn: Any, max_queries: int = 2,
-    hits: Any = None,
+    hits: Any = None, source_query: str = "",
 ) -> list[dict[str, Any]]:
     """Register aligned geotagged Wikimedia hits directly, then Nominatim-geocode leads."""
     resolved: list[dict[str, Any]] = []
@@ -147,13 +155,23 @@ def auto_nominatim_leads(
             "lat": geo["lat"], "lon": geo["lon"],
             "display_name": geo["title"], "source": "wikimedia_coords",
         })
+    if _site_non_wiki(source_query):
+        return resolved
+    pref = getattr(ctx, "preferred_countries", frozenset())
+    elim = getattr(ctx, "eliminated_countries", frozenset())
+    codes = ",".join(sorted(pref)) if pref else ""
     prioritized = [lead for lead in leads if "," in lead] or leads[:1]
     for lead in prioritized[:max_queries]:
         try:
-            nom_hits = nominatim_fn(lead, "", 2, min(ctx.timeout, 10.0))
+            nom_hits = nominatim_fn(lead, codes, 2, min(ctx.timeout, 10.0))
         except ToolError:
             continue
         for hit in nom_hits[:1]:
+            cc = str(getattr(hit, "country_code", "") or "").lower()
+            if (cc and cc in elim) or (cc and pref and cc not in pref):
+                continue
+            if _coords_conflict(hit.lat, hit.lon, ctx):
+                continue
             cid = upsert_candidate(
                 ctx.board, hit.display_name, hit.lat, hit.lon,
                 f"web_search place lead: {lead}",
@@ -161,7 +179,7 @@ def auto_nominatim_leads(
             resolved.append({
                 "query": lead, "candidate_id": cid,
                 "lat": hit.lat, "lon": hit.lon,
-                "display_name": hit.display_name, "country": hit.country_code,
+                "display_name": hit.display_name, "country": cc,
             })
     return resolved
 

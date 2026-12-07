@@ -19,6 +19,7 @@ from geo_rails import (
     _detective_verify,
     _reverse_serpapi,
     _spot_snap,
+    _spot_snap_beam,
     _web_search_extra,
     _wiki_leads,
     detective,
@@ -397,6 +398,57 @@ def test_v22_litterbox_upload_short_ocr_reverse_and_country_street_guard(
     b2.record_evidence("h02", "match_vpr_similarity", 0.50, str(view_p), "semantic similarity")
     gate = _detective_gate.enforce_proof_gate(b2, [], None, "RING")
     assert gate["candidate_id"] == "h02"
+
+
+def test_v23_commons_file_routing_nominatim_country_scope_and_level_zoom(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    # 1. File: / site:commons.wikimedia.org runs Commons/Wiki first & skips Bing "Files" trap.
+    bing_called: list[str] = []
+    monkeypatch.setattr(web_search, "_bing_get", lambda q, **_k: (bing_called.append(q), SimpleNamespace(status_code=200, text=""))[1])
+    monkeypatch.setattr(
+        web_search, "_fetch_wiki",
+        lambda *_a: [web_search.SearchHit("File:M.Apollo.jpg", "https://commons.wikimedia.org/wiki/File:M.Apollo.jpg", "[coords: 64.020017,-21.395094]")],
+    )
+    res = web_search.search_web_text('"File:M.Apollo.jpg" site:commons.wikimedia.org')
+    assert res["ok"] and not bing_called
+    assert "File:M.Apollo.jpg" in res["results"][0]["title"]
+    assert _web_search_extra.filter_bing_honeypot(
+        [web_search.SearchHit("Files - Google", "https://files.google.com/", ""), web_search.SearchHit("Files Home", "https://files.community/", "")],
+        '"File:M.Apollo.jpg" site:commons.wikimedia.org',
+    ) == []
+
+    # 2. nominatim_search passes addressdetails=1 and reads nested address.country_code.
+    seen_params: list[dict] = []
+    def fake_get(_url, params=None, **_k):
+        seen_params.append(dict(params or {}))
+        return SimpleNamespace(status_code=200, json=lambda: [{"lat": "-0.49", "lon": "-80.35", "display_name": "Rio Chita, Ecuador", "address": {"country_code": "ec"}}])
+    monkeypatch.setattr(_detective_tools_lookup.requests, "get", fake_get)
+    nom_hits = _detective_tools_lookup.nominatim_search("Chita river", "", 2, 5.0)
+    assert seen_params[0].get("addressdetails") == 1 and nom_hits[0].country_code == "ec"
+
+    # 3. auto_nominatim_leads passes preferred countrycodes, blocks Ecuador on JP, and skips non-wiki site: queries.
+    b3 = Board(tmp_path / "b3.json")
+    ctx3 = ToolContext(tmp_path / "q.png", tmp_path, b3, preferred_countries=frozenset({"jp"}))
+    assert _wiki_leads.auto_nominatim_leads(["Chita river"], ctx3, lambda *_a: nom_hits, source_query='site:akiyajapan.com "Chita"') == []
+    seen_codes: list[str] = []
+    def fake_nom(_q, cc, _l, _t):
+        seen_codes.append(cc)
+        return nom_hits
+    assert _wiki_leads.auto_nominatim_leads(["Chita river"], ctx3, fake_nom, source_query="Chita river") == []
+    assert seen_codes == ["jp"]
+
+    # 4. zoom_lock retries pitch=0.0 when 16..24 inliers at vpr_sim >= 0.65 miss 25.
+    pitches: list[float] = []
+    def fake_zoom(w, _q, _o, _t, _p, _rf, _rw, *, pitch=_spot_snap_beam.ZOOM_PITCH):
+        pitches.append(pitch)
+        inl = 22 if pitch < 0 else 28
+        return _spot_snap.SnapWinner(w.view, inl, 0.74, 0.78, "LOCK" if inl >= 25 else "PLAUSIBLE"), 3
+    monkeypatch.setattr(_spot_snap_beam, "zoom_lock", fake_zoom)
+    init = _spot_snap.SnapWinner(_spot_snap.SnapView(str(tmp_path / "v.jpg"), 53.54, 9.98, 90.0, None), 19, 0.73, 0.70, "PLAUSIBLE")
+    best, views = _spot_snap_beam.maybe_zoom_lock(init, 10, tmp_path / "q.png", tmp_path, 20.0, lambda x: x, lambda x: x, lambda *_: [], True)
+    assert pitches == [_spot_snap_beam.ZOOM_PITCH, 0.0] and best.inliers == 28 and views == 16
+
 
 
 

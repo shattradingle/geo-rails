@@ -274,12 +274,15 @@ def search_web_text(query: str, max_results: int = 8,
                 "error": "query is blank"}
     limit = max(1, min(int(max_results), MAX_RESULTS_CAP))
     ddg_timeout = min(timeout, 2.0) if timeout >= 4.0 else timeout
-    providers = (
+    providers = [
         (HTML_URL, lambda: _fetch(HTML_URL, clean, limit, ddg_timeout)),
         (LITE_URL, lambda: _fetch(LITE_URL, clean, limit, ddg_timeout)),
         (BING_URL, lambda: _fetch_bing(clean, limit, timeout)),
         (WIKI_URL, lambda: _fetch_wiki(clean, limit, timeout)),
-    )
+    ]
+    lowered = clean.lower()
+    if "site:commons.wikimedia.org" in lowered or "file:" in lowered:
+        providers.insert(0, providers.pop())
     errors: list[str] = []
     for label, fn in providers:
         try:
