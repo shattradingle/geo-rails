@@ -21,7 +21,7 @@ from typing import Any
 from . import _spot_snap_beam as snap_beam
 from . import _spot_snap_stage2 as stage2
 from . import geo_math, match, street_api
-from ._detective_gate import CONFIRMED, enforce_proof_gate
+from ._detective_gate import CONFIRMED, enforce_proof_gate, visual_lock_ok
 from ._detective_tools_base import ToolContext
 from ._match_mask import prepare_match_query
 from ._street_render import next_seq, stage_views
@@ -271,7 +271,7 @@ def _apply_snap(
             "lon": winner.view.lon,
         },
     })
-    locked = winner.inliers >= 25 or (winner.decision in {"LOCK", "CONFIRMED"} and winner.inliers >= 12)
+    locked = visual_lock_ok(winner.inliers, winner.decision, winner.vpr_sim)
     return {
         "ran": True, "snapped": True, "candidate_id": cand.id,
         "views": total_views, "shift_m": round(shift_m, 1),

@@ -24,6 +24,7 @@ from ._web_search_extra import (
 from ._web_search_extra import (
     WIKI_URL,
     bing_cooled_down,
+    enrich_wiki_commons_files,
     fetch_wiki_and_commons,
     filter_bing_honeypot,
     note_bing_result,
@@ -291,6 +292,7 @@ def search_web_text(query: str, max_results: int = 8,
             errors.append(f"{label} {type(exc).__name__}: {exc}")
             continue
         if hits:
+            hits = enrich_wiki_commons_files(clean, hits, limit, timeout, SearchHit)
             return {"ok": True, "query": clean, "count": len(hits),
                     "results": [_hit_dict(hit) for hit in hits]}
         errors.append(f"{label} returned no parsable results")

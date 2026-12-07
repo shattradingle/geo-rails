@@ -450,6 +450,64 @@ def test_v23_commons_file_routing_nominatim_country_scope_and_level_zoom(
     assert pitches == [_spot_snap_beam.ZOOM_PITCH, 0.0] and best.inliers == 28 and views == 16
 
 
+def test_v24_plausible_weak_vpr_blocked_anchor_priority_and_wiki_commons(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from geo_rails import (
+        _detective_gate,
+        _detective_verify,
+        _spot_snap,
+        _web_search_extra,
+    )
+    from geo_rails.web_search import SearchHit
+
+    # 1. PLAUSIBLE >= 25 inliers with weak VPR (<0.65) cannot LOCK or confirm (u03 22.65km regression guard).
+    assert _detective_gate.visual_lock_ok(64, "PLAUSIBLE", 0.5627) is False
+    assert _detective_gate.visual_lock_ok(55, "STRONG", 0.8241) is True
+    assert _detective_gate.visual_lock_ok(28, "PLAUSIBLE", 0.71) is True
+    b1 = Board(tmp_path / "b1.json")
+    b1.add_candidate("h03", "Turaida", 57.1831, 24.8516)
+    tr1 = [
+        {"action": "street", "ok": True, "args": {"candidate_id": "h03"}, "result": {"candidate_id": "h03", "count": 4}},
+        {
+            "action": "match", "ok": True, "args": {"candidate_id": "h03"},
+            "result": {"candidate_id": "h03", "decision": "PLAUSIBLE", "inliers": 64, "vpr_sim": 0.5627},
+        },
+    ]
+    assert _detective_gate.enforce_proof_gate(b1, tr1, "h03", "CONFIRMED")["tier"] == "RING"
+
+    # 2. _pick_key and verify_unmatched_or_top_pin prefer untouched Wikimedia/Nominatim anchors + commons offstreet.
+    q = tmp_path / "q.png"
+    Image.new("RGB", (32, 32)).save(q)
+    b2 = Board(tmp_path / "b2.json")
+    b2.add_candidate("h01", "File:Tingalpa.jpg", -27.462, 153.122)
+    b2.record_evidence("h01", "agent", 1.0, "wikimedia geotag: File:Tingalpa.jpg", "wikimedia geotag: File:Tingalpa.jpg")
+    b2.add_candidate("h02", "Emiliano Perneta", -25.419, -49.191)
+    b2.record_evidence("h02", "agent", 1.0, "nominatim:Emiliano Perneta", "nominatim:Emiliano Perneta")
+    b2.add_candidate("h03", "street -27.519,153.187", -27.519, 153.187)
+    b2.record_evidence("h03", "match_inliers", 5.0, "x.jpg", "match decision ABSTAIN")
+    assert _detective_gate.enforce_proof_gate(b2, [], None, "RING")["candidate_id"] == "h01"
+
+    called: list[tuple[str, str]] = []
+    tr2 = [{"action": "match", "ok": False, "args": {"candidate_id": "h03"}, "result": {"decision": "ABSTAIN", "inliers": 5}}]
+    ctx2 = ToolContext(q, tmp_path, b2)
+    monkeypatch.setattr(_detective_verify, "run_street", lambda a, _c: (called.append(("street", a["candidate_id"])), ToolResult("street", False, {"count": 0}))[1])
+    monkeypatch.setattr(_detective_verify, "run_offstreet", lambda a, _c: (called.append(("offstreet", a["candidate_id"])), ToolResult("offstreet", True, {"count": 1}))[1])
+    monkeypatch.setattr(_detective_verify, "run_match", lambda a, _c: (called.append(("match", a["candidate_id"])), ToolResult("match", True, {"candidate_id": a["candidate_id"], "decision": "CONFIRMED", "inliers": 752}))[1])
+    assert _detective_verify.verify_unmatched_or_top_pin(b2, tr2, ctx2) is True
+    assert called == [("street", "h01"), ("offstreet", "h01"), ("match", "h01")]
+
+    # 3. Enrich matching multi-word un-geotagged Wikipedia hit with Commons [coords:] files.
+    monkeypatch.setattr(
+        _web_search_extra, "query_mediawiki",
+        lambda *_a, **_k: [SearchHit("File:M.Apollo.jpg", "https://commons.wikimedia.org/wiki/File:M.Apollo.jpg", "[coords: 64.020017,-21.395094]")],
+    )
+    hits = [SearchHit("Michał Apollo – Wikipedia, wolna encyklopedia", "https://pl.wikipedia.org/wiki/Micha%C5%82_Apollo", "Polish researcher")]
+    merged = _web_search_extra.enrich_wiki_commons_files("Michal Apollo Tatra Skymarathon", hits, 5, 5.0, SearchHit)
+    assert any(h.title == "File:M.Apollo.jpg" and "[coords:" in h.snippet for h in merged)
+    assert _spot_snap.visual_lock_ok is _detective_gate.visual_lock_ok
+
+
 
 
 

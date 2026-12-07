@@ -8,7 +8,9 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from ._detective_gate import anchor_quality
 from ._detective_tools_base import ToolContext
+from ._detective_tools_offstreet import run_offstreet
 from ._detective_tools_visual import run_match, run_street
 from .board import Board, Candidate, render_proof
 
@@ -80,18 +82,35 @@ def _append_trace(
     })
 
 
-def _top_unverified(board: Board, trace: list[dict[str, Any]], limit: int = 1) -> list[Candidate]:
+def _failed_street_cids(trace: list[dict[str, Any]]) -> set[str]:
+    return {
+        str((entry.get("args") or {}).get("candidate_id") or "")
+        for entry in trace
+        if entry.get("action") == "street" and not entry.get("ok") and isinstance(entry.get("args"), dict)
+    }
+
+
+def _top_unverified(
+    board: Board, trace: list[dict[str, Any]], limit: int = 1, min_quality: int = 0,
+) -> list[Candidate]:
     matched_cids = {
         str((entry.get("args") or {}).get("candidate_id") or "")
         for entry in trace
         if entry.get("action") == "match" and isinstance(entry.get("args"), dict)
     }
+    failed_street = _failed_street_cids(trace)
     active = [
         c for c in board.candidates.values()
-        if c.status != "excluded" and c.id not in matched_cids
+        if c.status != "excluded" and c.id not in matched_cids and anchor_quality(c) >= min_quality
     ]
     active.sort(
-        key=lambda c: (not c.id.startswith("p"), len(c.evidence), c.probability_share),
+        key=lambda c: (
+            not c.id.startswith("p"),
+            anchor_quality(c),
+            c.id not in failed_street,
+            len(c.evidence),
+            c.probability_share,
+        ),
         reverse=True,
     )
     return active[:limit]
@@ -137,40 +156,77 @@ def _match_staged_views(
     return changed, False
 
 
+def _try_street_match(
+    cand: Candidate, trace: list[dict[str, Any]], ctx: ToolContext,
+) -> tuple[bool, int]:
+    s_args = {"candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
+              "radius_m": 150.0, "max_views": 6}
+    try:
+        s_res = run_street(s_args, ctx)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        logger.debug("auto_verify street failed for %s: %s", cand.id, exc)
+        return False, 0
+    _append_trace(trace, "street", s_args, "auto-verify top unverified anchor", s_res)
+    if not s_res.ok:
+        return True, 0
+    m_args = {"candidate_id": cand.id, "query_image": "query"}
+    try:
+        m_res = run_match(m_args, ctx)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        logger.debug("auto_verify match failed for %s: %s", cand.id, exc)
+        return True, 0
+    _append_trace(trace, "match", m_args, "auto-verify matched street views", m_res)
+    return True, int((m_res.payload or {}).get("inliers") or 0)
+
+
+def _try_offstreet_commons(
+    cand: Candidate, trace: list[dict[str, Any]], ctx: ToolContext,
+) -> bool:
+    o_args = {
+        "candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
+        "radius_m": 250.0, "sources": ["commons"],
+    }
+    try:
+        o_res = run_offstreet(o_args, ctx)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        logger.debug("auto_verify offstreet failed for %s: %s", cand.id, exc)
+        return False
+    _append_trace(trace, "offstreet", o_args, "auto-verify wikimedia_coords via commons", o_res)
+    if not o_res.ok:
+        return True
+    m_args = {"candidate_id": cand.id, "query_image": "query"}
+    try:
+        m_res = run_match(m_args, ctx)
+    except (OSError, ValueError, RuntimeError, LookupError) as exc:
+        logger.debug("auto_verify offstreet match failed for %s: %s", cand.id, exc)
+        return True
+    _append_trace(trace, "match", m_args, "auto-verify matched commons view", m_res)
+    return True
+
+
 def _ground_top_unverified(
-    board: Board, trace: list[dict[str, Any]], ctx: ToolContext,
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext, min_quality: int = 0,
 ) -> bool:
     changed = False
-    for cand in _top_unverified(board, trace, limit=1):
-        s_args = {"candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
-                  "radius_m": 150.0, "max_views": 6}
-        try:
-            s_res = run_street(s_args, ctx)
-        except (OSError, ValueError, RuntimeError, LookupError) as exc:
-            logger.debug("auto_verify street failed for %s: %s", cand.id, exc)
-            continue
-        _append_trace(trace, "street", s_args, "auto-verify top unverified anchor", s_res)
-        changed = True
-        if not s_res.ok:
-            continue
-        m_args = {"candidate_id": cand.id, "query_image": "query"}
-        try:
-            m_res = run_match(m_args, ctx)
-        except (OSError, ValueError, RuntimeError, LookupError) as exc:
-            logger.debug("auto_verify match failed for %s: %s", cand.id, exc)
-            continue
-        _append_trace(trace, "match", m_args, "auto-verify matched street views", m_res)
+    for cand in _top_unverified(board, trace, limit=1, min_quality=min_quality):
+        did_street, inliers = _try_street_match(cand, trace, ctx)
+        changed = changed or did_street
+        if anchor_quality(cand) >= 2 and inliers < 12:
+            if _try_offstreet_commons(cand, trace, ctx):
+                changed = True
     return changed
 
 
 def verify_unmatched_or_top_pin(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext,
 ) -> bool:
-    """Match trailing walk/street views, or run bounded street+match when 0 matches ran."""
+    """Match trailing walk/street views, or run bounded street+match on unverified anchors."""
     if any(c.status == "confirmed" or c.inliers >= 12
            for c in board.candidates.values() if c.status != "excluded"):
         return False
     changed, locked = _match_staged_views(board, trace, ctx, _matched_paths(trace))
-    if locked or any(entry.get("action") == "match" for entry in trace):
+    if locked:
         return changed
+    if any(entry.get("action") == "match" for entry in trace):
+        return _ground_top_unverified(board, trace, ctx, min_quality=1) or changed
     return _ground_top_unverified(board, trace, ctx) or changed
