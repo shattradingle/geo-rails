@@ -295,3 +295,37 @@ def note_bing_result(*, clean: bool) -> None:
     _BING_HONEYPOT_STREAK += 1
     if _BING_HONEYPOT_STREAK >= 2:
         _BING_HONEYPOT_UNTIL = time.monotonic() + BING_HONEYPOT_COOLDOWN_S
+
+
+def enrich_wiki_commons_files(
+    query: str, hits: list[Any], limit: int, timeout: float, hit_cls: Any,
+) -> list[Any]:
+    """Attach geotagged Commons files when a matching multi-word Wikipedia entity has no coords."""
+    if "site:commons.wikimedia.org" in query.lower() or any("[coords:" in (h.snippet or "") for h in hits):
+        return hits
+    q_terms = {tok for tok in query_terms(query) if len(tok) >= 4}
+    wiki_title = ""
+    for hit in hits:
+        if "wikipedia.org/wiki/" not in (hit.url or "").lower():
+            continue
+        cleaned = hit.title.split(" – ")[0].split(" - ")[0].strip()
+        words = cleaned.split()
+        t_terms = {tok for tok in query_terms(cleaned) if len(tok) >= 4}
+        if 2 <= len(words) <= 5 and (not q_terms or (q_terms & t_terms)):
+            wiki_title = cleaned
+            break
+    if not wiki_title:
+        return hits
+    try:
+        commons_hits = query_mediawiki(
+            COMMONS_URL, f'"{wiki_title}"', min(2, limit), min(timeout, 4.0), hit_cls, namespace=6,
+        )
+    except (*_REQUEST_ERRORS, ValueError):
+        return hits
+    seen = {h.url for h in hits}
+    merged = list(hits)
+    for hit in commons_hits:
+        if hit.url not in seen and hit.title.startswith("File:") and "[coords:" in (hit.snippet or ""):
+            seen.add(hit.url)
+            merged.append(hit)
+    return merged

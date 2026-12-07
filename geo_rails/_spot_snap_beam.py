@@ -86,7 +86,9 @@ def maybe_zoom_lock(
 ) -> tuple[Any, int]:
     """Run zoom_lock only on live runs when winner is promising but not yet 25+ LOCK."""
     promising = winner.inliers >= 8 or winner.vpr_sim >= 0.45
-    already_locked = winner.inliers >= 25 or winner.decision in {"LOCK", "CONFIRMED"}
+    already_locked = winner.decision in {"STRONG", "LOCK", "CONFIRMED"} or (
+        winner.inliers >= 25 and winner.vpr_sim >= 0.65
+    )
     if not (allow_live_zoom and promising and not already_locked):
         return winner, total_views
     zoomed, z_views = zoom_lock(winner, query, out_dir, timeout, parse_row, rank_fn, rank_winners)

@@ -37,8 +37,41 @@ def _has_positive_match(cand: Candidate) -> bool:
     return cand.vpr_sim >= 0.45
 
 
-def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, float, int, float]:
-    """Prefer confirmed/verified matches and non-prior h* candidates over ABSTAIN noise or raw p* priors."""
+def visual_lock_ok(inliers: float, decision: str, vpr_sim: float | None = None) -> bool:
+    """Require STRONG/LOCK/CONFIRMED or strong global VPR alongside >=25 inliers."""
+    if inliers < 12:
+        return False
+    if decision in {"STRONG", "LOCK", "CONFIRMED"}:
+        return True
+    if inliers >= 25:
+        return vpr_sim is None or vpr_sim >= 0.65
+    return False
+
+
+def anchor_quality(cand: Candidate) -> int:
+    """Rank semantic Wikimedia/Nominatim anchors ahead of blind street probes."""
+    notes = " ".join(str(ev.get("note") if isinstance(ev, dict) else ev).lower() for ev in cand.evidence)
+    if not _has_positive_match(cand) and ("match decision abstain" in notes or "spot_snap abstain" in notes):
+        return -1
+    if cand.label.startswith("File:") or "wikimedia geotag" in notes:
+        return 2
+    if "nominatim:" in notes:
+        return 1
+    return 0
+
+
+def _result_vpr_sim(result: dict[str, Any]) -> float | None:
+    sim = _finite_num(result.get("vpr_sim"))
+    if sim is not None:
+        return sim
+    ranking = result.get("ranking")
+    if isinstance(ranking, list) and ranking and isinstance(ranking[0], dict):
+        return _finite_num(ranking[0].get("dinov2_sim"))
+    return None
+
+
+def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, int, float, int, float]:
+    """Prefer confirmed/verified matches and semantic anchors over ABSTAIN noise or raw p* priors."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
     positive = 1 if _has_positive_match(cand) else 0
     has_strong_visual = 1 if (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive)) else 0
@@ -49,7 +82,7 @@ def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, float, int, flo
     )
     return (
         is_confirmed, has_strong_visual, positive, is_investigated,
-        cand.inliers, cand.vpr_sim, non_prior_ev, cand.probability_share,
+        anchor_quality(cand), cand.inliers, cand.vpr_sim, non_prior_ev, cand.probability_share,
     )
 
 
@@ -79,7 +112,7 @@ def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, st
             continue
         decision = str(result.get("decision") or "")
         artifact = result.get("artifact_image")
-        if inliers >= 25 or (decision in {"LOCK", "CONFIRMED"} and inliers >= 12):
+        if visual_lock_ok(inliers, decision, _result_vpr_sim(result)):
             return True, str(artifact) if artifact else None
     return False, None
 
@@ -143,7 +176,7 @@ def _has_confirming_visual(trace: list[dict[str, Any]], cand: Candidate) -> bool
             if isinstance(result, dict):
                 inliers = int(result.get("inliers") or 0)
                 decision = str(result.get("decision") or "ABSTAIN")
-                if inliers >= 25 or (inliers >= 12 and decision in {"LOCK", "STRONG"}):
+                if visual_lock_ok(inliers, decision, _result_vpr_sim(result)):
                     return True
         if (entry.get("ok") and action in {"street", "offstreet", "planning_photos", "gsv_history", "doc_exhaust"}
                 and isinstance(result, dict)
