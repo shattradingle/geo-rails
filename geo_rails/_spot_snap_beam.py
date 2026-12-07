@@ -90,7 +90,15 @@ def maybe_zoom_lock(
     if not (allow_live_zoom and promising and not already_locked):
         return winner, total_views
     zoomed, z_views = zoom_lock(winner, query, out_dir, timeout, parse_row, rank_fn, rank_winners)
-    return zoomed, total_views + z_views
+    total_views += z_views
+    if zoomed.inliers < 25 and zoomed.inliers >= 16 and zoomed.vpr_sim >= 0.65:
+        lvl, l_views = zoom_lock(
+            zoomed, query, out_dir, timeout, parse_row, rank_fn, rank_winners, pitch=0.0,
+        )
+        total_views += l_views
+        if lvl.rank_key > zoomed.rank_key:
+            zoomed = lvl
+    return zoomed, total_views
 
 
 def zoom_lock(
@@ -98,8 +106,10 @@ def zoom_lock(
     parse_row: Callable[[dict[str, Any]], Any],
     rank_fn: Callable[..., list[dict[str, Any]]],
     rank_winners: Callable[..., list[Any]],
+    *,
+    pitch: float = ZOOM_PITCH,
 ) -> tuple[Any, int]:
-    """Re-probe winning pano heading at fov=55, pitch=10 to upgrade 8-22 inliers into LOCK."""
+    """Re-probe winning pano heading at fov=55 to upgrade 8-24 inliers into LOCK."""
     if not (math.isfinite(timeout) and timeout > 0):
         return winner, 0
     budget = min(timeout, 20.0)
@@ -111,7 +121,7 @@ def zoom_lock(
             out_dir, f"_snapz{seq:02d}", f"snapz{seq:02d}_",
             lambda stage: street_api.fetch_street_views(
                 winner.view.lat, winner.view.lon, stage,
-                headings=headings, radius_m=40.0, pitch=ZOOM_PITCH, fov=ZOOM_FOV),
+                headings=headings, radius_m=40.0, pitch=pitch, fov=ZOOM_FOV),
         )
     except (OSError, ValueError, RuntimeError, street_api.StreetApiError):
         return winner, 0

@@ -162,7 +162,7 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 
 def nominatim_search(query: str, codes: str, limit: int, timeout: float) -> list[NominatimHit]:
-    params: dict[str, Any] = {"format": "jsonv2", "q": query, "limit": limit}
+    params: dict[str, Any] = {"format": "jsonv2", "addressdetails": 1, "q": query, "limit": limit}
     if codes:
         params["countrycodes"] = codes
     try:
@@ -185,7 +185,8 @@ def nominatim_search(query: str, codes: str, limit: int, timeout: float) -> list
             continue
         lat, lon = row.get("lat"), row.get("lon")
         name = row.get("display_name")
-        country = row.get("country_code")
+        addr = row.get("address") if isinstance(row.get("address"), dict) else {}
+        country = row.get("country_code") or addr.get("country_code")
         if isinstance(lat, str) and isinstance(lon, str) and isinstance(name, str):
             hits.append(NominatimHit(float(lat), float(lon), name,
                                      country.lower() if isinstance(country, str) else ""))
@@ -283,7 +284,9 @@ def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if leads or coords:
         if leads:
             payload["place_leads"] = leads
-        resolved = _wiki_leads.auto_nominatim_leads(leads, ctx, nominatim_search, hits=hits)
+        resolved = _wiki_leads.auto_nominatim_leads(
+            leads, ctx, nominatim_search, hits=hits, source_query=args.query,
+        )
         if resolved:
             payload["auto_nominatim"] = resolved
             payload["hint"] = f"Auto-geocoded Wikimedia/Wikipedia place lead ({resolved[0]['candidate_id']}); run street + match on it now."
@@ -295,19 +298,14 @@ def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
     from . import meta_lookup
     try:
         payload = meta_lookup.lookup_meta(
-            category=args.category, keywords=args.keywords,
-            countries=list(args.countries), limit=args.limit,
-        )
+            category=args.category, keywords=args.keywords, countries=list(args.countries), limit=args.limit)
     except ValueError:
         payload = meta_lookup.lookup_meta(
-            category=None, keywords=args.keywords or (args.category or ""),
-            countries=list(args.countries), limit=args.limit,
-        )
+            category=None, keywords=args.keywords or (args.category or ""), countries=list(args.countries), limit=args.limit)
     return ToolResult("meta_lookup", bool(payload.get("ok")), payload)
 
 
-MIN_PRIOR_SIDE = 160
-MAX_PRIOR_ASPECT = 2.5
+MIN_PRIOR_SIDE, MAX_PRIOR_ASPECT = 160, 2.5
 
 
 def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:
@@ -317,12 +315,8 @@ def run_prior(raw: dict[str, Any], ctx: ToolContext, action: str) -> ToolResult:
         width, height = probe.size
     aspect = max(width / max(height, 1), height / max(width, 1))
     if min(width, height) < MIN_PRIOR_SIDE or aspect > MAX_PRIOR_ASPECT:
-        return ToolResult(action, False, {
-            "error": (
-                f"{action} skipped narrow/tiny crop ({width}x{height}); "
-                "use full 'query' or a >=160px near-square crop"
-            ),
-        })
+        msg = f"{action} skipped narrow/tiny crop ({width}x{height}); use full 'query' or a >=160px near-square crop"
+        return ToolResult(action, False, {"error": msg})
     if ctx.intake_prior_on_query and source.resolve() == ctx.query_image.resolve():
         cached_rows = [
             {"lat": c.lat, "lon": c.lon, "probability": c.probability_share, "candidate_id": c.id}

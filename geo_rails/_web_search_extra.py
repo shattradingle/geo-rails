@@ -20,7 +20,10 @@ COMMONS_URL = "https://commons.wikimedia.org/w/api.php"
 WIKI_URL = "https://en.wikipedia.org/w/api.php"
 ECOSIA_URL = "https://www.ecosia.org/search"
 WIKI_HEADERS = {"User-Agent": "geo-rails/1.0"}
-_STOP_TERMS = frozenset({"and", "the", "for", "with", "site", "inurl", "intitle", "or"})
+_STOP_TERMS = frozenset({
+    "and", "the", "for", "with", "site", "inurl", "intitle", "or",
+    "file", "files", "commons", "wikimedia", "wikipedia",
+})
 _PORTAL_SPAM = frozenset({
     "bbc.com", "bbc.co.uk", "arsenal.com", "tescobank.com", "morrisons.com",
     "moneysavingexpert.com", "rightmove.co.uk", "sparxmaths.com", "mintvelvet.com",
