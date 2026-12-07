@@ -508,6 +508,48 @@ def test_v24_plausible_weak_vpr_blocked_anchor_priority_and_wiki_commons(
     assert _spot_snap.visual_lock_ok is _detective_gate.visual_lock_ok
 
 
+def test_v25_nominatim_country_conflict_prefix_and_spot_snap_offstreet_upgrade(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from geo_rails import (
+        _detective_gate,
+        _detective_tools_lookup,
+        _spot_snap,
+        _spot_snap_stage2,
+    )
+
+    # 1. Conflicting Nominatim hits get p* prefix + lower priority than aligned priors (u15 guard).
+    b1 = Board(tmp_path / "b1.json")
+    b1.add_candidate("p01", "Romania prior", 46.18, 23.29, 0.8)
+    ctx1 = ToolContext(tmp_path / "q.png", tmp_path, b1, preferred_countries=frozenset({"ro"}))
+    monkeypatch.setattr(
+        _detective_tools_lookup, "nominatim_search",
+        lambda *_a: [_detective_tools_lookup.NominatimHit(46.98, 17.70, "Nagyvazsony, Hungary", "hu")],
+    )
+    res1 = _detective_tools_lookup.run_nominatim({"query": "Nagyvazsony", "countrycodes": "hu"}, ctx1)
+    assert res1.payload["candidates"][0]["candidate_id"].startswith("p")
+    assert _detective_gate.enforce_proof_gate(b1, [], None, "RING")["candidate_id"] == "p01"
+
+    # 2. try_offstreet_upgrade promotes non-locked PLAUSIBLE GSV match to CONFIRMED via Commons/Lookaround (u17 guard).
+    q = tmp_path / "q2.png"
+    os_view = tmp_path / "commons_e10.jpg"
+    Image.new("RGB", (32, 32)).save(q)
+    Image.new("RGB", (32, 32)).save(os_view)
+    b2 = Board(tmp_path / "b2.json")
+    b2.add_candidate("h01", "Lyngvaer", 68.2409, 14.2645)
+    cand2 = b2.candidates["h01"]
+    hooks = _spot_snap_stage2.Stage2Hooks(
+        lambda probes, *_a: [_spot_snap.SnapView(str(os_view), 68.2412, 14.2660, 0.0, "c1")],
+        lambda _q, views, *_a: [_spot_snap.SnapWinner(views[0], 962, 0.9997, 0.99, "CONFIRMED")],
+        _spot_snap._should_snap,
+        _spot_snap._apply_snap,
+    )
+    w_init = _spot_snap.SnapWinner(_spot_snap.SnapView(str(q), 68.2409, 14.2645, 0.0, None), 15, 0.6247, 0.61, "PLAUSIBLE")
+    pctx = _spot_snap_stage2.Stage2Pass(b2, [], cand2, w_init, q, tmp_path, 20.0, 23, None, None, lambda *_a: [], None, set(), [])
+    up = _spot_snap_stage2.try_offstreet_upgrade(pctx, hooks, current={"locked": False}, offstreet_fn=lambda *_a: [])
+    assert up is not None and up["locked"] is True and up["stage"] == "offstreet" and up["inliers"] == 962
+
+
 
 
 

@@ -200,8 +200,9 @@ def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     hits = nominatim_search(args.query, args.countrycodes, args.limit, ctx.timeout)
     candidates = []
     for hit in hits[:3]:
-        cid = upsert_candidate(ctx.board, hit.display_name, hit.lat, hit.lon,
-                               f"nominatim:{args.query}")
+        conflict = _wiki_leads.nominatim_hit_conflicts(hit.lat, hit.lon, hit.country_code, ctx)
+        pref_id = next_id(ctx.board, "p" if conflict else "h")
+        cid = upsert_candidate(ctx.board, hit.display_name, hit.lat, hit.lon, f"nominatim:{args.query}", pref_id)
         candidates.append({"candidate_id": cid, "lat": hit.lat, "lon": hit.lon,
                            "display_name": hit.display_name, "country": hit.country_code})
     payload: dict[str, Any] = {"query": args.query, "candidates": candidates, "count": len(candidates)}

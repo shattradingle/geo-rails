@@ -113,6 +113,18 @@ def coords_conflict(lat: float, lon: float, ctx: ToolContext) -> bool:
     return _coords_conflict(lat, lon, ctx)
 
 
+def nominatim_hit_conflicts(
+    lat: float, lon: float, country_code: str, ctx: ToolContext,
+) -> bool:
+    """True when a Nominatim hit falls in an eliminated or non-preferred country."""
+    pref = getattr(ctx, "preferred_countries", frozenset())
+    elim = getattr(ctx, "eliminated_countries", frozenset())
+    cc = str(country_code or "").lower()
+    if (cc and cc in elim) or (cc and pref and cc not in pref):
+        return True
+    return _coords_conflict(lat, lon, ctx)
+
+
 def create_street_candidate(ctx: ToolContext, lat: float, lon: float) -> tuple[str, bool]:
     """Create h* for aligned street probes, or low-weight p* when conflicting with Turn-0 country."""
     from ._detective_tools_base import next_id, upsert_candidate
@@ -201,10 +213,12 @@ def annotate_nominatim_conflicts(
         if cc in elim:
             row["country_conflict"] = "eliminated"
             ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, 0.05)
+            ctx.board.record_evidence(cid, "agent", 0.0, f"country_conflict:{cc}", f"country_conflict: {cc}")
             conflicts.append(f"{cid}({cc}:eliminated)")
         elif pref and cc not in pref:
             row["country_conflict"] = "meta_mismatch"
             ctx.board.candidates[cid].probability_share = min(ctx.board.candidates[cid].probability_share, 0.12)
+            ctx.board.record_evidence(cid, "agent", 0.0, f"country_conflict:{cc}", f"country_conflict: {cc}")
             conflicts.append(f"{cid}({cc}!=meta:{','.join(sorted(pref))})")
     if not conflicts:
         return None
