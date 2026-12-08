@@ -257,25 +257,20 @@ def _materialise(image: str, base: Path, work: Path, timeout: float) -> Path:
         raise FileNotFoundError(f"blind image missing: {path}")
     return path
 
-
 def _num(val: object) -> float | None:
     return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
-
 
 def _prediction(row: ManifestRow, payload: dict) -> Prediction:
     final = payload.get("final") if isinstance(payload.get("final"), dict) else {}
     steps = payload.get("steps")
     return Prediction(
-        row.id, _num(final.get("lat")), _num(final.get("lon")),
-        str(payload.get("tier") or "ABSTAIN"),
+        row.id, _num(final.get("lat")), _num(final.get("lon")), str(payload.get("tier") or "ABSTAIN"),
         int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
         _num(payload.get("est_cost_usd")) or 0.0, str(payload.get("error") or ""),
     )
 
-
-def _run_one(row: ManifestRow, manifest: Path, model: str | None,
-             max_steps: int, timeout: float, out_root: Path,
-             resume: bool = False, free_first: bool = True,
+def _run_one(row: ManifestRow, manifest: Path, model: str | None, max_steps: int, timeout: float,
+             out_root: Path, resume: bool = False, free_first: bool = True,
              escalate_role: str | None = None, escalate_step: int = 6) -> Prediction:
     from geo_rails.detective import investigate
     work = out_root / row.id
@@ -285,20 +280,29 @@ def _run_one(row: ManifestRow, manifest: Path, model: str | None,
         return _prediction(row, json.loads(saved.read_text(encoding="utf-8")))
     try:
         image = _materialise(row.image, manifest.parent, work, timeout)
-        return _prediction(row, investigate(
-            str(image), str(work), max_steps=max_steps, model_role=model,
-            free_first=free_first, escalate_role=escalate_role, escalate_step=escalate_step))
+        return _prediction(row, investigate(str(image), str(work), max_steps=max_steps, model_role=model,
+                           free_first=free_first, escalate_role=escalate_role, escalate_step=escalate_step))
     except (OSError, ValueError, TypeError, RuntimeError, TimeoutError) as exc:
         print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return Prediction(row.id, None, None, "ERROR", error=f"{type(exc).__name__}: {exc}")
 
-def run_live(rows: list[ManifestRow], manifest: Path, limit: int,
-             model: str | None, max_steps: int, timeout: float,
-             out_root: Path, workers: int = 1, resume: bool = False,
-             free_first: bool = True, escalate_role: str | None = None,
-             escalate_step: int = 6) -> BenchResult:
+def _select_rows(rows: list[ManifestRow], limit: int, ids: str | None) -> list[ManifestRow]:
+    if not ids:
+        return rows[:limit]
+    wanted = list(dict.fromkeys(p.strip() for p in ids.split(",") if p.strip()))
+    if not wanted:
+        raise ValueError("--ids must contain at least one row id")
+    by_id = {row.id: row for row in rows}
+    if missing := [item for item in wanted if item not in by_id]:
+        raise ValueError(f"unknown --ids: {', '.join(missing)}")
+    return [by_id[item] for item in wanted[:limit]]
+
+def run_live(rows: list[ManifestRow], manifest: Path, limit: int, model: str | None,
+             max_steps: int, timeout: float, out_root: Path, workers: int = 1,
+             resume: bool = False, free_first: bool = True, escalate_role: str | None = None,
+             escalate_step: int = 6, ids: str | None = None) -> BenchResult:
     from concurrent.futures import ThreadPoolExecutor
-    chosen = rows[:limit]
+    chosen = _select_rows(rows, limit, ids)
     out_root.mkdir(parents=True, exist_ok=True)
     def run(r: ManifestRow) -> Prediction:
         return _run_one(r, manifest, model, max_steps, timeout, out_root,
@@ -315,12 +319,11 @@ def main(argv: list[str] | None = None) -> int:
         ("--manifest", {"default": str(DEFAULT_MANIFEST)}), ("--seed", {"default": str(SEED)}),
         ("--dry-run", {"action": "store_true"}), ("--build-manifest", {"action": "store_true"}),
         ("--live", {"action": "store_true"}), ("--limit", {"type": int, "default": 50}),
-        ("--model", {"default": None}), ("--max-steps", {"type": int, "default": 15}),
-        ("--timeout", {"type": float, "default": 60.0}),
-        ("--out-root", {"default": "/data/evals/blind_50/runs"}),
-        ("--workers", {"type": int, "default": 1}), ("--resume", {"action": "store_true"}),
-        ("--no-free-first", {"action": "store_true"}), ("--escalate-role", {"default": None}),
-        ("--escalate-step", {"type": int, "default": 6}),
+        ("--ids", {"default": None}), ("--model", {"default": None}),
+        ("--max-steps", {"type": int, "default": 15}), ("--timeout", {"type": float, "default": 60.0}),
+        ("--out-root", {"default": "/data/evals/blind_50/runs"}), ("--workers", {"type": int, "default": 1}),
+        ("--resume", {"action": "store_true"}), ("--no-free-first", {"action": "store_true"}),
+        ("--escalate-role", {"default": None}), ("--escalate-step", {"type": int, "default": 6}),
     ):
         parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
@@ -335,8 +338,8 @@ def main(argv: list[str] | None = None) -> int:
             load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit,
             args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
             max(1, args.workers), args.resume, not args.no_free_first,
-            args.escalate_role, args.escalate_step)
-        result = {"ok": True, "limit": args.limit, "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
+            args.escalate_role, args.escalate_step, args.ids)
+        result = {"ok": True, "limit": len(bench.predictions), "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
         parser.print_help()
         return 2

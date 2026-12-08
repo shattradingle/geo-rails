@@ -370,3 +370,18 @@ def test_ocr_worker_drops_google_watermark_into_overlays(
     payload = intake_mod._ocr_worker(ctx)
     assert payload["lines"] == [] and payload["empty"] is True
     assert [row["text"] for row in payload["overlay_lines"]] == ["@202600gle"]
+
+
+def test_eval_blind_select_rows_filters_and_validates_ids() -> None:
+    module = _load_eval()
+    rows = [
+        module.ManifestRow("u01", "a.jpg", 1.0, 2.0, ("urban_eu",)),
+        module.ManifestRow("u12", "b.jpg", 3.0, 4.0, ("urban_eu",)),
+        module.ManifestRow("u17", "c.jpg", 5.0, 6.0, ("night_offroad",)),
+    ]
+    assert [r.id for r in module._select_rows(rows, 50, "u17, u01, u17")] == ["u17", "u01"]
+    assert [r.id for r in module._select_rows(rows, 2, None)] == ["u01", "u12"]
+    with pytest.raises(ValueError, match="unknown --ids: u99"):
+        module._select_rows(rows, 50, "u01,u99")
+    with pytest.raises(ValueError, match="at least one row id"):
+        module._select_rows(rows, 50, " , ")
