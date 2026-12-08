@@ -225,6 +225,20 @@ def _build_payload(
     return payload
 
 
+def _is_early_abstain(step: int, max_steps: int, actions: list[Any], trace: list[dict], nudged: bool, escalate_role: str | None) -> bool:
+    return (
+        bool(escalate_role) and not nudged and step + 2 < max_steps
+        and any(a.action == "finish" and str(a.args.get("proposed_tier") or "ABSTAIN").upper() == "ABSTAIN" for a in actions)
+        and sum(1 for e in trace if e.get("action") in {"street", "match"}) < 2
+    )
+
+def _maybe_escalate(session: LlmSession, role: str | None, escalated: bool) -> bool:
+    if role and not escalated:
+        session.switch_role(role, free_first=False)
+        return True
+    return escalated
+
+
 def _run_loop(
     session: LlmSession, media: MediaInfo, context: str | None,
     board: Board, ctx: ToolContext, max_steps: int,
@@ -240,8 +254,7 @@ def _run_loop(
         if len(trace) >= max_steps:
             break
         if escalate_role and not escalated and step >= escalate_step and not _has_visual_lock(board):
-            session.switch_role(escalate_role, free_first=False)
-            escalated = True
+            escalated = _maybe_escalate(session, escalate_role, escalated)
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step, max_steps,
@@ -252,33 +265,21 @@ def _run_loop(
         except (ValueError, TypeError) as exc:
             schema_streak += 1
             err_msg = f"{type(exc).__name__}: {exc}"
-            trace.append({"step": step, "thought": "", "action": "_schema_error",
-                          "args": {}, "ok": False, "result": {"error": err_msg}})
+            trace.append({"step": step, "thought": "", "action": "_schema_error", "args": {}, "ok": False, "result": {"error": err_msg}})
             history.append({"step": step, "action": "_schema_error", "ok": False, "thought": ""})
-            last = {"action": "_schema_error", "ok": False,
-                    "error": f"{err_msg}. Reply ONLY with JSON having 'action' and object 'args'."}
+            last = {"action": "_schema_error", "ok": False, "error": f"{err_msg}. Reply ONLY with JSON having 'action' and object 'args'."}
             if schema_streak >= 3 or len(trace) >= max_steps:
                 llm_error = err_msg
                 break
             continue
         schema_streak = 0
-        early_abstain = (
-            escalate_role and not escalated and not abstain_nudged
-            and step + 2 < max_steps
-            and any(a.action == "finish" and str(a.args.get("proposed_tier") or "ABSTAIN").upper() == "ABSTAIN"
-                    for a in actions)
-            and sum(1 for e in trace if e.get("action") in {"street", "match"}) < 2
-        )
-        if early_abstain:
+        if _is_early_abstain(step, max_steps, actions, trace, abstain_nudged, escalate_role):
             abstain_nudged = True
-            session.switch_role(escalate_role, free_first=False)
-            escalated = True
-            last = {"action": "finish", "ok": False,
-                    "error": "Premature ABSTAIN blocked before street verification; test top candidate with street+match or search tools first."}
+            escalated = _maybe_escalate(session, escalate_role, escalated)
+            last = {"action": "finish", "ok": False, "error": "Premature ABSTAIN blocked before street verification; test top candidate with street+match or search tools first."}
             continue
         for action, result, payload in zip(actions, results, payloads, strict=True):
-            trace.append({"step": step, "thought": action.thought, "action": action.action,
-                          "args": action.args, "ok": result.ok, "result": payload})
+            trace.append({"step": step, "thought": action.thought, "action": action.action, "args": action.args, "ok": result.ok, "result": payload})
             history.append({"step": step, "action": action.action, "ok": result.ok, "thought": action.thought})
         last = guard.observe(actions[-1].action, prompt.compact_result(payloads[-1]))
         artifacts.extend(result.artifacts[-1] for result in results if result.artifacts)

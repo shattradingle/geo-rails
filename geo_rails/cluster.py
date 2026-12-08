@@ -20,6 +20,12 @@ from .geo_math import bearing_between, distance_m
 
 PRIMARY = "https://overpass.openstreetmap.fr/api/interpreter"
 FALLBACK = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
+DEFAULT_ENDPOINTS = (
+    PRIMARY,
+    FALLBACK,
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+)
 UA = "geo-rails-check/1.0 (spatial cluster query; https://github.com/shattradingle/geo-rails)"
 MAX_RADIUS_M = 500.0
 _TAG_RE = re.compile(r"^[A-Za-z0-9_:.-]+$")
@@ -304,7 +310,7 @@ def fetch_cluster(
     limit: int = 20,
     *,
     timeout: float = 90.0,
-    endpoints: Sequence[str] = (PRIMARY, FALLBACK),
+    endpoints: Sequence[str] = DEFAULT_ENDPOINTS,
     fetch: Fetch = http_fetch,
 ) -> ClusterReply:
     """Try mirrors in order; a mirror is only skipped on a real failure."""

@@ -91,6 +91,7 @@ class LoopGuard:
             )
         if (
             action in {"crop", "web_search", "reverse"}
+            and not (action == "web_search" and self.counts.get("web_search", 0) == 0)
             and self.lookup_streak >= MAX_LOOKUP_STREAK
             and _has_active_anchor(board)
         ):
