@@ -518,17 +518,35 @@ def test_v25_nominatim_country_conflict_prefix_and_spot_snap_offstreet_upgrade(
         _spot_snap_stage2,
     )
 
-    # 1. Conflicting Nominatim hits get p* prefix + lower priority than aligned priors (u15 guard).
+    # 1. Hard-eliminated Nominatim hits get p* prefix, while soft meta_mismatch keeps h* (u01/u15 guard).
     b1 = Board(tmp_path / "b1.json")
     b1.add_candidate("p01", "Romania prior", 46.18, 23.29, 0.8)
-    ctx1 = ToolContext(tmp_path / "q.png", tmp_path, b1, preferred_countries=frozenset({"ro"}))
+    ctx1 = ToolContext(
+        tmp_path / "q.png", tmp_path, b1,
+        preferred_countries=frozenset({"nl"}), eliminated_countries=frozenset({"hu"}),
+    )
     monkeypatch.setattr(
         _detective_tools_lookup, "nominatim_search",
-        lambda *_a: [_detective_tools_lookup.NominatimHit(46.98, 17.70, "Nagyvazsony, Hungary", "hu")],
+        lambda q, *_a: (
+            [_detective_tools_lookup.NominatimHit(46.98, 17.70, "Nagyvazsony, Hungary", "hu")]
+            if "Nagy" in q
+            else [_detective_tools_lookup.NominatimHit(53.541, 9.984, "Elbphilharmonie, Hamburg", "de")]
+        ),
     )
-    res1 = _detective_tools_lookup.run_nominatim({"query": "Nagyvazsony", "countrycodes": "hu"}, ctx1)
-    assert res1.payload["candidates"][0]["candidate_id"].startswith("p")
-    assert _detective_gate.enforce_proof_gate(b1, [], None, "RING")["candidate_id"] == "p01"
+    res_hu = _detective_tools_lookup.run_nominatim({"query": "Nagyvazsony", "countrycodes": "hu"}, ctx1)
+    res_de = _detective_tools_lookup.run_nominatim({"query": "Elbphilharmonie", "countrycodes": "de"}, ctx1)
+    assert res_hu.payload["candidates"][0]["candidate_id"].startswith("p")
+    assert res_de.payload["candidates"][0]["candidate_id"].startswith("h")
+
+    # 1b. Tie-break multi-match Nominatim candidates by distance to Turn-0 visual priors (u17 Vagan vs Rost).
+    bt = Board(tmp_path / "bt.json")
+    bt.add_candidate("p01", "Lofoten prior", 68.037, 14.013, 2.3)
+    bt.record_evidence("p01", "agent", 1.0, "turn0 plonk", "turn0 plonk prior")
+    bt.add_candidate("h01", "Lyngvaer, Rost", 67.501, 12.078, 1.0)
+    bt.record_evidence("h01", "agent", 1.0, "nominatim:Lyngvaer", "nominatim:Lyngvaer")
+    bt.add_candidate("h03", "Lyngvaer, Vagan", 68.240, 14.264, 1.0)
+    bt.record_evidence("h03", "agent", 1.0, "nominatim:Lyngvaer", "nominatim:Lyngvaer")
+    assert _detective_gate.enforce_proof_gate(bt, [], None, "RING")["candidate_id"] == "h03"
 
     # 2. try_offstreet_upgrade promotes non-locked PLAUSIBLE GSV match to CONFIRMED via Commons/Lookaround (u17 guard).
     q = tmp_path / "q2.png"

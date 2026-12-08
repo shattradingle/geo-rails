@@ -72,8 +72,28 @@ def _result_vpr_sim(result: dict[str, Any]) -> float | None:
     return None
 
 
-def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, int, float, int, float]:
-    """Prefer confirmed/verified matches and semantic anchors over ABSTAIN noise or raw p* priors."""
+def turn0_priors(board: Board) -> tuple[Candidate, ...]:
+    """Top active Turn-0 prior anchors for spatial tie-breaking."""
+    priors = [
+        c for c in _active(board)
+        if c.id.startswith("p") and "turn0" in str(c.evidence).lower()
+    ]
+    priors.sort(key=lambda c: c.probability_share, reverse=True)
+    return tuple(priors[:3])
+
+
+def prior_proximity_score(cand: Candidate, priors: tuple[Candidate, ...] = ()) -> float:
+    """Prefer h* candidates closest to Turn-0 visual priors when breaking ties."""
+    if not priors or cand.id.startswith("p"):
+        return 0.0
+    best_m = min(geo_math.distance_m(cand.lat, cand.lon, p.lat, p.lon) for p in priors)
+    return -round(best_m / 1000.0, 1) if math.isfinite(best_m) else 0.0
+
+
+def _pick_key(
+    cand: Candidate, priors: tuple[Candidate, ...] = (),
+) -> tuple[int, int, int, int, int, int, float, int, float, float]:
+    """Prefer confirmed/verified matches and aligned semantic anchors over noise or far ties."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
     positive = 1 if _has_positive_match(cand) else 0
     has_strong_visual = 1 if (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive)) else 0
@@ -84,7 +104,8 @@ def _pick_key(cand: Candidate) -> tuple[int, int, int, int, int, int, float, int
     )
     return (
         is_confirmed, has_strong_visual, positive, is_investigated,
-        anchor_quality(cand), cand.inliers, cand.vpr_sim, non_prior_ev, cand.probability_share,
+        anchor_quality(cand), cand.inliers, cand.vpr_sim, non_prior_ev,
+        prior_proximity_score(cand, priors), cand.probability_share,
     )
 
 
@@ -97,7 +118,8 @@ def _pick(board: Board, proposed_id: str | None) -> Candidate | None:
         return None
     if not active:
         return None
-    return max(active, key=_pick_key)
+    priors = turn0_priors(board)
+    return max(active, key=lambda c: _pick_key(c, priors))
 
 
 def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str | None]:

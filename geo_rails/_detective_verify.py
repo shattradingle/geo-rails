@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from ._detective_gate import anchor_quality
+from ._detective_gate import anchor_quality, prior_proximity_score, turn0_priors
 from ._detective_tools_base import ToolContext
 from ._detective_tools_offstreet import run_offstreet
 from ._detective_tools_visual import run_match, run_street
@@ -99,6 +99,7 @@ def _top_unverified(
         if entry.get("action") == "match" and isinstance(entry.get("args"), dict)
     }
     failed_street = _failed_street_cids(trace)
+    priors = turn0_priors(board)
     active = [
         c for c in board.candidates.values()
         if c.status != "excluded" and c.id not in matched_cids and anchor_quality(c) >= min_quality
@@ -109,6 +110,7 @@ def _top_unverified(
             anchor_quality(c),
             c.id not in failed_street,
             len(c.evidence),
+            prior_proximity_score(c, priors),
             c.probability_share,
         ),
         reverse=True,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,10 @@ def beam_fallback(run: Any, hooks: Any) -> tuple[dict[str, Any] | None, int]:
             )
             result["stage"] = "beam"
             return result, extra_views
+        if not alt.id.startswith("p") and (
+            os_res := stage2.try_offstreet_upgrade(replace(run, cand=alt, total_views=run.total_views + extra_views), hooks)
+        ):
+            return os_res, extra_views
     return None, extra_views
 
 
