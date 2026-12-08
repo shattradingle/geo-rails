@@ -257,15 +257,9 @@ def rank_candidates(
     return tuple(ranked[:limit])
 
 
-def fetch_candidates(
-    bbox: tuple[float, float, float, float],
-    tags: Sequence[tuple[str, str]],
-    limit: int = 8,
-    url: str = OSM_FR,
-    timeout: float = 60.0,
-    fetch: Fetch = http_fetch,
-) -> tuple[Candidate, ...]:
-    query = build_tag_query(bbox, tags)
+def _fetch_one(
+    url: str, query: str, timeout: float, fetch: Fetch,
+) -> bytes:
     try:
         status, body, _ = fetch(url, query, timeout)
     except requests.Timeout as exc:
@@ -275,7 +269,33 @@ def fetch_candidates(
     if status != 200:
         snippet = body[:160].decode("utf-8", "replace").replace("\n", " ")
         raise RuntimeError(f"overpass HTTP {status}: {snippet}")
-    return rank_candidates(parse_candidates(body), bbox, limit)
+    return body
+
+
+def fetch_candidates(
+    bbox: tuple[float, float, float, float],
+    tags: Sequence[tuple[str, str]],
+    limit: int = 8,
+    url: str | None = None,
+    timeout: float = 60.0,
+    fetch: Fetch = http_fetch,
+) -> tuple[Candidate, ...]:
+    query = build_tag_query(bbox, tags)
+    endpoints = (url,) if url is not None else tuple(m_url for _, m_url in MIRRORS)
+    last_exc: Exception | None = None
+    all_timeouts = True
+    for endpoint in endpoints:
+        try:
+            body = _fetch_one(endpoint, query, timeout, fetch)
+            return rank_candidates(parse_candidates(body), bbox, limit)
+        except TimeoutError as exc:
+            last_exc = exc
+        except (RuntimeError, OverpassParseError) as exc:
+            all_timeouts = False
+            last_exc = exc
+    if all_timeouts and isinstance(last_exc, TimeoutError):
+        raise last_exc
+    raise RuntimeError(f"overpass mirrors failed: {last_exc}") from last_exc
 
 
 def main() -> int:

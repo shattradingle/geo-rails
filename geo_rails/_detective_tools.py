@@ -6,6 +6,7 @@ registry, the board-mutating actions, and the structured-error boundary.
 
 from __future__ import annotations
 
+import re
 import subprocess
 from typing import Any
 
@@ -77,6 +78,18 @@ def parse_finish(raw: dict[str, Any]) -> FinishArgs:
 
 def run_exclude(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_exclude(raw)
+    cand = ctx.board.candidates.get(args.candidate_id)
+    if (
+        cand is not None and cand.id.startswith("p")
+        and any("turn0" in str(ev).lower() for ev in cand.evidence)
+        and cand.vpr_sim == 0.0 and len(cand.evidence) <= 1
+        and re.search(r"\b(?:sat|sat_grid|satellite)\b", args.reason, re.I)
+        and "street" not in args.reason.lower()
+    ):
+        return ToolResult("exclude", False, {
+            "candidate_id": args.candidate_id,
+            "error": "Narrow sat_grid alone cannot exclude a regional Turn-0 hotspot; verify with street/reverse/overpass first.",
+        })
     ctx.board.exclude_candidate(args.candidate_id, args.reason, args.artifact, args.covers)
     out: dict[str, Any] = {"candidate_id": args.candidate_id, "reason": args.reason}
     active_h = [c for c in ctx.board.candidates.values()

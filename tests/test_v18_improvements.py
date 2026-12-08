@@ -568,6 +568,91 @@ def test_v25_nominatim_country_conflict_prefix_and_spot_snap_offstreet_upgrade(
     assert up is not None and up["locked"] is True and up["stage"] == "offstreet" and up["inliers"] == 962
 
 
+def test_v27_overpass_mirrors_abstain_guard_exclude_latlon_and_vpr_tiebreak(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from geo_rails import (
+        _detective_gate,
+        _detective_tools,
+        _detective_tools_lookup,
+        detective,
+        overpass,
+    )
+    from geo_rails._detective_llm import LlmSession, LlmSettings, Provider
+
+    # 1. overpass.fetch_candidates rotates past HTTP 500 mirrors onto working mirror (u06/u19 guard).
+    seen_urls: list[str] = []
+    ok_body = b'{"elements":[{"type":"node","id":42,"lat":53.5,"lon":-2.1,"tags":{"name":"M60"}}]}'
+    def mirror_fetch(url, _q, _t):
+        seen_urls.append(url)
+        return (500, b"whitelist only", 0.1) if "openstreetmap.fr" in url or len(seen_urls) == 1 else (200, ok_body, 0.1)
+    pins = overpass.fetch_candidates((53.4, -2.2, 53.6, -2.0), [("highway", "motorway")], 4, fetch=mirror_fetch)
+    assert len(seen_urls) >= 2 and len(pins) == 1 and pins[0].osm_id == 42
+
+    # 2. early_abstain still nudges after step >= escalate_step, and 1st web_search bypasses crop/ocr streak (u02 guard).
+    g = LoopGuard()
+    b0 = Board(tmp_path / "b0.json")
+    b0.add_candidate("p01", "Paris", 48.75, 2.41, 0.5)
+    for i in range(6):
+        g.record_dispatch("crop" if i % 2 == 0 else "ocr", {"box": [i, 0, 50, 50]})
+    assert g.duplicate_reason("web_search", {"query": '"UnipolRental" Italy'}, b0) is None
+    g.record_dispatch("web_search", {"query": '"UnipolRental" Italy'})
+    assert "lookup turns" in (g.duplicate_reason("web_search", {"query": "UnipolRental 2"}, b0) or "")
+
+    img = tmp_path / "q.png"
+    Image.new("RGB", (32, 32)).save(img)
+    settings = LlmSettings(
+        {"p": Provider("p", "http://127.0.0.1:9", ("K",), (), {}, {})},
+        {"vision": ("p/m1",), "vision-high": ("p/m2",)},
+        tmp_path / "roles.json",
+    )
+    replies = iter([
+        {"thought": "step0", "action": "crop", "args": {"box": [0, 0, 200, 200], "label": "car"}},
+        {"thought": "give up at step 1", "action": "finish", "args": {"proposed_tier": "ABSTAIN", "summary": "none"}},
+        {"thought": "actually search", "action": "finish", "args": {"proposed_tier": "ABSTAIN", "summary": "checked"}},
+    ])
+    monkeypatch.setattr(LlmSession, "_invoke", lambda *_a: json.dumps(next(replies)))
+    monkeypatch.setattr(detective, "dispatch", lambda action, args, _ctx: ToolResult(action, True, dict(args)))
+    out = detective.investigate(
+        str(img), str(tmp_path / "esc2"), llm_fn=lambda *_a, **_k: {}, settings=settings,
+        max_steps=6, model_role="vision", free_first=False, escalate_role="vision-high", escalate_step=1,
+    )
+    assert any(e.get("action") == "finish" for e in out["trace"]) and out["steps"] == 2
+
+    # 3. Block narrow sat_grid exclusion of Turn-0 p* priors (u19) and raw lat,lon in nominatim (u13).
+    b3 = Board(tmp_path / "b3.json")
+    b3.add_candidate("p01", "plonk 53.55,-1.80", 53.55, -1.80, 1.5)
+    b3.record_evidence("p01", "agent", 1.0, "turn0 plonk", "turn0 plonk prior")
+    ctx3 = ToolContext(img, tmp_path, b3)
+    ex_res = _detective_tools.run_exclude({
+        "candidate_id": "p01", "reason": "2.5 km satellite grid shows pastoral fields",
+        "artifact": "sat.png", "covers": "2.5km",
+    }, ctx3)
+    assert ex_res.ok is False and b3.candidates["p01"].status != "excluded"
+    nom_ll = _detective_tools_lookup.run_nominatim({"query": "54.044, 25.408"}, ctx3)
+    assert nom_ll.ok is False
+
+    # 4. ABSTAIN <12 noise does not beat higher VPR street pins (u09 0.651 > 0.616, u16 0.367 > 0.316).
+    b4 = Board(tmp_path / "b4.json")
+    b4.add_candidate("h01", "street 22.6295,120.2935", 22.6295, 120.2935, 1.0)
+    b4.record_evidence("h01", "match_inliers", 9.0, "v1.jpg", "match decision ABSTAIN")
+    b4.record_evidence("h01", "match_vpr_similarity", 0.651, "v1.jpg", "semantic similarity")
+    b4.add_candidate("h02", "nominatim street", 22.620, 120.300, 1.0)
+    b4.record_evidence("h02", "agent", 1.0, "nominatim:X", "nominatim:X")
+    b4.record_evidence("h02", "match_inliers", 9.0, "v2.jpg", "match decision ABSTAIN")
+    b4.record_evidence("h02", "match_vpr_similarity", 0.616, "v2.jpg", "semantic similarity")
+    assert _detective_gate.enforce_proof_gate(b4, [], None, "RING")["candidate_id"] == "h01"
+
+    b5 = Board(tmp_path / "b5.json")
+    b5.add_candidate("h01", "far merivale", -27.479, 153.012, 1.0)
+    b5.record_evidence("h01", "match_inliers", 11.0, "a.jpg", "match decision ABSTAIN")
+    b5.record_evidence("h01", "match_vpr_similarity", 0.316, "a.jpg", "semantic similarity")
+    b5.add_candidate("h02", "35 merivale", -27.474, 153.016, 1.0)
+    b5.record_evidence("h02", "match_inliers", 9.0, "b.jpg", "match decision ABSTAIN")
+    b5.record_evidence("h02", "match_vpr_similarity", 0.367, "b.jpg", "semantic similarity")
+    assert _detective_gate.enforce_proof_gate(b5, [], None, "RING")["candidate_id"] == "h02"
+
+
 
 
 

@@ -197,6 +197,9 @@ def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     from . import _wiki_leads
 
     args = parse_nominatim(raw)
+    if re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*[, ]\s*-?\d+(?:\.\d+)?\s*", args.query):
+        return ToolResult("nominatim", False, {"query": args.query, "candidates": [], "count": 0},
+                          error="nominatim requires a named place or address, not raw lat,lon coordinates.")
     hits = nominatim_search(args.query, args.countrycodes, args.limit, ctx.timeout)
     candidates = []
     for hit in hits[:3]:

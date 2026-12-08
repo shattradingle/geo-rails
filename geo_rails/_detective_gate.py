@@ -29,12 +29,16 @@ def _active(board: Board) -> list[Candidate]:
     return [c for c in board.candidates.values() if c.status != "excluded"]
 
 
-def _has_positive_match(cand: Candidate) -> bool:
+def _has_decision_match(cand: Candidate) -> bool:
     for ev in cand.evidence:
         note = str(ev.get("note") if isinstance(ev, dict) else ev).lower()
         if any(tag in note for tag in ("decision plausible", "decision strong", "decision lock", "decision confirmed", "spot_snap")):
             return True
-    return cand.vpr_sim >= 0.45
+    return False
+
+
+def _has_positive_match(cand: Candidate) -> bool:
+    return _has_decision_match(cand) or cand.vpr_sim >= 0.45
 
 
 def visual_lock_ok(inliers: float, decision: str, vpr_sim: float | None = None) -> bool:
@@ -51,7 +55,7 @@ def visual_lock_ok(inliers: float, decision: str, vpr_sim: float | None = None) 
 def anchor_quality(cand: Candidate) -> int:
     """Rank semantic Wikimedia/Nominatim anchors ahead of blind street probes."""
     notes = " ".join(str(ev.get("note") if isinstance(ev, dict) else ev).lower() for ev in cand.evidence)
-    if not _has_positive_match(cand) and (
+    if not _has_decision_match(cand) and (
         "match decision abstain" in notes or "spot_snap abstain" in notes or "country_conflict" in notes
     ):
         return -1
@@ -98,13 +102,14 @@ def _pick_key(
     positive = 1 if _has_positive_match(cand) else 0
     has_strong_visual = 1 if (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive)) else 0
     is_investigated = 0 if cand.id.startswith("p") else 1
+    eff_inliers = cand.inliers if cand.inliers >= 12 else 0
     non_prior_ev = sum(
         1 for ev in cand.evidence
         if "turn0" not in str(ev).lower() and "prior" not in str(ev).lower()
     )
     return (
         is_confirmed, has_strong_visual, positive, is_investigated,
-        anchor_quality(cand), cand.inliers, cand.vpr_sim, non_prior_ev,
+        anchor_quality(cand), eff_inliers, cand.vpr_sim, non_prior_ev,
         prior_proximity_score(cand, priors), cand.probability_share,
     )
 
