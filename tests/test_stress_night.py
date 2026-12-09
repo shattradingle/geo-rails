@@ -66,7 +66,13 @@ def test_night_cues_read_all_three_probes(tmp_path):
 
     def scorer(path, prompts):
         seen.append(path.name)
-        return [0.9 if "on the left side" in p else 0.05 for p in prompts]
+        # Road-positive scene probe: a night street still has a road in it.
+        return [
+            0.9 if "public road or street" in p
+            else 0.9 if "on the left side" in p
+            else 0.05
+            for p in prompts
+        ]
 
     result = cues_auto.extract_visual_cues(image, scorer=scorer)
     assert sorted(seen) == ["full.png", "mid.png", "road.png"]

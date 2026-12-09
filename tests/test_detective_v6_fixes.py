@@ -37,8 +37,15 @@ def _png(path: Path, colour: tuple[int, int, int] = (10, 20, 30)) -> Path:
 
 
 def _scorer(target: str, high: float = 0.9, rest: float = 0.1):
+    """Road-dominant scene probe: street fixtures must not trip the non-road gate."""
+
     def score(_path, prompts):
-        return [high if target in prompt else rest for prompt in prompts]
+        return [
+            0.9 if "public road or street" in prompt
+            else high if target in prompt
+            else rest
+            for prompt in prompts
+        ]
 
     return score
 

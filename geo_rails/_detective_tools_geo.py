@@ -16,11 +16,17 @@ from ._detective_tools_base import (
     _str_list,
     upsert_candidate,
 )
-from ._detective_tools_spatial import run_overpass_intersect, run_sat_grid
+from ._detective_tools_spatial import (
+    run_dish_analyze,
+    run_facade_sun,
+    run_overpass_intersect,
+    run_sat_grid,
+    run_wall_shadow,
+)
 
 ACTIONS = frozenset({
     "overpass_ring", "overpass_intersect", "sat_grid", "sat_scan", "skyline",
-    "sun", "pose", "triangulate",
+    "sun", "pose", "triangulate", "dish_analyze", "wall_shadow", "facade_sun",
 })
 
 
@@ -323,7 +329,8 @@ def run(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "overpass_ring": run_ring, "overpass_intersect": run_overpass_intersect,
         "sat_grid": run_sat_grid, "sat_scan": run_sat_scan,
         "skyline": run_skyline, "sun": run_sun, "pose": run_pose,
-        "triangulate": run_triangulate,
+        "triangulate": run_triangulate, "dish_analyze": run_dish_analyze,
+        "wall_shadow": run_wall_shadow, "facade_sun": run_facade_sun,
     }
     handler = handlers.get(action)
     if handler is None:

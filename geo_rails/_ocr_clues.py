@@ -22,6 +22,7 @@ from ._ocr_gazetteer import (
     resolve_country_hint,
     street_query_variants,
 )
+from ._ocr_noise import script_prior_allowed, split_movable_livery
 from ._ocr_tables import (
     DIACRITIC_PRIORS,
     DIGIT_RUN,
@@ -49,10 +50,8 @@ class Clue:
 
     def to_dict(self) -> dict[str, object]:
         return {
-            "kind": self.kind,
-            "value": self.value,
-            "country": self.country,
-            "detail": self.detail,
+            "kind": self.kind, "value": self.value,
+            "country": self.country, "detail": self.detail,
         }
 
 
@@ -76,6 +75,7 @@ class ClueBundle:
     country_priors: dict[str, float]
     queries: tuple[str, ...]
     fallbacks: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    movable_lines: tuple[str, ...] = ()
 
 
 def _load_json(path: Path) -> object:
@@ -145,6 +145,8 @@ def _script_and_letter_clues(text: str) -> tuple[list[Clue], dict[str, float]]:
         count = sum(1 for ch in text if any(lo <= ord(ch) <= hi for lo, hi in ranges))
         if count:
             clues.append(Clue("script", script, None, f"{count} chars"))
+            if not script_prior_allowed(count):
+                continue
             for iso2, weight in SCRIPT_PRIORS[script]:
                 _bump(priors, iso2, weight * min(count, 3) / 3)
     for iso2, chars, weight in DIACRITIC_PRIORS:
@@ -208,6 +210,10 @@ def _area_clues(text: str, data: ClueData) -> tuple[list[Clue], dict[str, float]
     return clues, priors
 
 
+def _plate_prefix(token: str, keys: Sequence[str]) -> str | None:
+    return next((key for key in keys if token.startswith(key)), None)
+
+
 def _plate_clues(text: str, data: ClueData) -> tuple[list[Clue], dict[str, float]]:
     clues: list[Clue] = []
     priors: dict[str, float] = {}
@@ -221,9 +227,12 @@ def _plate_clues(text: str, data: ClueData) -> tuple[list[Clue], dict[str, float
                 found.append(match.group(1))
         if not patterns:
             keys = sorted(pack.plates, key=len, reverse=True)
-            found.extend(next((key for key in keys if token.startswith(key)), None) for token in tokens)
+            # Unprefixed plates only match when a key actually prefixes the token.
+            found.extend(
+                prefixed for token in tokens if (prefixed := _plate_prefix(token, keys)) is not None
+            )
         for code in found:
-            if code and code in pack.plates:
+            if code in pack.plates:
                 clues.append(Clue("plate", code, pack.iso2, pack.plates[code][0]))
                 _bump(priors, pack.iso2, 0.6)
     return clues, priors
@@ -272,9 +281,7 @@ def _street_clues(lines: Sequence[str], city_hint: str | None) -> tuple[
                 _bump(priors, iso2, 0.3)
     ordered = sorted(ranked.items(), key=lambda item: (-item[1], item[0]))
     return (
-        clues,
-        [query for query, _ in ordered],
-        priors,
+        clues, [query for query, _ in ordered], priors,
         {query: tuple(items) for query, items in fallbacks.items()},
     )
 
@@ -305,7 +312,8 @@ def extract_clues(
 ) -> ClueBundle:
     """Turn OCR lines into clues, ranked Nominatim queries and ISO2 priors."""
     tables = data or load_clue_data()
-    lines = repair_compact_lines(lines, tuple(keyword for keyword, _ in STREET_RULES))
+    fixed_lines, movable_lines = split_movable_livery(lines)
+    lines = repair_compact_lines(fixed_lines, tuple(k for k, _ in STREET_RULES))
     text = "\n".join(lines)
     clues: list[Clue] = []
     priors: dict[str, float] = {}
@@ -338,4 +346,5 @@ def extract_clues(
             if city_names[0] not in fallbacks[query]:
                 fallbacks[query] = (*fallbacks[query], city_names[0])
     ordered_priors = dict(sorted(priors.items(), key=lambda item: (-item[1], item[0])))
-    return ClueBundle(tuple(clues), ordered_priors, tuple(queries), fallbacks)
+    return ClueBundle(
+        tuple(clues), ordered_priors, tuple(queries), fallbacks, tuple(movable_lines))

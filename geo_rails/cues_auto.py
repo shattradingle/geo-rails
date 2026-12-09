@@ -11,18 +11,32 @@ import math
 import os
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import meta
 from ._cue_probes import Probe, ProbeError, build_probes
+from ._cue_weights import (
+    SOFT_TRAITS,
+    SOFT_VOCABULARY,
+    SOFT_WEIGHT,
+    CueError,
+    SoftCueResult,
+    apply_soft_cues,
+)
+from ._scene_gate import (
+    SCENE_PROMPTS,
+    TYPOLOGY_TEXT_PROMPTS,
+    gate_road_traits,
+    scene_from_scores,
+    typology_from_scores,
+)
 from ._zeroshot import ZeroShotError, score_prompts, validate_scores
 
 HIGH_SCORE = 0.72
 HIGH_MARGIN = 0.18
 MEDIUM_SCORE = 0.45
 MEDIUM_MARGIN = 0.08
-SOFT_WEIGHT = 0.5
 Scorer = Callable[[Path, Sequence[str]], Sequence[float]]
 
 PROMPT_TEMPLATES = {
@@ -38,15 +52,8 @@ PROMPT_TEMPLATES = {
     "camera_era": "a street view photo taken in {value} conditions",
 }
 
-# These traits are not in meta.TRAIT_KEYS, so they can only ever reweight or
-# trigger a meta_lookup; hard exclusions stay limited to the JSON country book.
-SOFT_VOCABULARY = {
-    "guardrails": ("w_beam", "box_beam", "wire_rope"),
-    "surface": ("smooth_asphalt", "patched_asphalt", "concrete", "gravel",
-                "cobblestone"),
-    "camera_era": ("clear_day", "golden_hour", "overcast", "night"),
-}
-SOFT_TRAITS = frozenset(SOFT_VOCABULARY)
+# SOFT_VOCABULARY/SOFT_TRAITS live in _cue_weights: hard exclusions stay limited
+# to the JSON country book, soft traits only reweight or trigger a meta_lookup.
 ABSENT_VALUE = "__none__"
 ABSENT_PROMPTS: Mapping[str, str] = {
     "bollards": "a street view photo with no bollards or roadside posts",
@@ -56,16 +63,17 @@ ABSENT_PROMPTS: Mapping[str, str] = {
     "road_lines": "a street view photo with no painted road markings",
     "guardrails": "a street view photo with no roadside guardrail",
 }
+__all__ = [
+    "CueError", "CueExtraction", "Detection", "SOFT_TRAITS", "SOFT_VOCABULARY",
+    "SOFT_WEIGHT", "SoftCueResult", "apply_soft_cues", "extract_visual_cues",
+    "load_vocabulary", "render_prompt",
+]
 META_CATEGORY = {
     "poles": "utility_poles", "guardrails": "guardrails",
     "plates": "license_plates", "signage": "street_signs",
     "architecture": "architecture_roofs", "road_lines": "road_lines",
     "bollards": "bollards",
 }
-
-
-class CueError(ValueError):
-    """The image, cue vocabulary, or a cue record is not usable."""
 
 
 @dataclass(frozen=True)
@@ -95,13 +103,8 @@ class CueExtraction:
     soft_cues: tuple[Detection, ...]
     raw_scores: Mapping[str, Mapping[str, float]]
     recommended_meta_args: Mapping[str, object]
-
-
-@dataclass(frozen=True)
-class SoftCueResult:
-    scores: Mapping[str, float]
-    ranked: tuple[str, ...]
-    eliminated: tuple[str, ...]
+    scene_context: Mapping[str, object] = field(default_factory=dict)
+    typology: tuple[Mapping[str, object], ...] = ()
 
 
 def render_prompt(trait: str, value: str) -> str:
@@ -155,13 +158,22 @@ def _groups(
 def _best_scores(
     probes: Sequence[Probe], prompts: Sequence[str],
     groups: Sequence[tuple[str, Sequence[str], int, int]], scorer: Scorer,
-) -> dict[str, dict[str, tuple[float, str]]]:
+    extra_prompts: Sequence[str] = (),
+) -> tuple[dict[str, dict[str, tuple[float, str]]], dict[str, tuple[float, ...]]]:
+    """Score cue prompts plus the scene/typology extras in one call per probe.
+
+    Batching keeps the scorer call count (and probed filenames) identical to the
+    cue-only pass, so existing callers and tests observe the same sequence.
+    """
     best = {t: {v: (-1.0, "") for v in vals} for t, vals, _s, _e in groups}
+    batched = [*prompts, *extra_prompts]
+    extras: dict[str, tuple[float, ...]] = {}
     for probe in probes:
         try:
-            probs = validate_scores(scorer(probe.path, prompts), len(prompts))
+            probs = validate_scores(scorer(probe.path, batched), len(batched))
         except (ZeroShotError, OSError, TypeError, ValueError) as exc:
             raise CueError(f"scorer failed on {probe.path}: {exc}") from exc
+        extras[probe.name] = probs[len(prompts):]
         for trait, values, start, end in groups:
             total = sum(probs[start:end])
             if total <= 0.0:
@@ -170,7 +182,22 @@ def _best_scores(
                 score = probs[start + offset] / total
                 if score > best[trait][value][0]:
                     best[trait][value] = (score, probe.name)
-    return best
+    return best, extras
+
+
+def _gate_detections(
+    hard: Sequence[Detection], soft: Sequence[Detection], scene: Mapping[str, object],
+) -> tuple[list[Detection], list[Detection]]:
+    """Road traits may only vote when the frame is actually a road or street."""
+    traits = sorted({d.trait for d in (*hard, *soft)})
+    _allowed, gated = gate_road_traits(traits, dict(scene))
+    if not gated:
+        return list(hard), list(soft)
+    blocked = frozenset(gated)
+    return (
+        [detection for detection in hard if detection.trait not in blocked],
+        [detection for detection in soft if detection.trait not in blocked],
+    )
 
 
 def _log_odds(score: float) -> float:
@@ -239,108 +266,27 @@ def extract_visual_cues(
             probes = build_probes(source, Path(tmp))
         except ProbeError as exc:
             raise CueError(str(exc)) from exc
-        best = _best_scores(probes, prompts, groups, active)
+        best, extras = _best_scores(
+            probes, prompts, groups, active, (*SCENE_PROMPTS, *TYPOLOGY_TEXT_PROMPTS)
+        )
     hard, soft, raw = _detections(best)
+    # Scene and typology probes ride the full-frame probe, so both describe the frame.
+    extra = extras.get("full") or next(iter(extras.values()), ())
+    scene = scene_from_scores(extra[: len(SCENE_PROMPTS)])
+    typology = typology_from_scores(extra[len(SCENE_PROMPTS):])
+    hard, soft = _gate_detections(hard, soft, scene)
     calls = _meta_calls([*hard, *soft])
     recommended: dict[str, object] = {
         "cues": [f"{d.trait}:{d.value}" for d in hard],
         "soft_cues": [{"cue": f"{d.trait}:{d.value}", "weight": round(d.weight, 4)} for d in soft],
         "meta_calls": calls,
         "categories": sorted({call["category"] for call in calls}),
+        "scene_context": scene,
+        "typology": typology,
     }
     if calls:
         recommended["category"] = calls[0]["category"]
         recommended["keywords"] = calls[0]["keywords"]
-    return CueExtraction(str(source), tuple(hard), tuple(soft), raw, recommended)
-
-
-def _coerce_detection(cue: object) -> Detection:
-    if isinstance(cue, Detection):
-        return cue
-    if isinstance(cue, str):
-        trait, value = meta.parse_cue(cue)
-        return Detection(trait, value, 0.0, 0.0, "", SOFT_WEIGHT if trait in SOFT_TRAITS else 1.0)
-    if isinstance(cue, Mapping):
-        trait, value, weight = cue.get("trait"), cue.get("value"), cue.get("weight", 1.0)
-        if not isinstance(trait, str) or not trait.strip():
-            raise CueError(f"cue trait is empty: {cue!r}")
-        if not isinstance(value, str) or not value.strip():
-            raise CueError(f"cue value is empty: {cue!r}")
-        if isinstance(weight, bool) or not isinstance(weight, (int, float)) or not math.isfinite(weight):
-            raise CueError(f"cue weight invalid: {weight!r}")
-        clean_trait = trait.strip()
-        if "weight" not in cue and clean_trait in SOFT_TRAITS:
-            weight = SOFT_WEIGHT
-        return Detection(clean_trait, value.strip(), 0.0, 0.0, "", float(weight))
-    raise CueError(f"unsupported cue record: {cue!r}")
-
-
-def _coerce_many(cues: Sequence[object] | None) -> tuple[Detection, ...]:
-    return tuple(_coerce_detection(cue) for cue in (cues or ()))
-
-
-def _base_scores(
-    countries: Mapping[str, float] | Sequence[str],
-) -> dict[str, float]:
-    if isinstance(countries, Mapping):
-        base = dict(countries)
-    else:
-        base = {str(country): 0.0 for country in countries}
-    if not base:
-        raise CueError("at least one candidate country is required")
-    for country, score in base.items():
-        if isinstance(score, bool) or not isinstance(score, (int, float)):
-            raise CueError(f"score for {country!r} is not numeric: {score!r}")
-        if not math.isfinite(score):
-            raise CueError(f"score for {country!r} is not finite")
-    return base
-
-
-def _adjust_country(
-    profile: Mapping[str, tuple[str, ...]] | None,
-    hard: Sequence[Detection],
-    soft: Sequence[Detection],
-    soft_weight: float,
-) -> tuple[bool, float]:
-    if profile is None:
-        return False, 0.0
-    if any(
-        d.trait in profile and d.value not in profile[d.trait] for d in hard
-    ):
-        return True, 0.0
-    delta = 0.0
-    for detection in soft:
-        if detection.trait not in profile:
-            continue
-        sign = 1.0 if detection.value in profile[detection.trait] else -1.0
-        delta += sign * detection.weight * soft_weight
-    return False, delta
-
-
-def apply_soft_cues(
-    countries: Mapping[str, float] | Sequence[str],
-    soft_cues: Sequence[object] | None = None,
-    hard_cues: Sequence[object] | None = None,
-    *,
-    book: meta.MetaBook | None = None,
-    soft_weight: float = SOFT_WEIGHT,
-) -> SoftCueResult:
-    """Hard cues eliminate only exact incompatibilities; soft cues only reweight."""
-    if not math.isfinite(soft_weight) or soft_weight < 0.0:
-        raise ValueError("soft_weight must be finite and >= 0")
-    base = _base_scores(countries)
-    rules = book or meta.load_meta()
-    hard = _coerce_many(hard_cues)
-    soft = _coerce_many(soft_cues)
-    adjusted: dict[str, float] = {}
-    eliminated: list[str] = []
-    for country, score in base.items():
-        blocked, delta = _adjust_country(
-            rules.countries.get(country), hard, soft, soft_weight
-        )
-        if blocked:
-            eliminated.append(country)
-        else:
-            adjusted[country] = float(score) + delta
-    ranked = tuple(sorted(adjusted, key=lambda name: (-adjusted[name], name)))
-    return SoftCueResult(dict(adjusted), ranked, tuple(sorted(eliminated)))
+    return CueExtraction(
+        str(source), tuple(hard), tuple(soft), raw, recommended, scene, tuple(typology)
+    )
