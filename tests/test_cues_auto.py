@@ -13,8 +13,15 @@ def make_image(path):
 
 
 def scorer(target, high, rest):
+    """Road-dominant scene probe: a street frame is the premise of every cue fixture."""
+
     def score(_path, prompts):
-        return [high if target in prompt else rest for prompt in prompts]
+        return [
+            0.9 if "public road or street" in prompt
+            else high if target in prompt
+            else rest
+            for prompt in prompts
+        ]
 
     return score
 

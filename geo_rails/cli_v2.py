@@ -25,6 +25,7 @@ from . import (
     solver,
     street_api,
 )
+from ._cli_v2_physics import add_physics_parsers
 
 SKY = sorted(chronoloc.SKY_CONDITIONS)
 
@@ -142,6 +143,8 @@ def cmd_cues(args: argparse.Namespace) -> int:
         "hard_cues": [cue.to_dict() for cue in result.hard_cues],
         "soft_cues": [cue.to_dict() for cue in result.soft_cues],
         "recommended_meta_args": result.recommended_meta_args,
+        "scene_context": result.scene_context,
+        "typology": list(result.typology),
     })
     return 0 if result.hard_cues or result.soft_cues else 1
 
@@ -259,6 +262,8 @@ def _add_physics_parsers(sub: argparse._SubParsersAction) -> None:
     cues.add_argument("image")
     cues.add_argument("--timeout", type=float, default=900.0)
     cues.set_defaults(func=cmd_cues)
+
+    add_physics_parsers(sub)
 
 def cmd_investigate(args: argparse.Namespace) -> int:
     from . import detective

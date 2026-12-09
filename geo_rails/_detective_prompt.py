@@ -43,6 +43,9 @@ TOOLS = {
     "rectify_crop": '{"image":"query"}',
     "match": '{"query_image":"query","candidate_id":"h01"}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
+    "dish_analyze": '{"lat":56.84,"lon":60.61,"dish_side":"right","wall_normal_deg":188.1}',
+    "wall_shadow": '{"lat":56.84,"lon":60.61,"date":"2025-04-23","wall_normal_deg":188.1,"dx_right_ratio":0.18,"dy_down_ratio":1.0}',
+    "facade_sun": '{"lat":56.84,"lon":60.61,"radius_m":250,"sun_az_deg":180,"sun_el_deg":30,"target_normals":[[150,210]]}',
     "triangulate": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2},{"name":"hall","px":300,"py":410,"lat":54.61,"lon":25.19}]}',
     "exclude": '{"candidate_id":"h01","reason":"wrong roofline","artifact":"...","covers":"..."}',
     "add_hypothesis": '{"lat":54.6,"lon":25.2,"label":"...","evidence":"..."}',
@@ -92,6 +95,9 @@ Rules:
   Commons, Wikidata), planning_photos (UK council rear-elevation PDFs), oblique_aerial
   (z19/Bird's Eye courtyards), or structural_narrow (NHLE fabric + OSM courtyards +
   lamppost/post-box asset refs) before giving up on the area.
+- Bare brick/wall guesses are hypotheses, not locks: a wall normal, the dish side
+  or a shadow slope must be tested (dish_analyze, wall_shadow, facade_sun) before
+  a visual lock or finish leans on architecture alone.
 - Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
   exhausted, call finish instead of burning remaining steps.
 - CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
@@ -286,7 +292,7 @@ def turn_text(
     no_text_pending: bool = False,
     blocked_tools: Sequence[str] = (),
 ) -> str:
-    payload = {
+    payload: dict[str, Any] = {
         "turn": step,
         "budget_remaining": max_steps - step + 1,
         "board": board_state(board),

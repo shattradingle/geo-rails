@@ -19,6 +19,7 @@ import requests
 from PIL import Image, ImageOps
 
 from ._ocr_clues import ClueBundle, extract_clues
+from ._ocr_noise import filter_ocr_lines
 
 logger = logging.getLogger(__name__)
 
@@ -188,7 +189,9 @@ def ocr_image(image_path: str | Path, *, include_crops: bool = True) -> tuple[Oc
     rapid_error: Exception | None = None
     try:
         primary = _rapid_multiscale(im, include_crops)
-    except Exception as exc:  # noqa: BLE001 - rapidocr wraps onnx errors inconsistently
+    # rapidocr wraps onnxruntime failures inconsistently, so the concrete set of
+    # decode/loader errors is caught rather than all of Exception.
+    except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as exc:
         logger.debug("rapidocr failed, trying tesseract: %s", exc)
         rapid_error = exc
     if primary:
@@ -324,9 +327,9 @@ def extract_and_resolve(
     """Top-level intake: image -> lines -> clues -> ranked pins."""
     if max_queries < 0:
         raise ValueError("max_queries must be non-negative")
-    rows = ocr_image(image_path)
+    texts, dropped = filter_ocr_lines([row.text for row in ocr_image(image_path)])
     bundle: ClueBundle = extract_clues(
-        [row.text for row in rows], city_hint=city_hint, country_hint=country_hint
+        texts, city_hint=city_hint, country_hint=country_hint
     )
     queries = list(bundle.queries[:max_queries])
     fallbacks = {q: [i for i in bundle.fallbacks.get(q, ()) if i] for q in queries}
@@ -336,7 +339,9 @@ def extract_and_resolve(
             queries, bundle.country_priors, session=session, fallbacks=fallbacks
         )
     return {
-        "lines": [row.text for row in rows],
+        "lines": texts,
+        "dropped_noise": dropped,
+        "movable_lines": list(bundle.movable_lines),
         "clues": [clue.to_dict() for clue in bundle.clues],
         "country_priors": bundle.country_priors,
         "queries": queries,

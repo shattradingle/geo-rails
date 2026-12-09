@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
 EARTH_RADIUS_M = 6_371_008.8
 
@@ -57,3 +58,31 @@ def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     dx = (lon2 - lon1) * 111_320.0 * math.cos(math.radians((lat1 + lat2) / 2))
     dy = (lat2 - lat1) * 110_574.0
     return math.hypot(dx, dy)
+
+
+def merge_angle_intervals(
+    values: Sequence[float], step_deg: float,
+) -> list[list[float]]:
+    """Merge sampled compass angles into intervals, joining the wrap across 0 deg.
+
+    A merged interval that straddles north has a negative lower bound (e.g.
+    ``[-5.0, 12.0]``) so callers never have to unwrap two partial ranges.
+    """
+    if not values:
+        return []
+    tolerance = step_deg + 1e-9
+    ordered = sorted(values)
+    merged: list[list[float]] = [[ordered[0], ordered[0]]]
+    for value in ordered[1:]:
+        if value - merged[-1][1] <= tolerance:
+            merged[-1][1] = value
+        else:
+            merged.append([value, value])
+    if (
+        len(merged) > 1
+        and merged[0][0] <= tolerance
+        and merged[-1][1] >= 360.0 - tolerance
+    ):
+        wrapped = merged.pop()
+        merged[0][0] = round(wrapped[0] - 360.0, 2)
+    return [[round(low, 2), round(high, 2)] for low, high in merged]
