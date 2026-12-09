@@ -385,3 +385,49 @@ def test_eval_blind_select_rows_filters_and_validates_ids() -> None:
         module._select_rows(rows, 50, "u01,u99")
     with pytest.raises(ValueError, match="at least one row id"):
         module._select_rows(rows, 50, " , ")
+
+
+def test_security_ssrf_temp_paths_and_null_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from geo_rails import (
+        _aidet_client,
+        _detective_llm_io,
+        _reverse_serpapi,
+        embed,
+        match,
+        satellite,
+    )
+
+    # 1. eval_blind._download & satellite.http_get & embed block unsafe/redirect SSRF URLs.
+    module = _load_eval()
+    for bad in ("file:///etc/passwd", "http://127.0.0.1/x.jpg", "http://169.254.169.254/latest"):
+        with pytest.raises(OSError, match="unsafe URL"):
+            module._download(bad, tmp_path, 5.0)
+        with pytest.raises(satellite.SatelliteError, match="unsafe URL"):
+            satellite.http_get(bad, timeout=2.0)
+    monkeypatch.setattr(
+        embed.requests, "head",
+        lambda *_a, **_k: SimpleNamespace(status_code=302, headers={"Location": "http://127.0.0.1/secret"}),
+    )
+    assert embed.head_size("https://example.com/model.bin").error == "unsafe_url"
+    with pytest.raises(ValueError, match="unsafe URL"):
+        embed.speed_probe("http://10.0.0.1/model.bin")
+
+    # 2. Runtime socket & cooldown default outside /tmp without touching host HOME.
+    monkeypatch.delenv("GEO_AIDET_SOCKET_PATH", raising=False)
+    monkeypatch.delenv("GEO_LLM_COOLDOWN_PATH", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    assert _aidet_client.socket_path().parent == tmp_path / "run"
+    assert _detective_llm_io.cooldown_path().parent == tmp_path / "run"
+    monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    assert _aidet_client.socket_path().parent == tmp_path / "home" / ".cache" / "geo_rails"
+    assert _detective_llm_io.cooldown_path().parent == tmp_path / "home" / ".cache" / "geo_rails"
+
+    # 3. Freeimage {"image": null} raises controlled RuntimeError; match & _parse_vectors validate dict vectors.
+    monkeypatch.setattr(_reverse_serpapi.requests, "post", lambda *a, **k: SimpleNamespace(status_code=200, text="bad", json=lambda: {"image": None}))
+    with pytest.raises(RuntimeError, match="image upload failed"):
+        _reverse_serpapi._upload_temp_image(b"jpeg", 5.0)
+    with pytest.raises(match.MatchError, match="no vectors"):
+        match._parse_vectors('{"model": "x", "vectors": "bad"}')

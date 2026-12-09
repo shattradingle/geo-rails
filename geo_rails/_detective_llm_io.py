@@ -29,7 +29,11 @@ REASONING_MAX_TOKENS = 320
 FREE_LLM_PROVIDER = "freellmapi"
 FREE_LLM_TIMEOUT_CAP = 10.0
 COOLDOWN_SECONDS = 600.0
-DEFAULT_COOLDOWN_PATH = Path("/tmp/geo_rails_llm_cooldown.json")
+
+
+def _default_cooldown_path() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or (Path.home() / ".cache" / "geo_rails"))
+    return base / f"llm_cooldown_{os.getuid()}.json"
 
 
 class LlmError(RuntimeError):
@@ -44,7 +48,8 @@ class LlmCooldown:
 
 
 def cooldown_path() -> Path:
-    return Path(os.environ.get("GEO_LLM_COOLDOWN_PATH", DEFAULT_COOLDOWN_PATH))
+    override = os.environ.get("GEO_LLM_COOLDOWN_PATH")
+    return Path(override) if override else _default_cooldown_path()
 
 
 def read_cooldown(path: Path | None = None) -> LlmCooldown:

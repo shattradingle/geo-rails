@@ -126,7 +126,7 @@ def fetch_geograph_views(
         raw_guid = str(item["guid"])
         guid_stem = safe_stem(raw_guid, 16)
         if len(raw_guid) > 16 or guid_stem != raw_guid:
-            guid_stem = f"{guid_stem}_{hashlib.sha1(raw_guid.encode()).hexdigest()[:6]}"
+            guid_stem = f"{guid_stem}_{hashlib.sha1(raw_guid.encode(), usedforsecurity=False).hexdigest()[:6]}"
         target = safe_output_path(root, f"geograph_{guid_stem}.jpg")
         if _save_ok(target, img):
             views.append({

@@ -28,7 +28,7 @@ from ._detective_llm_io import (
 
 __all__ = [
     "DEFAULT_TIMEOUT", "FREE_MODELS", "MAX_IMAGE_SIDE", "LlmError",
-    "LlmReply", "LlmSession", "LlmSettings", "Provider", "attach_images",
+    "LlmSession", "LlmSettings", "Provider", "attach_images",
     "effective_timeout", "extract_json", "http_chat", "image_data_url",
     "load_roles", "requests", "resolve_chain",
 ]
@@ -70,15 +70,6 @@ class LlmSettings:
         provider = self.provider_for(model_id)
         model = model_id.partition("/")[2]
         return provider.rates.get(model, (0.0, 0.0))
-
-
-@dataclass(frozen=True)
-class LlmReply:
-    content: str
-    model_used: str
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    est_cost_usd: float = 0.0
 
 
 @dataclass

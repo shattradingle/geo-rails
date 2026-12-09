@@ -22,12 +22,19 @@ DEFAULT_SPAWN_WAIT_S = 8.0
 _PROBE_TIMEOUT_S = 0.2
 
 
+def _runtime_dir() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or (Path.home() / ".cache" / "geo_rails"))
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return base
+
+
 def socket_path(uid: int | None = None) -> Path:
     """Unix socket shared by the worker and every zero-venv caller."""
     override = os.environ.get("GEO_AIDET_SOCKET_PATH")
     if override:
         return Path(override)
-    return Path(f"/tmp/geo_rails_aidet_{os.getuid() if uid is None else uid}.sock")
+    who = os.getuid() if uid is None else uid
+    return _runtime_dir() / f"geo_rails_aidet_{who}.sock"
 
 
 def _disabled() -> bool:
@@ -59,7 +66,8 @@ def _spawn(path: Path) -> bool:
     exe = _python_exe()
     if not exe.is_file():
         return False
-    log = Path(f"/tmp/geo_rails_aidet_{os.getuid()}.log")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log = path.with_suffix(".log")
     env = os.environ | {"PYTHONPATH": str(ROOT), "HF_HUB_OFFLINE": "1"}
     try:
         with log.open("ab") as out:

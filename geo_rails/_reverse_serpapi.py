@@ -84,7 +84,9 @@ def _upload_temp_image(jpeg: bytes, timeout: float) -> str:
             timeout=min(timeout, 6.0),
         )
         if resp.status_code == 200:
-            url = str(resp.json().get("image", {}).get("url") or "").strip()
+            payload = resp.json()
+            image_obj = payload.get("image") if isinstance(payload, dict) else None
+            url = str(image_obj.get("url") if isinstance(image_obj, dict) else "").strip()
             if url.startswith(("http://", "https://")):
                 return url
         errors.append(f"freeimage HTTP {resp.status_code}")
