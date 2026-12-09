@@ -11,8 +11,8 @@ from pathlib import Path
 from typing import Any
 import numpy as np
 from . import (
-    _match_mask, board, chronoloc, cues_auto, geoclip, match, meta, ocr_anchor,
-    overpass, plonk, profile_audio, skyline, street_api, video,
+    _match_mask, _turn0_routing, board, chronoloc, cues_auto, geoclip, match, meta,
+    ocr_anchor, overpass, plonk, profile_audio, skyline, street_api, video,
 )
 from ._solver_support import (
     _candidate_views, _warn, ocr_hints, prioritize_near_rows, reject_eliminated_and_far,
@@ -118,7 +118,8 @@ def _cue_stage(image: Path, warnings: list[dict[str, str]]) -> dict[str, Any]:
     except (ValueError, TypeError) as exc:
         _warn(warnings, "meta_exclusions", exc)
     return {"hard": hard, "soft": [c.to_dict() for c in extraction.soft_cues],
-            "eliminated": eliminated}
+            "eliminated": eliminated, "scene_context": dict(extraction.scene_context),
+            "typology": [dict(row) for row in extraction.typology]}
 def _parse_overpass_cues(cues: Any) -> list[tuple[str, str]]:
     tags: list[tuple[str, str]] = []
     for raw in cues or ():
@@ -246,9 +247,8 @@ def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
         return [], owner
     try:
         extra = {"vpr_upper_frac": vpr_upper_frac} if vpr_upper_frac is not None else {}
-        ranking = match.rank_candidates(
-            image, paths, timeout=match_timeout, use_vpr=use_vpr,
-            screen_xfeat=screen_xfeat, screen_top_k=10, **extra)
+        ranking = match.rank_candidates(image, paths, timeout=match_timeout, use_vpr=use_vpr,
+                                        screen_xfeat=screen_xfeat, screen_top_k=10, **extra)
     except (OSError, RuntimeError, ValueError) as exc:
         _warn(warnings, "ranking", exc)
         return [], owner
@@ -319,7 +319,9 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
     hotspots, models = _global_priors(prior_sources, global_model, 900.0, warnings)
     cues = (_cue_stage(prior_sources[0], warnings) if run_cues
             else {"hard": [], "soft": [], "eliminated": []})
-    op = _overpass_pins(overpass_cues, near, hotspots, 90.0, warnings)
+    # Rare typology alone can justify an OSM intersect; an explicit --cues always wins.
+    routing = _turn0_routing.build_turn0_routing(cues)
+    op = _overpass_pins(overpass_cues or routing["overpass_tags"], near, hotspots, 90.0, warnings)
     rows = _candidates(intake, hotspots, op, near=near)
     rows, rejected = _apply_filters(
         rows, image, sun_date=sun_date, shadow_bearing=shadow_bearing,
