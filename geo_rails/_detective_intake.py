@@ -17,6 +17,7 @@ from typing import Any
 from . import (
     _country_geo,
     _reverse_serpapi,
+    _turn0_routing,
     cues_auto,
     geoclip,
     meta,
@@ -133,10 +134,14 @@ def _ocr_worker(
         usable = kept
     usable.sort(key=lambda row: row["confidence"], reverse=True)
     overlays.sort(key=lambda row: row["confidence"], reverse=True)
-    return {"ok": True, "lines": usable[:OCR_TOP_LINES],
+    # Texture floods and lorry liveries must not vote as place text, so they leave
+    # ``lines`` here; a pure noise flood then reports empty and the no-text gate fires.
+    kept, movable, dropped = _turn0_routing.filter_turn0_ocr_rows(usable)
+    return {"ok": True, "lines": kept[:OCR_TOP_LINES],
             "overlay_lines": overlays[:OCR_TOP_LINES],
-            "count": len(usable), "ignored_count": ignored,
-            "empty": not usable}
+            "movable_lines": [str(row["text"]) for row in movable][:OCR_TOP_LINES],
+            "count": len(kept), "ignored_count": ignored + dropped,
+            "empty": not kept}
 
 
 def _cues_worker(ctx: ToolContext) -> dict[str, Any]:
@@ -146,6 +151,9 @@ def _cues_worker(ctx: ToolContext) -> dict[str, Any]:
         "hard_cues": [f"{c.trait}:{c.value}" for c in result.hard_cues],
         "soft_cues": [f"{c.trait}:{c.value}" for c in result.soft_cues],
         "recommended_meta_args": dict(result.recommended_meta_args),
+        # Scene/typology riders decide Turn-0 routing; offline cue fakes omit them.
+        "scene_context": dict(getattr(result, "scene_context", {}) or {}),
+        "typology": [dict(row) for row in getattr(result, "typology", ()) or ()],
     }
 
 
@@ -322,6 +330,7 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         if isinstance(results["cues"], dict) else ()
     )
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
+    routing = _turn0_routing.build_turn0_routing(results["cues"], ocr_empty=ocr_empty)
     return {
         "ocr": ocr,
         "ocr_empty": ocr_empty,
@@ -335,4 +344,5 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "prior_on_query": not use_pure,
         "preferred_countries": sorted(_country_geo.iso2_set(pref_names)),
         "eliminated_countries": sorted(_country_geo.iso2_set(list(elim_names))),
+        "routing": routing,
     }

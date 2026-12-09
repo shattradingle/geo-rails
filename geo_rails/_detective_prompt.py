@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ._turn0_routing import routing_prompt_lines
 from .board import Board
 
 TOOLS = {
@@ -222,6 +223,7 @@ def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
     lines.extend(_rail_lines(intake))
     lines.extend(_meta_lines(intake.get("meta")))
     lines.extend(_reverse_lines(intake.get("reverse")))
+    lines.extend(routing_prompt_lines(intake))
     masked = intake.get("masked_query")
     if isinstance(masked, str) and masked:
         lines.append(f"Turn-0 person-masked query attached: {Path(masked).name}")
