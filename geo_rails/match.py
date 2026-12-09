@@ -159,7 +159,8 @@ def _worker_vector(path: object, values: object) -> np.ndarray:
 def _parse_vectors(stdout: str) -> tuple[dict[str, np.ndarray], str]:
     payload = _worker_payload(stdout)
     raw_vectors = payload["vectors"]
-    assert isinstance(raw_vectors, dict)
+    if not isinstance(raw_vectors, dict):
+        raise MatchError("embed worker returned no vectors")
     vectors: dict[str, np.ndarray] = {}
     width: int | None = None
     for path, values in raw_vectors.items():

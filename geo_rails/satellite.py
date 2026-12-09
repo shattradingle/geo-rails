@@ -11,14 +11,15 @@ import math
 import os
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
+import requests
+
+from ._offstreet_safe import safe_get
 
 TILE_URLS = {
     "esri": (
@@ -118,11 +119,11 @@ def grid_spec(
 
 
 def http_get(url: str, timeout: float = FETCH_TIMEOUT) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as reply:
-            return reply.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        with requests.Session() as http:
+            _, body = safe_get(http, url, headers={"User-Agent": USER_AGENT}, timeout=timeout, max_bytes=10 * 1024 * 1024)
+            return body
+    except (requests.RequestException, ValueError, OSError) as exc:
         raise SatelliteError(f"tile fetch failed: {exc}") from exc
 
 

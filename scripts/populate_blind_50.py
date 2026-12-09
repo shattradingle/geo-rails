@@ -39,7 +39,7 @@ FALLBACK_ANCHORS: dict[str, tuple[float, float]] = {
 
 
 def _off_axis_heading(row_id: str) -> float:
-    digest = int(hashlib.md5(row_id.encode()).hexdigest()[:6], 16)
+    digest = int(hashlib.md5(row_id.encode(), usedforsecurity=False).hexdigest()[:6], 16)
     base = [25.0, 42.0, 82.0, 142.0, 205.0, 265.0, 322.0][digest % 7]
     return base
 
@@ -52,13 +52,20 @@ def _wiki_fetch(session: requests.Session, lat: float, lon: float,
         "gslimit": 25, "gsnamespace": 6, "format": "json",
     }, timeout=12)
     resp.raise_for_status()
-    hits = resp.json().get("query", {}).get("geosearch", [])
-    titles = [g for g in hits if not any(bad in g["title"] for bad in WIKI_BAD)]
+    raw = resp.json()
+    q_obj = raw.get("query") if isinstance(raw, dict) else None
+    hits = q_obj.get("geosearch") if isinstance(q_obj, dict) and isinstance(q_obj.get("geosearch"), list) else []
+    titles = [g for g in hits if isinstance(g, dict) and not any(bad in str(g.get("title") or "") for bad in WIKI_BAD)]
     for hit in titles[:6]:
-        info = session.get(WIKI_API, params={
-            "action": "query", "titles": hit["title"], "prop": "imageinfo",
+        title = str(hit.get("title") or "")
+        if not title:
+            continue
+        info_resp = session.get(WIKI_API, params={
+            "action": "query", "titles": title, "prop": "imageinfo",
             "iiprop": "url|mime", "iiurlwidth": 1280, "format": "json",
-        }, timeout=12).json().get("query", {}).get("pages", {})
+        }, timeout=12).json()
+        info_q = info_resp.get("query") if isinstance(info_resp, dict) else None
+        info = info_q.get("pages") if isinstance(info_q, dict) and isinstance(info_q.get("pages"), dict) else {}
         page = next(iter(info.values()), {})
         ii = (page.get("imageinfo") or [{}])[0]
         url = ii.get("thumburl") or ii.get("url")

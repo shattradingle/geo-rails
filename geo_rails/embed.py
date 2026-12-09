@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 
 from . import _aidet_client, streetclip
+from ._offstreet_safe import is_safe_public_url, safe_get
 
 MODULES = (
     "torch",
@@ -120,34 +121,40 @@ def _size_from_headers(headers: dict[str, str]) -> int | None:
 
 
 def head_size(url: str, timeout: float = 30.0) -> RemoteAsset:
+    if not is_safe_public_url(url):
+        return RemoteAsset(url, False, None, "unsafe_url")
     try:
-        resp = requests.head(url, allow_redirects=True, timeout=(5, timeout))
+        current = url
+        for _ in range(6):
+            if not is_safe_public_url(current):
+                return RemoteAsset(url, False, None, "unsafe_url")
+            resp = requests.head(current, allow_redirects=False, timeout=(5, timeout))
+            loc = resp.headers.get("Location") or resp.headers.get("location")
+            if resp.status_code in (301, 302, 303, 307, 308) and loc:
+                from urllib.parse import urljoin
+                current = urljoin(current, loc.strip())
+                continue
+            if resp.status_code >= 400:
+                return RemoteAsset(url, False, None, f"HTTP {resp.status_code}")
+            return RemoteAsset(url, True, _size_from_headers(resp.headers), None)
+        return RemoteAsset(url, False, None, "too_many_redirects")
     except requests.RequestException as exc:
         return RemoteAsset(url, False, None, type(exc).__name__)
-    if resp.status_code >= 400:
-        return RemoteAsset(url, False, None, f"HTTP {resp.status_code}")
-    return RemoteAsset(url, True, _size_from_headers(resp.headers), None)
 
 
 def speed_probe(
     url: str, nbytes: int = 10 * 1024 * 1024, timeout: float = 60.0
 ) -> float:
     started = time.monotonic()
-    with requests.get(
-        url,
-        headers={"Range": f"bytes=0-{nbytes - 1}"},
-        stream=True,
-        timeout=(5, timeout),
-    ) as resp:
-        if resp.status_code not in (200, 206):
-            raise RuntimeError(f"speed probe HTTP {resp.status_code}")
-        got = 0
-        for chunk in resp.iter_content(chunk_size=1 << 20):
-            got += len(chunk)
-            if got >= nbytes:
-                break
+    with requests.Session() as http:
+        _, raw = safe_get(
+            http, url, headers={"Range": f"bytes=0-{nbytes - 1}"},
+            timeout=max(5.0, timeout), max_bytes=nbytes,
+        )
+    if not raw:
+        raise RuntimeError("speed probe returned empty or oversized payload")
     elapsed = max(time.monotonic() - started, 1e-6)
-    return got / elapsed
+    return len(raw) / elapsed
 
 
 def estimate_seconds(size_bytes: int, bytes_per_s: float) -> float:

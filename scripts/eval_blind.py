@@ -10,9 +10,10 @@ import math
 import os
 import sys
 import tempfile
-import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -176,21 +177,17 @@ def _fixture_checks() -> tuple[list[dict], dict]:
         rows.append(ManifestRow(f"f{index}", "x", 0.0, 0.0, ("urban_eu",)))
         preds.append(Prediction(f"f{index}", lat, lon, tier))
     metrics = evaluate(rows, preds)
-    expected = {
-        "under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
-        "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0,
-    }
-    checks = [{"name": f"metric:{key}", "ok": metrics[key] == value} for key, value in expected.items()]
-    checks.append({"name": "pct:empty", "ok": _pct(0, 0) == 0.0})
-    return checks, metrics
+    def _metric_row(key: str, val: float) -> dict:
+        return {"name": f"metric:{key}", "ok": metrics[key] == val}
+    expected = {"under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
+                "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0}
+    return [_metric_row(k, v) for k, v in expected.items()] + [{"name": "pct:empty", "ok": _pct(0, 0) == 0.0}], metrics
 
 def _sample_predictions(rows: list[ManifestRow]) -> list[Prediction]:
     offsets = (40.0, 650.0, 3000.0, 28_000.0)
     return [
-        Prediction(row.id, *step_along_bearing(
-            row.gt_lat, row.gt_lon, (index * 37) % 360, offsets[index % 4]),
-            "CONFIRMED" if index % 5 == 0 else "RING",
-            steps=3 + index % 8, cost_usd=0.001 * (index % 4))
+        Prediction(row.id, *step_along_bearing(row.gt_lat, row.gt_lon, (index * 37) % 360, offsets[index % 4]),
+                   "CONFIRMED" if index % 5 == 0 else "RING", steps=3 + index % 8, cost_usd=0.001 * (index % 4))
         for index, row in enumerate(rows)
     ]
 
@@ -200,14 +197,11 @@ def dry_run(path: str | Path) -> dict:
         validate_strata(rows)
     checks, fixture = _fixture_checks()
     checks.append({"name": "manifest:rows", "ok": len(rows) == 50})
-    sample = evaluate(rows, _sample_predictions(rows))
-    return {"ok": all(check["ok"] for check in checks), "manifest": str(path), "rows": len(rows), "checks": checks, "fixture_metrics": fixture, "sample_metrics": sample}
-
+    return {"ok": all(c["ok"] for c in checks), "manifest": str(path), "rows": len(rows), "checks": checks, "fixture_metrics": fixture, "sample_metrics": evaluate(rows, _sample_predictions(rows))}
 
 def _atomic_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
-                                         prefix=f".{path.name}.", delete=False)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False)
     try:
         with handle:
             handle.write(text)
@@ -227,15 +221,17 @@ def build_manifest(seed: str | Path, out: str | Path) -> dict:
 
 
 def _download(url: str, work: Path, timeout: float) -> Path:
+    from geo_rails._offstreet_safe import safe_get
+
     suffix = Path(url.split("?")[0]).suffix or ".jpg"
     dest = work / f"image{suffix}"
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
-            data = response.read(MAX_IMAGE_BYTES + 1)
-    except OSError as exc:
+        with requests.Session() as http:
+            _, data = safe_get(http, url, timeout=timeout, max_bytes=MAX_IMAGE_BYTES)
+    except (requests.RequestException, OSError, ValueError) as exc:
         raise OSError(f"blind image download failed {url}: {exc}") from exc
-    if len(data) > MAX_IMAGE_BYTES:
-        raise ValueError(f"blind image too large: {url}")
+    if not data:
+        raise ValueError(f"blind image empty or exceeded {MAX_IMAGE_BYTES} bytes: {url}")
     handle = tempfile.NamedTemporaryFile(dir=work, suffix=suffix, delete=False)
     try:
         with handle:
@@ -269,19 +265,30 @@ def _prediction(row: ManifestRow, payload: dict) -> Prediction:
         _num(payload.get("est_cost_usd")) or 0.0, str(payload.get("error") or ""),
     )
 
-def _run_one(row: ManifestRow, manifest: Path, model: str | None, max_steps: int, timeout: float,
-             out_root: Path, resume: bool = False, free_first: bool = True,
-             escalate_role: str | None = None, escalate_step: int = 6) -> Prediction:
+@dataclass(frozen=True)
+class LiveOptions:
+    model: str | None = None
+    max_steps: int = 15
+    timeout: float = 60.0
+    out_root: Path = Path("/data/evals/blind_50/runs")
+    workers: int = 1
+    resume: bool = False
+    free_first: bool = True
+    escalate_role: str | None = None
+    escalate_step: int = 6
+    ids: str | None = None
+
+def _run_one(row: ManifestRow, manifest: Path, opts: LiveOptions) -> Prediction:
     from geo_rails.detective import investigate
-    work = out_root / row.id
+    work = opts.out_root / row.id
     work.mkdir(parents=True, exist_ok=True)
     saved = work / "investigate.json"
-    if resume and saved.is_file():
+    if opts.resume and saved.is_file():
         return _prediction(row, json.loads(saved.read_text(encoding="utf-8")))
     try:
-        image = _materialise(row.image, manifest.parent, work, timeout)
-        return _prediction(row, investigate(str(image), str(work), max_steps=max_steps, model_role=model,
-                           free_first=free_first, escalate_role=escalate_role, escalate_step=escalate_step))
+        image = _materialise(row.image, manifest.parent, work, opts.timeout)
+        return _prediction(row, investigate(str(image), str(work), max_steps=opts.max_steps, model_role=opts.model,
+                           free_first=opts.free_first, escalate_role=opts.escalate_role, escalate_step=opts.escalate_step))
     except (OSError, ValueError, TypeError, RuntimeError, TimeoutError) as exc:
         print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return Prediction(row.id, None, None, "ERROR", error=f"{type(exc).__name__}: {exc}")
@@ -297,20 +304,15 @@ def _select_rows(rows: list[ManifestRow], limit: int, ids: str | None) -> list[M
         raise ValueError(f"unknown --ids: {', '.join(missing)}")
     return [by_id[item] for item in wanted[:limit]]
 
-def run_live(rows: list[ManifestRow], manifest: Path, limit: int, model: str | None,
-             max_steps: int, timeout: float, out_root: Path, workers: int = 1,
-             resume: bool = False, free_first: bool = True, escalate_role: str | None = None,
-             escalate_step: int = 6, ids: str | None = None) -> BenchResult:
+def run_live(rows: list[ManifestRow], manifest: Path, limit: int, opts: LiveOptions) -> BenchResult:
     from concurrent.futures import ThreadPoolExecutor
-    chosen = _select_rows(rows, limit, ids)
-    out_root.mkdir(parents=True, exist_ok=True)
-    def run(r: ManifestRow) -> Prediction:
-        return _run_one(r, manifest, model, max_steps, timeout, out_root,
-                        resume, free_first, escalate_role, escalate_step)
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            return BenchResult(evaluate(chosen, preds := list(pool.map(run, chosen))), preds)
-    preds = [run(r) for r in chosen]
+    chosen = _select_rows(rows, limit, opts.ids)
+    opts.out_root.mkdir(parents=True, exist_ok=True)
+    if opts.workers > 1:
+        with ThreadPoolExecutor(max_workers=opts.workers) as pool:
+            preds = list(pool.map(lambda r: _run_one(r, manifest, opts), chosen))
+            return BenchResult(evaluate(chosen, preds), preds)
+    preds = [_run_one(r, manifest, opts) for r in chosen]
     return BenchResult(evaluate(chosen, preds), preds)
 
 def main(argv: list[str] | None = None) -> int:
@@ -334,11 +336,9 @@ def main(argv: list[str] | None = None) -> int:
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")
-        bench = run_live(
-            load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit,
-            args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
-            max(1, args.workers), args.resume, not args.no_free_first,
-            args.escalate_role, args.escalate_step, args.ids)
+        opts = LiveOptions(args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
+                           max(1, args.workers), args.resume, not args.no_free_first, args.escalate_role, args.escalate_step, args.ids)
+        bench = run_live(load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit, opts)
         result = {"ok": True, "limit": len(bench.predictions), "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
         parser.print_help()
