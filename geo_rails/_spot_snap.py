@@ -24,6 +24,7 @@ from . import geo_math, match, street_api
 from ._detective_gate import CONFIRMED, enforce_proof_gate, visual_lock_ok
 from ._detective_tools_base import ToolContext
 from ._match_mask import prepare_match_query
+from ._snap_consensus import consensus_pick
 from ._street_render import next_seq, stage_views
 from .board import Board, Candidate
 
@@ -34,6 +35,7 @@ RING_FETCH_RADIUS_M = 65.0
 MICRO_STEP_M = 45.0
 MICRO_FETCH_RADIUS_M = 40.0
 DEDUP_M = 18.0
+CONSENSUS_TOP_K = 12
 MAX_SNAP_M = 280.0
 RING_BEARINGS = (0.0, 90.0, 180.0, 270.0)
 RING_HEADINGS = (0.0, 90.0, 180.0, 270.0)
@@ -191,8 +193,8 @@ def _rank_views(
     query: Path, views: list[SnapView], timeout: float,
     rank_fn: Callable[..., list[dict[str, Any]]],
 ) -> SnapWinner | None:
-    winners = _rank_winners(query, views, timeout, rank_fn, 1)
-    return winners[0] if winners else None
+    winners = _rank_winners(query, views, timeout, rank_fn, CONSENSUS_TOP_K)
+    return consensus_pick(winners)
 
 
 def _should_snap(cand: Candidate, winner: SnapWinner) -> bool:
