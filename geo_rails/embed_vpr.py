@@ -277,14 +277,19 @@ def top_vpr_paths(
     vectors: dict[str, np.ndarray],
     upper_vectors: dict[str, np.ndarray],
     top_k: int,
+    *,
+    target_flip_vector: np.ndarray | None = None,
 ) -> tuple[dict[str, float], set[str]]:
-    """Compute max(full, upper_band) cosine similarity and return top_k paths for geometry."""
+    """Score max(full, upper_band, mirrored query) and return the top_k for geometry."""
     sims: dict[str, float] = {}
+    queries = [target_vector]
+    if target_flip_vector is not None:
+        queries.append(target_flip_vector)
     for path in usable:
         key = str(path)
-        sim = float(np.dot(target_vector, vectors[key]))
+        sim = max(float(np.dot(query, vectors[key])) for query in queries)
         if key in upper_vectors:
-            sim = max(sim, float(np.dot(target_vector, upper_vectors[key])))
+            sim = max(sim, *(float(np.dot(query, upper_vectors[key])) for query in queries))
         sims[key] = sim
     if len(usable) <= top_k:
         return sims, set(sims)

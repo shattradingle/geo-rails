@@ -6,6 +6,7 @@ import math
 import os
 import tempfile
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +27,7 @@ from ._geoclip_assets import (
     image_features_path,
     load_gallery,
 )
-from ._geoclip_types import GeoClipResult
+from ._geoclip_types import GeoClipResult, coord_pairs
 
 
 class GaussianRFF(nn.Module):
@@ -205,6 +206,30 @@ def _image_features(model: Any, image_path: str | os.PathLike[str], root: Path) 
         features = model.image_encoder(pixels).cpu().numpy()
     _write_npy(path, features)
     return torch.from_numpy(features)
+
+
+def score_coords_local(
+    image_path: str | os.PathLike[str],
+    coords: Sequence[tuple[float, float]],
+    root: Path,
+    model: Any = None,
+) -> list[float]:
+    """Cosine similarity between the photo and each candidate coordinate (G3).
+
+    The location tower answers "does this pin look like this scene?" without any
+    street-view coverage, which is exactly the signal a bare retrieval board lacks.
+    """
+    pairs = coord_pairs(coords)
+    if not pairs:
+        return []
+    model = model if model is not None else COMPONENTS["Model"](root)
+    image = functional.normalize(_image_features(model, image_path, root), dim=1)
+    with torch.inference_mode():
+        encoded = functional.normalize(
+            model.location_encoder(torch.tensor(pairs, dtype=torch.float32)), dim=1
+        )
+        sims = (image @ encoded.T)[0]
+    return [round(min(1.0, max(-1.0, value)), 6) for value in sims.tolist()]
 
 
 def predict_local(

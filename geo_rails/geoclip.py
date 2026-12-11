@@ -6,14 +6,13 @@ zero venv so the CLI can delegate to a subprocess worker.
 
 from __future__ import annotations
 
-import argparse
 import importlib.util
-import json
 import math
 import os
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +34,8 @@ from ._geoclip_types import (
     GeoClipResult,
     Hotspot,
     Prediction,
+    coord_pairs,
+    parse_score_payload,
     parse_worker_output,
     parse_worker_payload,
 )
@@ -43,7 +44,7 @@ __all__ = (
     "ASSETS", "CLIP_MODEL", "GALLERY_CACHE", "GALLERY_SIZE", "GeoClipResult",
     "Hotspot", "LOGIT_SCALE_CACHE", "Prediction", "cache_dir", "cluster_hotspots",
     "ensure_weights", "haversine_km", "image_features_path", "load_gallery",
-    "parse_worker_output", "parse_worker_payload", "predict_geoclip",
+    "parse_worker_output", "parse_worker_payload", "predict_geoclip", "score_coords",
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -302,42 +303,42 @@ def predict_geoclip(
         local.hotspots[:top_k],
     )
 
-def _print_result(result: GeoClipResult, as_json: bool) -> None:
-    if as_json:
-        print(json.dumps(result.to_dict()))
-        return
-    print(f"{result.image}  ({result.backend}, {result.latency_s:.2f}s)")
-    for pin in result.hotspots:
-        print(
-            f"  {pin.lat:.4f},{pin.lon:.4f}  p={pin.probability:.3f}"
-            f"  n={pin.count}"
-        )
+def score_coords(
+    image_path: str | os.PathLike[str],
+    coords: Sequence[tuple[float, float]],
+    *,
+    timeout: float = 60.0,
+    weights_dir: str | os.PathLike[str] | None = None,
+) -> list[float] | None:
+    """G3: cosine(image, location encoder) per coordinate, via the warm daemon.
+
+    None means the daemon is disabled or unreachable: a reranking tie-break must
+    never pay for a cold torch subprocess, so the caller keeps its current order.
+    """
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout must be positive and finite")
+    pairs = coord_pairs(coords)
+    if not Path(image_path).is_file():
+        raise FileNotFoundError(f"image missing: {image_path}")
+    if not pairs:
+        return []
+    payload = {
+        "image": str(image_path),
+        "cache_dir": str(cache_dir(weights_dir)),
+        "coords": [[lat, lon] for lat, lon in pairs],
+    }
+    raw = call_aidet("geoclip_score", payload, timeout=timeout)
+    if raw is None:
+        return None
+    return parse_score_payload(raw, len(pairs))
+
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="GeoCLIP global geolocation")
-    parser.add_argument("image")
-    parser.add_argument("--top-k", type=int, default=5)
-    parser.add_argument("--radius-km", type=float, default=100.0)
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--cache-dir", help=argparse.SUPPRESS)
-    args = parser.parse_args(argv)
-    try:
-        if args.worker:
-            result = _infer_local(
-                args.image, args.top_k, args.radius_km, cache_dir(args.cache_dir)
-            )
-        else:
-            result = predict_geoclip(
-                args.image, args.top_k, args.radius_km, weights_dir=args.cache_dir
-            )
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        if not args.worker:
-            print(json.dumps({"error": str(exc)}))
-            return 2
-        raise
-    _print_result(result, args.json)
-    return 0
+    """Thin shim so ``python -m geo_rails.geoclip`` still works (see _geoclip_cli)."""
+    from ._geoclip_cli import main as cli_main
+
+    return cli_main(argv)
+
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))

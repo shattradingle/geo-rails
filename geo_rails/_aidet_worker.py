@@ -15,10 +15,15 @@ import sys
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from ._aidet_client import socket_path
+from ._aidet_fields import int_field as _int_field
+from ._aidet_fields import str_field as _str_field
+from ._aidet_fields import str_list as _str_list
+from ._aidet_geoclip_ops import op_geoclip, op_geoclip_score
 
 IDLE_TIMEOUT_S = 300.0
 REQUEST_TIMEOUT_S = 30.0
@@ -79,27 +84,6 @@ class ModelCache:
 
 
 _CACHE = ModelCache()
-
-
-def _str_field(payload: dict[str, Any], key: str) -> str:
-    value = payload.get(key)
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{key} must be non-blank text")
-    return value
-
-
-def _str_list(payload: dict[str, Any], key: str) -> list[str]:
-    value = payload.get(key)
-    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-        raise ValueError(f"{key} must be a list of strings")
-    return [v for v in value if v.strip()]
-
-
-def _int_field(payload: dict[str, Any], key: str, default: int) -> int:
-    value = payload.get(key, default)
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{key} must be an integer")
-    return value
 
 
 def _load_vpr(cache_dir: str) -> Any:
@@ -192,28 +176,6 @@ def _op_plonk(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _load_geoclip(cache_dir: str) -> Any:
-    from ._geoclip_torch import COMPONENTS
-
-    return COMPONENTS["Model"](Path(cache_dir))
-
-
-def _op_geoclip(payload: dict[str, Any]) -> dict[str, Any]:
-    from ._geoclip_torch import predict_local
-
-    image = _str_field(payload, "image")
-    cache_dir = _str_field(payload, "cache_dir")
-    model = _CACHE.get(f"geoclip:{cache_dir}", lambda: _load_geoclip(cache_dir))
-    result = predict_local(
-        image,
-        _int_field(payload, "top_k", 5),
-        float(payload.get("radius_km", 100.0)),
-        Path(cache_dir),
-        model=model,
-    )
-    return result.to_dict()
-
-
 def _load_lightglue(feature: str) -> Any:
     from .match_lg import _extractor_and_matcher
 
@@ -255,7 +217,9 @@ def _op_loftr(payload: dict[str, Any]) -> dict[str, Any]:
 
 HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "vpr": _op_vpr, "xfeat": _op_xfeat, "plonk": _op_plonk,
-    "geoclip": _op_geoclip, "lightglue": _op_lightglue, "loftr": _op_loftr,
+    "geoclip": partial(op_geoclip, _CACHE),
+    "geoclip_score": partial(op_geoclip_score, _CACHE),
+    "lightglue": _op_lightglue, "loftr": _op_loftr,
     "streetclip": _op_streetclip, "streetclip_scores": _op_streetclip_scores,
 }
 
@@ -297,7 +261,14 @@ def _handle_connection(
         try:
             op, payload = _parse_request(line)
             response = {"ok": True, "result": handler(op, payload)}
-        except Exception as exc:  # noqa: BLE001 - report, never crash the daemon
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            LookupError,
+            RuntimeError,
+            json.JSONDecodeError,
+        ) as exc:
             response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         stream.write(json.dumps(response).encode("utf-8") + b"\n")
         stream.flush()
@@ -340,7 +311,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--socket")
     parser.add_argument("--idle", type=float, default=IDLE_TIMEOUT_S)
     args = parser.parse_args(argv)
-    idle = float(os.environ.get("GEO_AIDET_IDLE", args.idle))
+    idle_env = os.environ.get("GEO_AIDET_IDLE")
+    idle = float(idle_env) if idle_env is not None else args.idle
     serve(args.socket, idle)
     return 0
 

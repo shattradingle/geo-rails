@@ -17,7 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from . import embed_vpr, match_lg, match_xfeat
+from . import _vpr_query, embed_vpr, match_lg, match_xfeat
 
 ROOT = Path(__file__).resolve().parents[1]
 AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
@@ -249,10 +249,12 @@ def _views_to_rank(
         grays = {key: value for key, value in grays.items() if key in keep}
     with tempfile.TemporaryDirectory(prefix="vpr_upper_") as tmp:
         u_map = embed_vpr.upper_crop_paths(usable, Path(tmp), vpr_upper_frac) if vpr_upper_frac else {}
-        all_paths = [target, *usable, *u_map.values()]
+        staged = _vpr_query.stage(target, Path(tmp)) if use_vpr else _vpr_query.QueryVariants()
+        all_paths = [target, *usable, *u_map.values(), *staged.paths()]
         if use_vpr:
             vpr = embed_vpr.embed_vpr(all_paths, timeout=timeout, python_exe=python_exe)
             vecs = dict(zip(vpr.paths, vpr.vectors, strict=True))
+            _vpr_query.blend_target(vecs, target, staged)
             model = vpr.backend_used
         else:
             vecs, model = embed_images(all_paths, timeout=timeout, python_exe=python_exe, allow_fallback=allow_fallback)
@@ -296,6 +298,7 @@ def rank_candidates(
         raise MatchError(f"embed worker omitted: {missing[:3]}")
     sims, geo_keep = embed_vpr.top_vpr_paths(
         vectors[str(target)], usable, vectors, upper_vectors, screen_top_k,
+        target_flip_vector=vectors.pop(f"{target}{_vpr_query.FLIP_KEY}", None),
     )
     top_grays = {k: v for k, v in grays.items() if k in geo_keep}
     scores = _geometry_scores(
