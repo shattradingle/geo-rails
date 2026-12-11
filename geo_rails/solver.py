@@ -14,69 +14,18 @@ from . import (
     _match_mask, _turn0_routing, board, chronoloc, cues_auto, geoclip, match, meta,
     ocr_anchor, overpass, plonk, profile_audio, skyline, street_api, video,
 )
+from ._solver_intake import _intake
 from ._solver_support import (
     _candidate_views, _warn, ocr_hints, prioritize_near_rows, reject_eliminated_and_far,
 )
 from .state import atomic_json
 
-__all__ = ("solve_media", "street_api")
+# _intake lives in _solver_intake, but tests patch these handles via solver.*.
+__all__ = ("solve_media", "street_api", "video", "profile_audio", "_match_mask")
 
 logger = logging.getLogger(__name__)
-VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"})
 DEFAULT_HEADINGS = (0, 90, 180, 270)
-YOLO_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
 MAX_SWEEP = 6
-def _person_mask(image: Path, root: Path) -> tuple[Path, float | None]:
-    import onnxruntime as ort
-    from . import crops
-    if not YOLO_ONNX.is_file():
-        raise FileNotFoundError(f"YOLO model missing: {YOLO_ONNX}")
-    frame = crops.load_image(image)
-    session = ort.InferenceSession(str(YOLO_ONNX), providers=["CPUExecutionProvider"])
-    box = crops.detect_person(session, frame)
-    height, width = frame.shape[:2]
-    share = box.width * box.height / float(width * height)
-    if share <= 0.15:
-        return image, None
-    target = root / "intake_masked.png"
-    crops.save_png(target, crops.mask_person(frame, box))
-    return target, round(share, 4)
-def _intake(media: Path, root: Path, *, run_ocr: bool, auto_mask: bool,
-            warnings: list[dict[str, str]]) -> dict[str, Any]:
-    out: dict[str, Any] = {"media": str(media), "image": str(media), "raw_image": str(media),
-                           "prior_crops": [], "is_video": False, "video": None, "audio": None,
-                           "ocr": None, "pins": []}
-    image, is_video = media, media.suffix.lower() in VIDEO_SUFFIXES
-    if is_video:
-        out["is_video"] = True
-        try:
-            out["video"] = clip = video.extract_best_frames(media, root / "video")
-            frames = clip.get("frames") or []
-            if frames:
-                image = Path(frames[0]["outputs"]["frame"])
-        except (OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, "video", exc)
-        try:
-            out["audio"] = profile_audio.analyse_clip(media)
-        except (OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, "audio", exc)
-    out["raw_image"] = str(image)
-    if auto_mask:
-        try:
-            out["prior_crops"] = [
-                str(p) for p in _match_mask.extract_pure_crops(image, root, auto_mask=True)
-            ]
-            image, out["person_mask_area"] = _person_mask(image, root)
-        except (ImportError, OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, "person_mask", exc)
-    if run_ocr:
-        try:
-            out["ocr"] = ocr = ocr_anchor.extract_and_resolve(image)
-            out["pins"] = list(ocr.get("pins") or [])
-        except (OSError, RuntimeError, ValueError) as exc:
-            _warn(warnings, "ocr", exc)
-    out["image"] = str(image)
-    return out
 def _global_priors(images: Path | Sequence[Path], global_model: str, timeout: float,
                    warnings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     paths = [images] if isinstance(images, Path) else list(images)
@@ -292,8 +241,22 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
                 refine: bool = True, auto_mask: bool = True,
                 sun_date: str | None = None, shadow_bearing: float | None = None,
                 sky_condition: str | None = None, skyline_check: bool = False,
-                overpass_cues: Any = None, near: Any = None) -> dict[str, Any]:
-    """Run every available stage and persist solve.json plus board.json atomically."""
+                overpass_cues: Any = None, near: Any = None,
+                rollouts: int = 1) -> dict[str, Any]:
+    """Run every available stage and persist solve.json plus board.json atomically.
+
+    ``rollouts > 1`` delegates to the multi-rollout ensemble (judge + proof gate)
+    before the single-pass sweep, keeping one solver implementation.
+    """
+    if rollouts > 1:
+        from .multi_rollout import run_multi_rollout
+        return run_multi_rollout(
+            media_path, out_dir=out_dir, rollouts=rollouts, investigate_fn=solve_media,
+            global_model=global_model, run_ocr=run_ocr, run_cues=run_cues,
+            run_sweep=run_sweep, use_vpr=use_vpr, screen_xfeat=screen_xfeat,
+            refine=refine, auto_mask=auto_mask, sun_date=sun_date,
+            shadow_bearing=shadow_bearing, sky_condition=sky_condition,
+            skyline_check=skyline_check, overpass_cues=overpass_cues, near=near)
     media = Path(media_path)
     if not media.is_file():
         raise FileNotFoundError(f"media missing: {media}")

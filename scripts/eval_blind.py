@@ -7,13 +7,10 @@ the dry-run scores hand-checked fixture geometry without touching the network.
 import argparse
 import json
 import math
-import os
 import sys
-import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-
-import requests
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -21,10 +18,17 @@ if str(ROOT) not in sys.path:
 
 from geo_rails.geo_math import step_along_bearing  # noqa: E402
 
+
+def _download(url: str, work: Path, timeout: float) -> Path:
+    """Compat shim: the SSRF-guarded downloader now lives in scripts._blind_io."""
+    from scripts._blind_io import download_image
+
+    return download_image(url, work, timeout)
+
+
 DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
 SEED = Path(__file__).with_name("blind_50_seed.jsonl")
 STRATA = ("urban_eu", "rural_baltic", "americas", "asia_oceania", "night_offroad")
-MAX_IMAGE_BYTES = 25_000_000
 
 
 @dataclass(frozen=True)
@@ -199,19 +203,9 @@ def dry_run(path: str | Path) -> dict:
     checks.append({"name": "manifest:rows", "ok": len(rows) == 50})
     return {"ok": all(c["ok"] for c in checks), "manifest": str(path), "rows": len(rows), "checks": checks, "fixture_metrics": fixture, "sample_metrics": evaluate(rows, _sample_predictions(rows))}
 
-def _atomic_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False)
-    try:
-        with handle:
-            handle.write(text)
-        os.replace(handle.name, path)
-    except BaseException:
-        Path(handle.name).unlink(missing_ok=True)
-        raise
-
-
 def build_manifest(seed: str | Path, out: str | Path) -> dict:
+    from scripts._blind_io import _atomic_text
+
     rows = load_manifest(seed)
     validate_strata(rows)
     text = "".join(json.dumps(asdict(row), sort_keys=True) + "\n" for row in rows)
@@ -219,39 +213,6 @@ def build_manifest(seed: str | Path, out: str | Path) -> dict:
     _atomic_text(target, text)
     return {"ok": True, "manifest": str(target), "rows": len(rows)}
 
-
-def _download(url: str, work: Path, timeout: float) -> Path:
-    from geo_rails._offstreet_safe import safe_get
-
-    suffix = Path(url.split("?")[0]).suffix or ".jpg"
-    dest = work / f"image{suffix}"
-    try:
-        with requests.Session() as http:
-            _, data = safe_get(http, url, timeout=timeout, max_bytes=MAX_IMAGE_BYTES)
-    except (requests.RequestException, OSError, ValueError) as exc:
-        raise OSError(f"blind image download failed {url}: {exc}") from exc
-    if not data:
-        raise ValueError(f"blind image empty or exceeded {MAX_IMAGE_BYTES} bytes: {url}")
-    handle = tempfile.NamedTemporaryFile(dir=work, suffix=suffix, delete=False)
-    try:
-        with handle:
-            handle.write(data)
-        os.replace(handle.name, dest)
-    except BaseException:
-        Path(handle.name).unlink(missing_ok=True)
-        raise
-    return dest
-
-
-def _materialise(image: str, base: Path, work: Path, timeout: float) -> Path:
-    if image.startswith(("http://", "https://")):
-        return _download(image, work, timeout)
-    path = Path(image).expanduser()
-    if not path.is_absolute():
-        path = base / path
-    if not path.is_file():
-        raise FileNotFoundError(f"blind image missing: {path}")
-    return path
 
 def _num(val: object) -> float | None:
     return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
@@ -277,9 +238,26 @@ class LiveOptions:
     escalate_role: str | None = None
     escalate_step: int = 6
     ids: str | None = None
+    rollouts: int = 1
+
+def _investigate_row(image: Path, work: Path, opts: LiveOptions) -> dict[str, Any]:
+    """Single detective pass, or the Flash ensemble when --rollouts > 1."""
+    if opts.rollouts <= 1:
+        from geo_rails.detective import investigate
+        return investigate(str(image), str(work), max_steps=opts.max_steps,
+                           model_role=opts.model, free_first=opts.free_first,
+                           escalate_role=opts.escalate_role,
+                           escalate_step=opts.escalate_step)
+    from geo_rails.multi_rollout import run_multi_rollout
+    return run_multi_rollout(
+        str(image), str(work), rollouts=opts.rollouts,
+        rollout_role=opts.model or "flash", max_steps=opts.max_steps,
+        free_first=opts.free_first, escalate_role=opts.escalate_role,
+        escalate_step=opts.escalate_step)
 
 def _run_one(row: ManifestRow, manifest: Path, opts: LiveOptions) -> Prediction:
-    from geo_rails.detective import investigate
+    from scripts._blind_io import _materialise
+
     work = opts.out_root / row.id
     work.mkdir(parents=True, exist_ok=True)
     saved = work / "investigate.json"
@@ -287,8 +265,7 @@ def _run_one(row: ManifestRow, manifest: Path, opts: LiveOptions) -> Prediction:
         return _prediction(row, json.loads(saved.read_text(encoding="utf-8")))
     try:
         image = _materialise(row.image, manifest.parent, work, opts.timeout)
-        return _prediction(row, investigate(str(image), str(work), max_steps=opts.max_steps, model_role=opts.model,
-                           free_first=opts.free_first, escalate_role=opts.escalate_role, escalate_step=opts.escalate_step))
+        return _prediction(row, _investigate_row(image, work, opts))
     except (OSError, ValueError, TypeError, RuntimeError, TimeoutError) as exc:
         print(f"{row.id}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return Prediction(row.id, None, None, "ERROR", error=f"{type(exc).__name__}: {exc}")
@@ -326,6 +303,7 @@ def main(argv: list[str] | None = None) -> int:
         ("--out-root", {"default": "/data/evals/blind_50/runs"}), ("--workers", {"type": int, "default": 1}),
         ("--resume", {"action": "store_true"}), ("--no-free-first", {"action": "store_true"}),
         ("--escalate-role", {"default": None}), ("--escalate-step", {"type": int, "default": 6}),
+        ("--rollouts", {"type": int, "default": 1}),
     ):
         parser.add_argument(flag, **kw)
     args = parser.parse_args(argv)
@@ -336,8 +314,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")
+        if not 1 <= args.rollouts <= 8:
+            raise ValueError("--rollouts must be in 1..8")
         opts = LiveOptions(args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
-                           max(1, args.workers), args.resume, not args.no_free_first, args.escalate_role, args.escalate_step, args.ids)
+                           max(1, args.workers), args.resume, not args.no_free_first, args.escalate_role, args.escalate_step, args.ids, args.rollouts)
         bench = run_live(load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit, opts)
         result = {"ok": True, "limit": len(bench.predictions), "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
