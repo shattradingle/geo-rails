@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ._prompt_provenance import UNGROUNDED_HINT, candidate_row, ungrounded_top
 from ._turn0_routing import routing_prompt_lines
 from .board import Board
 
@@ -106,6 +107,8 @@ Rules:
   street hit within 200 m plus >=12 match inliers / inspected street views.
 - If evidence only narrows a region, propose RING. If unsure, ABSTAIN.
 - Do not repeat a failed call. Exclude dead candidates with a real artifact.
+- A board row tagged grounded:false is a bare guess. Call a retrieval tool (street,
+  match, overpass_intersect, nominatim, sat_scan) before any finish leans on it.
 - Finish as soon as the strongest candidate is verified, or the budget is spent.
 """
 
@@ -272,13 +275,10 @@ def board_state(board: Board) -> dict[str, Any]:
         reverse=True,
     )
     excluded = [c for c in board.candidates.values() if c.status == "excluded"]
+    rows = [candidate_row(c) for c in active[:8]]
     return {
-        "active": [
-            {"id": c.id, "label": c.label, "lat": round(c.lat, 6),
-             "lon": round(c.lon, 6), "inliers": c.inliers,
-             "vpr_sim": round(c.vpr_sim, 3), "status": c.status}
-            for c in active[:8]
-        ],
+        "active": rows,
+        "ungrounded_top": ungrounded_top(rows),
         "excluded": [
             {"id": c.id, "reason": c.excluded_reason} for c in excluded[:8]
         ],
@@ -301,6 +301,8 @@ def turn_text(
         "recent_actions": list(history[-3:]),
         "last_tool_result": last_result,
     }
+    if payload["board"].get("ungrounded_top"):
+        payload["provenance_gate"] = "top candidate is ungrounded; verify before finish"
     if blocked_tools:
         payload["do_not_call_exhausted"] = list(blocked_tools)
     text = (
@@ -315,6 +317,8 @@ def turn_text(
         )
     if blocked_tools:
         text += f"\nEXHAUSTED (do NOT call): {', '.join(blocked_tools)}."
+    if payload["board"].get("ungrounded_top"):
+        text += UNGROUNDED_HINT
     return text
 
 

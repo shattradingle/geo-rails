@@ -107,6 +107,45 @@ def parse_worker_payload(payload: object) -> GeoClipResult:
     )
 
 
+def _pair(item: object, index: int) -> tuple[float, float]:
+    from collections.abc import Iterable
+
+    if isinstance(item, str | bytes) or not isinstance(item, Iterable):
+        raise TypeError(f"coord {index} is not a (lat, lon) pair: {item!r}")
+    values = tuple(item)
+    if len(values) != 2:
+        raise ValueError(f"coord {index} must hold exactly 2 values, got {len(values)}")
+    lat = _number(values[0], f"coord {index} latitude")
+    lon = _number(values[1], f"coord {index} longitude")
+    if not -90.0 <= lat <= 90.0:
+        raise ValueError(f"coord {index} latitude out of range: {lat}")
+    if not -180.0 <= lon <= 180.0:
+        raise ValueError(f"coord {index} longitude out of range: {lon}")
+    return lat, lon
+
+
+def coord_pairs(coords: object) -> tuple[tuple[float, float], ...]:
+    """Typed boundary parse of candidate coordinates; reject gaps and bad ranges."""
+    from collections.abc import Iterable
+
+    if isinstance(coords, str | bytes) or not isinstance(coords, Iterable):
+        raise TypeError("coords must be a sequence of (lat, lon) pairs")
+    items = tuple(coords)
+    return tuple(_pair(item, index) for index, item in enumerate(items))
+
+
+def parse_score_payload(payload: object, expected: int) -> list[float]:
+    """Typed parse of a geoclip_score reply: one finite score per coordinate."""
+    if not isinstance(payload, dict):
+        raise TypeError("geoclip score payload is not an object")
+    raw = payload.get("scores")
+    if not isinstance(raw, list):
+        raise TypeError("geoclip score payload has no scores list")
+    if len(raw) != expected:
+        raise ValueError(f"geoclip score count {len(raw)} != {expected} coordinates")
+    return [_number(value, f"score[{index}]") for index, value in enumerate(raw)]
+
+
 def parse_worker_output(stdout: str) -> GeoClipResult:
     lines = [line for line in stdout.splitlines() if line.strip()]
     if not lines:

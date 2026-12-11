@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 from . import geo_math
@@ -94,9 +95,22 @@ def prior_proximity_score(cand: Candidate, priors: tuple[Candidate, ...] = ()) -
     return -round(best_m / 1000.0, 1) if math.isfinite(best_m) else 0.0
 
 
+def _g3_tie_score(cand: Candidate, g3_scores: Mapping[str, float] | None) -> float:
+    """GeoCLIP coordinate-to-image similarity: splits an exact tie, never outranks proof.
+
+    Default ``None`` keeps the deterministic order byte-for-byte identical to the
+    pre-G3 gate; a confirmed candidate keeps 0.0 so a similarity can never move it.
+    """
+    if not g3_scores or cand.status == "confirmed":
+        return 0.0
+    score = _finite_num(g3_scores.get(cand.id))
+    return 0.0 if score is None else round(score, 3)
+
+
 def _pick_key(
     cand: Candidate, priors: tuple[Candidate, ...] = (),
-) -> tuple[int, int, int, int, int, int, float, int, float, float]:
+    g3_scores: Mapping[str, float] | None = None,
+) -> tuple[int, int, int, int, int, int, float, int, float, float, float]:
     """Prefer confirmed/verified matches and aligned semantic anchors over noise or far ties."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
     positive = 1 if _has_positive_match(cand) else 0
@@ -111,10 +125,14 @@ def _pick_key(
         is_confirmed, has_strong_visual, positive, is_investigated,
         anchor_quality(cand), eff_inliers, cand.vpr_sim, non_prior_ev,
         prior_proximity_score(cand, priors), cand.probability_share,
+        _g3_tie_score(cand, g3_scores),
     )
 
 
-def _pick(board: Board, proposed_id: str | None) -> Candidate | None:
+def _pick(
+    board: Board, proposed_id: str | None = None,
+    g3_scores: Mapping[str, float] | None = None,
+) -> Candidate | None:
     active = _active(board)
     if proposed_id:
         for cand in active:
@@ -124,7 +142,7 @@ def _pick(board: Board, proposed_id: str | None) -> Candidate | None:
     if not active:
         return None
     priors = turn0_priors(board)
-    return max(active, key=lambda c: _pick_key(c, priors))
+    return max(active, key=lambda c: _pick_key(c, priors, g3_scores))
 
 
 def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str | None]:
@@ -241,9 +259,10 @@ def _proof_for(cand: Candidate, trace: list[dict[str, Any]]) -> tuple[bool, str 
 def enforce_proof_gate(
     board: Board, trace: list[dict[str, Any]],
     proposed_id: str | None, proposed_tier: str,
+    g3_scores: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Return the only tier the evidence can support, with a written reason."""
-    cand = _pick(board, proposed_id)
+    cand = _pick(board, proposed_id, g3_scores)
     if cand is None:
         return {"tier": ABSTAIN, "candidate_id": None, "lat": None, "lon": None,
                 "label": None, "reasons": ["no active candidate"],
