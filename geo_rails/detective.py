@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from . import _detective_prompt as prompt
+from ._detective_actions import MAX_BATCH_ACTIONS
+from ._detective_actions import Action as Action
+from ._detective_actions import parse_action as parse_action
+from ._detective_actions import parse_actions as parse_actions
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
 from ._detective_guard import LoopGuard
 from ._detective_intake import run_turn0_intake
@@ -24,67 +27,13 @@ from ._detective_llm import (
 from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
 from ._detective_verify import render_case_proof, verify_unmatched_or_top_pin
+from ._g3_calibrate import g3_scores_for_board
+from ._localizability import lift_turn_cap, soft_turn_cap
 from ._spot_snap import maybe_spot_snap
 from .board import Board
 from .state import atomic_json
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class Action:
-    thought: str
-    action: str
-    args: dict[str, Any]
-
-
-def _parse_args_obj(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, str) and raw.strip().startswith("{"):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise TypeError("args must be an object") from exc
-    if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise TypeError("args must be an object")
-    return raw
-
-
-def parse_action(doc: dict[str, Any]) -> Action:
-    action = doc.get("action")
-    if not isinstance(action, str) or not action.strip():
-        raise ValueError("action must be a non-blank string")
-    thought = doc.get("thought")
-    return Action(thought.strip() if isinstance(thought, str) else "", action.strip(), _parse_args_obj(doc.get("args")))
-
-
-MAX_BATCH_ACTIONS = 3
-
-
-def parse_actions(doc: dict[str, Any]) -> list[Action]:
-    """Accept one action or an independent 2-3 action batch (never finish)."""
-    raw_actions = doc.get("actions")
-    if raw_actions is None and doc.get("action") == "actions":
-        args = doc.get("args")
-        raw_actions = args.get("actions") if isinstance(args, dict) and "actions" in args else (args if isinstance(args, list) else None)
-    if raw_actions is None:
-        return [parse_action(doc)]
-    if not isinstance(raw_actions, list) or not raw_actions:
-        raise ValueError("actions must be a non-empty list")
-    if len(raw_actions) > MAX_BATCH_ACTIONS:
-        raise ValueError(f"too many actions: {len(raw_actions)} > {MAX_BATCH_ACTIONS}")
-    thought = doc.get("thought")
-    base = thought.strip() if isinstance(thought, str) else ""
-    actions: list[Action] = []
-    for item in raw_actions:
-        if not isinstance(item, dict):
-            raise TypeError("each action must be an object")
-        parsed = parse_action({"thought": base, **item})
-        if parsed.action == "finish":
-            raise ValueError("finish cannot be batched")
-        actions.append(parsed)
-    return actions
 
 
 def _offline_settings() -> LlmSettings:
@@ -185,11 +134,6 @@ def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool) -> tuple[str 
     return None, "RING" if budget_exhausted else "ABSTAIN", ""
 
 
-def _render_proof(media: MediaInfo, out: Path, gate: dict[str, Any],
-                  summary: str) -> str:
-    return render_case_proof(media.query_image, out, gate, summary)
-
-
 def _has_visual_lock(board: Board) -> bool:
     return any(
         c.status != "excluded" and (c.status == "confirmed" or c.inliers >= 12)
@@ -250,8 +194,10 @@ def _run_loop(
     artifacts: list[str] = []
     llm_error, escalated, schema_streak, guard = "", False, 0, LoopGuard()
     abstain_nudged = False
+    # A signal-free frame starts on the soft budget; any real anchor lifts it back.
+    turn_cap = soft_turn_cap(max_steps, intake)
     for step in range(max_steps):
-        if len(trace) >= max_steps:
+        if len(trace) >= turn_cap:
             break
         if escalate_role and not escalated and step >= escalate_step and not _has_visual_lock(board):
             escalated = _maybe_escalate(session, escalate_role, escalated)
@@ -283,6 +229,7 @@ def _run_loop(
             history.append({"step": step, "action": action.action, "ok": result.ok, "thought": action.thought})
         last = guard.observe(actions[-1].action, prompt.compact_result(payloads[-1]))
         artifacts.extend(result.artifacts[-1] for result in results if result.artifacts)
+        turn_cap = lift_turn_cap(turn_cap, max_steps, actions, payloads)
         board.save()
         if any(action.action == "finish" for action in actions):
             break
@@ -334,9 +281,11 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
             board.save()
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
-    gate = enforce_proof_gate(board, trace, proposed_id, tier)
-    proof = _render_proof(media, root / "proof.png", gate,
-                          finish_summary or str(gate["reasons"]))
+    # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
+    g3 = g3_scores_for_board(board, media.query_image)
+    gate = enforce_proof_gate(board, trace, proposed_id, tier, g3 or None)
+    proof = render_case_proof(media.query_image, root / "proof.png", gate,
+                              finish_summary or str(gate["reasons"]))
     payload = _build_payload(
         gate, finish_summary, trace, media, session, root, proof,
         intake, snap, escalate_role if escalated else None, llm_error,

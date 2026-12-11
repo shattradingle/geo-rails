@@ -16,6 +16,7 @@ from typing import Any
 
 from . import (
     _country_geo,
+    _localizability,
     _reverse_serpapi,
     _turn0_routing,
     cues_auto,
@@ -290,9 +291,7 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
             logger.debug("turn0 pure crop skipped: %s", exc)
     # Only swap full query for pure_bg when a real foreground person covers the scene
     # (never let caption strips alone chop away half of a street photo like u06).
-    use_pure = bool(
-        pure_crops and person_box is not None and _crop_covers_enough(pure_crops[0], ctx.query_image)
-    )
+    use_pure = bool(pure_crops and person_box is not None and _crop_covers_enough(pure_crops[0], ctx.query_image))
     prior_ctx = replace(ctx, query_image=pure_crops[0]) if use_pure else ctx
     jobs = {
         "cues": _cues_worker,
@@ -331,7 +330,7 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
     )
     ocr_empty = bool(ocr.get("empty", True)) if ocr.get("ok") else False
     routing = _turn0_routing.build_turn0_routing(results["cues"], ocr_empty=ocr_empty)
-    return {
+    report = {
         "ocr": ocr,
         "ocr_empty": ocr_empty,
         "cues": results["cues"],
@@ -346,3 +345,5 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "eliminated_countries": sorted(_country_geo.iso2_set(list(elim_names))),
         "routing": routing,
     }
+    report["localizability"] = _localizability.assess_localizability(report)
+    return report

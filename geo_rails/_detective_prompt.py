@@ -17,7 +17,7 @@ from ._turn0_routing import routing_prompt_lines
 from .board import Board
 
 TOOLS = {
-    "crop": '{"box":[x1,y1,x2,y2],"label":"street_sign","image":"query"}',
+    "crop": '{"box":[x1,y1,x2,y2],"label":"street_sign","image":"query","rotate_deg":90}',
     "ocr": '{"image":"query","city_hint":"...","country_hint":"..."}',
     "nominatim": '{"query":"Princelet Street, London","countrycodes":"gb","limit":5}',
     "web_search": '{"query":"\\"COLD\\" \\"Princelet Street\\" London","max_results":6}',
@@ -26,7 +26,7 @@ TOOLS = {
     "plonk": '{"image":"query","num_samples":64}',
     "geoclip": '{"image":"query","top_k":5}',
     "overpass_ring": '{"lat":54.6,"lon":25.2,"min_km":8,"max_km":14,"query_tags":["building=warehouse"]}',
-    "overpass_intersect": '{"anchor_lat":54.6,"anchor_lon":25.2,"features":["building=industrial|warehouse","landuse=forest|natural=wood"],"within_m":200,"min_km":8,"max_km":14}',
+    "overpass_intersect": '{"anchor_lat":54.6,"anchor_lon":25.2,"features":["building=industrial|warehouse","landuse=forest|natural=wood"],"within_m":200,"min_km":8,"max_km":14,"exclude":["highway=primary"]}',
     "sat_grid": '{"lat":54.6,"lon":25.2,"radius_m":2500,"grid_size":4}',
     "sat_scan": '{"lat":54.6,"lon":25.2,"radius_m":1500,"prompts":["white warehouse"],"zoom":17}',
     "skyline": '{"lat":54.6,"lon":25.2,"radius_km":30}',
@@ -80,7 +80,10 @@ Rules:
   via nominatim + overpass_intersect + sat_grid + skyline before chasing global
   plonk/geoclip hotspots in unrelated countries. Prefer sat_grid over CPU
   sat_scan for visual aerial scouting; zoom into a labeled cell (e.g. C2) next.
-  overpass_intersect finds OSM features co-located around an anchor in one query.
+  overpass_intersect finds OSM features co-located around an anchor in one query;
+  its optional exclude list subtracts features the frame proves are absent.
+- Rotated or upside-down signage: crop accepts rotate_deg 90/180/270 so OCR reads
+  the text upright instead of guessing from a sideways box.
 - Walk the block: if a street view is 20-70 m from the exact door, use street_walk
   along the facade bearing instead of re-fetching the same pano.
 - Match after street: once street returns views near a candidate, immediately call

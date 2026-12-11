@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ._osv5m_prior import ensemble_country_scores
 from .subregion import SubRegion, parse_subregions
 
 DATA_PATH = Path(__file__).with_name("data") / "furniture_meta.json"
@@ -304,13 +305,13 @@ def hierarchical_predict(
             time.monotonic() - started,
             "unpinnable",
         )
-    country_scores = _predict(
+    blended = ensemble_country_scores(
         image,
-        filtered.surviving,
-        len(filtered.surviving),
-        timeout=timeout,
-        python_exe=python_exe,
-    )
+        [(score.label, score.score) for score in _predict(
+            image, filtered.surviving, len(filtered.surviving),
+            timeout=timeout, python_exe=python_exe)],
+        filtered.observed, timeout=timeout)
+    country_scores = tuple(Score(label, value) for label, value in blended)
     if any(score.label not in filtered.surviving for score in country_scores):
         raise MetaError("country scores left the surviving set")
     top_countries = [score.label for score in country_scores[:3]]
