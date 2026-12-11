@@ -12,7 +12,12 @@ from dataclasses import dataclass, field
 from itertools import product
 
 from ._detective_gate import _pick
-from ._g3_calibrate import gated_g3_scores
+from ._g3_calibrate import (
+    DEFAULT_MIN_MARGIN,
+    DEFAULT_MIN_SEP_KM,
+    DEFAULT_PRIORS_ONLY,
+    gated_g3_scores,
+)
 from .board import Board, Candidate
 
 PRIORS_ONLY_OPTIONS = (False, True)
@@ -22,9 +27,9 @@ SEP_KM_OPTIONS = (0.0, 100.0, 500.0, 1000.0)
 
 @dataclass(frozen=True)
 class GateConfig:
-    priors_only: bool = True
-    min_margin: float = 0.03
-    min_sep_km: float = 500.0
+    priors_only: bool = DEFAULT_PRIORS_ONLY
+    min_margin: float = DEFAULT_MIN_MARGIN
+    min_sep_km: float = DEFAULT_MIN_SEP_KM
 
     def options(self) -> dict[str, float | bool]:
         return {"priors_only": self.priors_only, "min_margin": self.min_margin,

@@ -227,10 +227,14 @@ def _gate_config(args: argparse.Namespace) -> GateConfig | None:
                 or args.min_sep_km is not None)
     if not explicit:
         return None
+    calibrated = _sweep_module().GateConfig()
     return _sweep_module().GateConfig(
-        priors_only=True if args.priors_only is None else bool(args.priors_only),
-        min_margin=0.03 if args.min_margin is None else float(args.min_margin),
-        min_sep_km=500.0 if args.min_sep_km is None else float(args.min_sep_km),
+        priors_only=calibrated.priors_only if args.priors_only is None
+        else bool(args.priors_only),
+        min_margin=calibrated.min_margin if args.min_margin is None
+        else float(args.min_margin),
+        min_sep_km=calibrated.min_sep_km if args.min_sep_km is None
+        else float(args.min_sep_km),
     )
 
 

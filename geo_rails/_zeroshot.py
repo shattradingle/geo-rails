@@ -109,7 +109,7 @@ def parse_scores(stdout: str, expected: int) -> tuple[float, ...]:
     return validate_scores(raw, expected)
 
 
-def _load_clip(model: str) -> tuple[Any, Any]:
+def load_clip(model: str) -> tuple[Any, Any]:
     """Load evaluate-only weights; only ever called inside the aidet venv."""
     from transformers import CLIPModel, CLIPProcessor
 
@@ -142,7 +142,7 @@ def worker_scores(cache: Any, payload: dict[str, Any]) -> dict[str, Any]:
     if not request.image.is_file():
         raise FileNotFoundError(f"image missing: {request.image}")
     loaded = cache.get(
-        f"zeroshot:{request.model}", lambda: _load_clip(request.model)
+        f"zeroshot:{request.model}", lambda: load_clip(request.model)
     )
     return {"scores": list(forward_scores(request, loaded))}
 

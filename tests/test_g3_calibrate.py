@@ -31,7 +31,19 @@ def _pair(tmp_path: Path, first, second) -> tuple:
 
 def test_override_allowed_for_far_unproven_pins_with_real_margin(tmp_path: Path) -> None:
     top, alt = _pair(tmp_path, RIGA, BERLIN)
-    assert _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.20, "h2": 0.30})
+    assert _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.20, "h2": 0.35})
+
+
+def test_calibrated_defaults_are_the_swept_winners() -> None:
+    assert _g3_calibrate.DEFAULT_PRIORS_ONLY is True
+    assert _g3_calibrate.DEFAULT_MIN_MARGIN == 0.10
+    assert _g3_calibrate.DEFAULT_MIN_SEP_KM == 0.0
+
+
+def test_calibrated_margin_bracket_at_a_real_distance(tmp_path: Path) -> None:
+    top, alt = _pair(tmp_path, VILNIUS, NEAR)  # 13 km: only the margin can refuse
+    assert not _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.30, "h2": 0.39})
+    assert _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.30, "h2": 0.41})
 
 
 def test_override_refused_when_margin_is_noise(tmp_path: Path) -> None:
@@ -41,11 +53,11 @@ def test_override_refused_when_margin_is_noise(tmp_path: Path) -> None:
         top, alt, {"h1": 0.30, "h2": 0.31}, min_margin=0.01)
 
 
-def test_override_refused_when_pins_are_too_close(tmp_path: Path) -> None:
+def test_separation_gate_survives_only_when_asked_for(tmp_path: Path) -> None:
     top, alt = _pair(tmp_path, VILNIUS, NEAR)
-    assert not _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.1, "h2": 0.9})
-    assert _g3_calibrate.allow_g3_override(
-        top, alt, {"h1": 0.1, "h2": 0.9}, min_sep_km=0.0)
+    assert not _g3_calibrate.allow_g3_override(
+        top, alt, {"h1": 0.1, "h2": 0.9}, min_sep_km=500.0)
+    assert _g3_calibrate.allow_g3_override(top, alt, {"h1": 0.1, "h2": 0.9})
 
 
 def test_priors_only_never_lets_g3_outrank_a_visual_match(tmp_path: Path) -> None:
@@ -90,7 +102,8 @@ def test_gated_scores_pass_through_when_the_swap_earns_it(tmp_path: Path) -> Non
 
 def test_gated_scores_return_empty_when_the_gate_refuses(tmp_path: Path) -> None:
     close = _board(tmp_path / "a", [("h1", VILNIUS, {}), ("h2", NEAR, {})])
-    assert _g3_calibrate.gated_g3_scores(close, {"h1": 0.1, "h2": 0.9}) == {}
+    assert _g3_calibrate.gated_g3_scores(
+        close, {"h1": 0.1, "h2": 0.9}, min_sep_km=500.0) == {}
     proven = _board(tmp_path / "b", [("h1", RIGA, {}), ("h2", BERLIN, {"vpr_sim": 0.8})])
     assert _g3_calibrate.gated_g3_scores(proven, {"h1": 0.1, "h2": 0.9}) == {}
 
@@ -148,3 +161,61 @@ def test_pick_with_gate_falls_back_to_the_deterministic_pin(tmp_path: Path) -> N
     loose = _g3_sweep.GateConfig(False, 0.0, 0.0)
     assert _g3_sweep.pick_with_gate(board, scores, strict).id == "h1"
     assert _g3_sweep.pick_with_gate(board, scores, loose).id == "h2"
+
+
+def _prior_board(tmp_path: Path, pins: list[tuple[str, tuple[float, float], dict]]) -> Board:
+    return _board(tmp_path, pins)
+
+
+def test_board_helper_scores_only_while_priors_hold_the_pin(tmp_path: Path) -> None:
+    # Equal shares: G3 only ever splits a tie the deterministic key already sees.
+    board = _board(tmp_path, [
+        ("p01", RIGA, {"probability_share": 0.4}),
+        ("p02", BERLIN, {"probability_share": 0.4}),
+    ])
+    seen: list[tuple[tuple[float, float], ...]] = []
+
+    def fake_scorer(_image, coords, *, timeout):
+        seen.append(tuple(coords))
+        return [0.10, 0.90]
+
+    scores = _g3_calibrate.g3_scores_for_board(
+        board, tmp_path / "query.jpg", scorer=fake_scorer)
+    assert scores == {"p01": 0.10, "p02": 0.90}
+    assert seen == [(RIGA, BERLIN)]
+    assert _pick(board, None, scores).id == "p02"
+
+
+def test_board_helper_never_scores_a_confirmed_or_thin_board(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def fake_scorer(_image, _coords, *, timeout):
+        calls.append("scored")
+        return [0.10, 0.90]
+
+    proven = _board(tmp_path / "a", [
+        ("p01", RIGA, {}), ("p02", BERLIN, {}), ("h1", VILNIUS, {"status": "confirmed"}),
+    ])
+    assert _g3_calibrate.g3_scores_for_board(
+        proven, tmp_path / "q.jpg", scorer=fake_scorer) == {}
+    thin = _board(tmp_path / "b", [("p01", RIGA, {}), ("h1", BERLIN, {})])
+    assert _g3_calibrate.g3_scores_for_board(
+        thin, tmp_path / "q.jpg", scorer=fake_scorer) == {}
+    assert calls == []
+
+
+def test_board_helper_survives_a_missing_scorer_or_bad_scores(tmp_path: Path) -> None:
+    board = _board(tmp_path, [("p01", RIGA, {}), ("p02", BERLIN, {})])
+
+    def raising_scorer(_image, _coords, *, timeout):
+        raise FileNotFoundError("image missing")
+
+    assert _g3_calibrate.g3_scores_for_board(
+        board, tmp_path / "q.jpg", scorer=raising_scorer) == {}
+    assert _g3_calibrate.g3_scores_for_board(
+        board, tmp_path / "q.jpg", scorer=lambda *a, **k: None) == {}
+    assert _g3_calibrate.g3_scores_for_board(
+        board, tmp_path / "q.jpg", scorer=lambda *a, **k: [0.9]) == {}
+    assert _g3_calibrate.g3_scores_for_board(
+        board, tmp_path / "q.jpg",
+        scorer=lambda *a, **k: [math.nan, 0.9]) == {}

@@ -210,6 +210,11 @@ def _op_streetclip_scores(payload: dict[str, Any]) -> dict[str, Any]:
     return worker_scores(_CACHE, payload)
 
 
+def _op_osv5m(payload: dict[str, Any]) -> dict[str, Any]:
+    from ._osv5m_prior import worker_scores
+    return worker_scores(_CACHE, payload)
+
+
 def _op_loftr(payload: dict[str, Any]) -> dict[str, Any]:
     from .match_loftr import worker_op
     return worker_op(_CACHE, payload)
@@ -221,6 +226,7 @@ HANDLERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "geoclip_score": partial(op_geoclip_score, _CACHE),
     "lightglue": _op_lightglue, "loftr": _op_loftr,
     "streetclip": _op_streetclip, "streetclip_scores": _op_streetclip_scores,
+    "osv5m_scores": _op_osv5m,
 }
 
 
