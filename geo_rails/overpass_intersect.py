@@ -15,6 +15,11 @@ from dataclasses import dataclass
 import requests
 
 from . import geo_math, overpass
+from ._overpass_excl import MAX_EXCLUSIONS, build_exclusion_ql
+from ._overpass_ql import TagExpression, TagPart, parse_expression
+
+__all__ = ["IntersectError", "SpatialHit", "TagExpression", "TagPart", "build_query",
+           "parse_expression", "query_spatial_intersection"]
 
 Fetch = Callable[[str, str, float], tuple[int, bytes, float]]
 
@@ -34,33 +39,6 @@ class IntersectError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class TagPart:
-    key: str
-    value: str | None
-
-    def ql(self, scope: str = "") -> str:
-        # Restrict base element scans to nodes/ways so huge multipolygon relations don't time out Overpass.
-        prefix = "nw" if scope else "nwr"
-        if self.value is None:
-            return f'{prefix}["{self.key}"]{scope}'
-        return f'{prefix}["{self.key}"="{self.value}"]{scope}'
-
-
-@dataclass(frozen=True)
-class TagExpression:
-    parts: tuple[TagPart, ...]
-
-    def ql(self) -> str:
-        return "".join(part.ql() for part in self.parts)
-
-    def union_ql(self, scope: str) -> str:
-        if len(self.parts) == 1:
-            return self.parts[0].ql(scope)
-        body = "".join(f"{part.ql(scope)};" for part in self.parts)
-        return f"({body})"
-
-
-@dataclass(frozen=True)
 class SpatialHit:
     lat: float
     lon: float
@@ -73,39 +51,11 @@ class SpatialHit:
                 "bearing_deg": self.bearing_deg, "tags": self.tags}
 
 
-def _safe(text: str, label: str) -> str:
-    if not text or '"' in text or "\\" in text:
-        raise ValueError(f"unsafe {label}: {text!r}")
-    return text
-
-
-def parse_expression(expression: str) -> TagExpression:
-    """Parse `k=v|v2|k2=v3`; bare alternatives inherit the previous key."""
-    if not isinstance(expression, str) or not expression.strip():
-        raise ValueError(f"empty feature expression: {expression!r}")
-    parts: list[TagPart] = []
-    current_key: str | None = None
-    for token in expression.split("|"):
-        token = token.strip()
-        if not token:
-            raise ValueError(f"empty alternative in {expression!r}")
-        if "=" in token:
-            key, value = token.split("=", 1)
-            key, value = _safe(key.strip(), "OSM key"), _safe(value.strip(), "value")
-            current_key = key
-            parts.append(TagPart(key, value))
-        elif current_key is not None:
-            parts.append(TagPart(current_key, _safe(token, "value")))
-        else:
-            current_key = _safe(token, "OSM key")
-            parts.append(TagPart(current_key, None))
-    return TagExpression(tuple(parts))
-
-
 def _validate(
     anchor_lat: float, anchor_lon: float, features: Sequence[str], within_m: float,
     min_km: float, max_km: float, bearing_deg: float | None,
-    bearing_tol_deg: float, limit: int,
+    bearing_tol_deg: float, limit: int, exclude: Sequence[str] = (),
+    exclude_m: float | None = None,
 ) -> None:
     geo_math._validate_latlon(anchor_lat, anchor_lon)
     if not 2 <= len(features) <= 3:
@@ -122,6 +72,10 @@ def _validate(
         raise ValueError(f"bearing_tol_deg out of range: {bearing_tol_deg}")
     if not 1 <= limit <= 200:
         raise ValueError(f"limit out of range: {limit}")
+    if len(exclude) > MAX_EXCLUSIONS:
+        raise ValueError(f"at most {MAX_EXCLUSIONS} exclusions allowed: got {len(exclude)}")
+    if exclude_m is not None and (not math.isfinite(exclude_m) or exclude_m <= 0.0):
+        raise ValueError(f"exclude_m must be positive: {exclude_m}")
 
 
 def _bbox_header(anchor_lat: float, anchor_lon: float, max_km: float) -> str:
@@ -141,6 +95,9 @@ def build_query(
     within_m: float,
     max_km: float,
     timeout: float,
+    *,
+    exclude: Sequence[str] = (),
+    exclude_m: float | None = None,
 ) -> str:
     """Chain around-filters so the output is only anchors near every feature."""
     expressions = [parse_expression(item) for item in features]
@@ -157,7 +114,14 @@ def build_query(
         name = names[index]
         lines.append(f"{expression.union_ql(f'(around.a:{within_m:.0f})')}->.{name};")
     checks = "".join(f"(around.{name}:{within_m:.0f})" for name in names[: len(expressions) - 1])
-    lines.append(f"nwr.a{checks};")
+    if exclude:
+        # Subtraction needs a named set, so the anchor set is materialised first.
+        radius = within_m if exclude_m is None else exclude_m
+        lines.append(f"nwr.a{checks}->.cand;")
+        lines.append(build_exclusion_ql(exclude, radius))
+        lines.append("nwr.cand;")
+    else:
+        lines.append(f"nwr.a{checks};")
     lines.append("out center 200;")
     return "".join(lines)
 
@@ -246,16 +210,23 @@ def query_spatial_intersection(
     bearing_tol_deg: float = 45.0,
     limit: int = 25,
     timeout: float = 25.0,
+    exclude: Sequence[str] = (),
+    exclude_m: float | None = None,
     *,
     fetch: Fetch | None = None,
     mirrors: Sequence[str] = MIRRORS,
 ) -> dict[str, object]:
-    """Intersect OSM features around an anchor and filter by annulus/bearing."""
+    """Intersect OSM features around an anchor and filter by annulus/bearing.
+
+    ``exclude`` subtracts contradicting features from the hit set before the
+    annulus/bearing filters ever see them.
+    """
     if not math.isfinite(timeout) or timeout <= 0.0:
         raise ValueError(f"timeout must be positive: {timeout}")
     _validate(anchor_lat, anchor_lon, features, within_m, min_km, max_km,
-              bearing_deg, bearing_tol_deg, limit)
-    query = build_query(anchor_lat, anchor_lon, features, within_m, max_km, timeout)
+              bearing_deg, bearing_tol_deg, limit, exclude, exclude_m)
+    query = build_query(anchor_lat, anchor_lon, features, within_m, max_km, timeout,
+                        exclude=exclude, exclude_m=exclude_m)
     candidates = _fetch_candidates(query, timeout, fetch or http_fetch, mirrors)
     hits = _filter_hits(anchor_lat, anchor_lon, candidates, min_km, max_km,
                         bearing_deg, bearing_tol_deg)

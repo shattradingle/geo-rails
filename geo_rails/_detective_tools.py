@@ -26,13 +26,13 @@ from ._detective_tools_base import (
 )
 from ._detective_tools_lookup import (
     run_crop,
-    run_meta_lookup,
     run_nominatim,
     run_ocr,
     run_prior,
     run_reverse,
     run_web_search,
 )
+from ._lookup_meta import run_meta_lookup
 
 __all__ = [
     "ERRORS", "ExcludeArgs", "FinishArgs", "HypothesisArgs", "ToolContext",

@@ -1,47 +1,26 @@
-#!/usr/bin/env python3
-"""Offline G3 rerank eval: does GeoCLIP coordinate scoring move the pin?
-
-Reads the blind-50 manifest plus the boards a recorded run left behind, scores
-every non-confirmed active candidate's coordinates against the query image with
-the GeoCLIP location encoder, and reports the deterministic gate's pin with and
-without those scores as a tie-breaker. Nothing here talks to the network.
-
-Needs torch, so run it in the aidet venv:
-
-    ~/.venvs/aidet/bin/python scripts/eval_g3_rerank.py --limit 50
-"""
-
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
-import math
-import os
 import sys
-import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+ROOT = Path(__file__).resolve().parents[1]
+
 if TYPE_CHECKING:
+    from geo_rails._g3_manifest import ManifestRow
+    from geo_rails._g3_sweep import GateConfig
     from geo_rails.board import Board, Candidate
 
-ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
 DEFAULT_RUNS = Path("/data/evals/blind_50/runs_50_v14b_hybrid")
 DEFAULT_WEIGHTS = Path.home() / ".cache/geo_rails/geoclip"
-UNDER_1KM_M, UNDER_25KM_M = 1000.0, 25_000.0
 
 Scorer = Callable[[Path, list[tuple[float, float]]], list[float]]
-
-
-@dataclass(frozen=True)
-class ManifestRow:
-    id: str
-    image: Path
-    gt_lat: float
-    gt_lon: float
 
 
 @dataclass(frozen=True)
@@ -58,52 +37,15 @@ class CaseResult:
         return self.baseline_pin != self.reranked_pin
 
 
-def _number(raw: object, key: str, where: str) -> float:
-    value = raw.get(key) if isinstance(raw, dict) else None
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise TypeError(f"{where}: {key} must be numeric")
-    if not math.isfinite(value):
-        raise ValueError(f"{where}: {key} must be finite")
-    return float(value)
-
-
-def _coord(value: float, low: float, high: float, key: str, where: str) -> float:
-    if not low <= value <= high:
-        raise ValueError(f"{where}: {key} out of range: {value}")
-    return value
-
-
-def load_manifest(path: Path) -> list[ManifestRow]:
-    """Parse the manifest at the boundary; a broken row is a loud error."""
-    if not path.is_file():
-        raise FileNotFoundError(f"manifest missing: {path}")
-    rows: list[ManifestRow] = []
-    for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        where = f"{path}:{lineno}"
-        try:
-            raw = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"{where}: {exc}") from exc
-        if not isinstance(raw, dict):
-            raise TypeError(f"{where}: row is not an object")
-        image, row_id = raw.get("image"), raw.get("id")
-        if not isinstance(image, str) or not image.strip():
-            raise ValueError(f"{where}: image must be non-blank text")
-        if not isinstance(row_id, str) or not row_id.strip():
-            raise ValueError(f"{where}: id must be non-blank text")
-        lat = _coord(_number(raw, "gt_lat", where), -90.0, 90.0, "gt_lat", where)
-        lon = _coord(_number(raw, "gt_lon", where), -180.0, 180.0, "gt_lon", where)
-        rows.append(ManifestRow(row_id.strip(), path.parent / image.strip(), lat, lon))
-    if not rows:
-        raise ValueError(f"{path}: manifest has no rows")
-    return rows
-
-
 def _ensure_root() -> None:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
+
+
+def _submodule(name: str) -> Any:
+    """Lazy package import: the eval must import before ROOT is on sys.path."""
+    _ensure_root()
+    return importlib.import_module(f"geo_rails.{name}")
 
 
 def load_board(runs: Path, case_id: str) -> Board:
@@ -144,50 +86,40 @@ def _distance(cand: Candidate | None, row: ManifestRow) -> float | None:
 
 
 def evaluate(row: ManifestRow, board: Board, scores: dict[str, float]) -> CaseResult:
-    """Baseline gate pick versus the same pick with G3 as an unconfirmed tie-break."""
+    """Baseline gate pick versus the same pick with raw G3 as a tie-break."""
     _ensure_root()
     from geo_rails._detective_gate import _pick
 
-    baseline = _pick(board, None)
-    reranked = _pick(board, None, scores)
+    return _case_result(row, scores, _pick(board, None), _pick(board, None, scores))
+
+
+def _case_result(
+    row: ManifestRow, scores: dict[str, float],
+    baseline: Candidate | None, challenger: Candidate | None,
+) -> CaseResult:
     return CaseResult(
         id=row.id,
         scores=scores,
         baseline_m=_distance(baseline, row),
-        reranked_m=_distance(reranked, row),
+        reranked_m=_distance(challenger, row),
         baseline_pin=None if baseline is None else baseline.id,
-        reranked_pin=None if reranked is None else reranked.id,
+        reranked_pin=None if challenger is None else challenger.id,
     )
 
 
-def _pct(count: int, total: int) -> float:
-    return round(100.0 * count / total, 2) if total else 0.0
+def _sweep_module() -> Any:
+    return _submodule("_g3_sweep")
 
 
-def summarise(distances: Sequence[float | None]) -> dict[str, object]:
-    located = sorted(value for value in distances if value is not None)
-    return {
-        "n": len(distances),
-        "located": len(located),
-        "median_m": round(located[len(located) // 2], 1) if located else None,
-        "under_1km_pct": _pct(sum(v <= UNDER_1KM_M for v in located), len(distances)),
-        "under_25km_pct": _pct(sum(v <= UNDER_25KM_M for v in located), len(distances)),
-    }
+def evaluate_gated(
+    row: ManifestRow, board: Board, scores: dict[str, float], config: GateConfig,
+) -> CaseResult:
+    """Same comparison with the configured priors/margin/separation gate on G3."""
+    _ensure_root()
+    from geo_rails._detective_gate import _pick
 
-
-def _atomic_json(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", delete=False
-    )
-    try:
-        with handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-        os.replace(handle.name, path)
-    except BaseException:
-        Path(handle.name).unlink(missing_ok=True)
-        raise
+    challenger = _sweep_module().pick_with_gate(board, scores, config)
+    return _case_result(row, scores, _pick(board, None), challenger)
 
 
 def geoclip_scorer(weights: Path) -> Scorer:
@@ -207,24 +139,39 @@ def geoclip_scorer(weights: Path) -> Scorer:
     return score
 
 
-def run(rows: Sequence[ManifestRow], runs: Path, scorer: Scorer) -> dict[str, Any]:
-    results: list[CaseResult] = []
-    skipped: list[str] = []
+def _scored_cases(
+    rows: Sequence[ManifestRow], runs: Path, scorer: Scorer,
+    skipped: list[str],
+) -> Iterator[tuple[ManifestRow, Board, dict[str, float]]]:
+    """One image encode per case; both the plain and the sweep pass reuse it."""
     for row in rows:
         board = load_board(runs, row.id)
         if not row.image.is_file():
             skipped.append(f"{row.id}: image missing: {row.image}")
             continue
-        scores = score_case(row.image, unconfirmed_active(board), scorer)
-        results.append(evaluate(row, board, scores))
+        yield row, board, score_case(row.image, unconfirmed_active(board), scorer)
+
+
+def run(
+    rows: Sequence[ManifestRow], runs: Path, scorer: Scorer,
+    config: GateConfig | None = None,
+) -> dict[str, Any]:
+    report_mod = _submodule("_g3_report")
+    results: list[CaseResult] = []
+    skipped: list[str] = []
+    for row, board, scores in _scored_cases(rows, runs, scorer, skipped):
+        if config is None:
+            results.append(evaluate(row, board, scores))
+        else:
+            results.append(evaluate_gated(row, board, scores, config))
     changed = [res for res in results if res.changed]
     return {
         "ok": True,
         "runs": str(runs),
         "cases": len(results),
         "skipped": skipped,
-        "baseline": summarise([res.baseline_m for res in results]),
-        "g3_reranked": summarise([res.reranked_m for res in results]),
+        "baseline": report_mod.summarise([res.baseline_m for res in results]),
+        "g3_reranked": report_mod.summarise([res.reranked_m for res in results]),
         "changed_pins": len(changed),
         "changed": [
             {"id": res.id, "from": res.baseline_pin, "to": res.reranked_pin,
@@ -241,20 +188,50 @@ def run(rows: Sequence[ManifestRow], runs: Path, scorer: Scorer) -> dict[str, An
     }
 
 
-def _print_report(report: dict[str, Any]) -> None:
-    base: dict[str, Any] = report["baseline"]
-    g3: dict[str, Any] = report["g3_reranked"]
-    skipped: list[Any] = report["skipped"]
-    changed: list[dict[str, Any]] = report["changed"]
-    print(f"cases={report['cases']} skipped={len(skipped)}")
-    print(f"baseline   median_m={base['median_m']} <1km={base['under_1km_pct']}% "
-          f"<25km={base['under_25km_pct']}%")
-    print(f"g3_reranked median_m={g3['median_m']} <1km={g3['under_1km_pct']}% "
-          f"<25km={g3['under_25km_pct']}%")
-    print(f"changed_pins={report['changed_pins']}")
-    for item in changed[:20]:
-        print(f"  {item['id']}: {item['from']} -> {item['to']} "
-              f"({item['baseline_m']}m -> {item['reranked_m']}m)")
+def run_sweep(
+    rows: Sequence[ManifestRow], runs: Path, scorer: Scorer,
+    configs: Sequence[GateConfig] | None = None,
+) -> dict[str, Any]:
+    """Score each case once, then tally every gate config against its pin."""
+    sweep = _sweep_module()
+    _ensure_root()
+    from geo_rails._detective_gate import _pick
+
+    grid = list(configs or sweep.sweep_configs())
+    tallies = {config: sweep.GateTally(config) for config in grid}
+    skipped: list[str] = []
+    cases = 0
+    for row, board, scores in _scored_cases(rows, runs, scorer, skipped):
+        cases += 1
+        baseline_m = _distance(_pick(board, None), row)
+        for config in grid:
+            gated = sweep.pick_with_gate(board, scores, config)
+            tallies[config].add(baseline_m, _distance(gated, row))
+    return {
+        "ok": True,
+        "runs": str(runs),
+        "cases": cases,
+        "skipped": skipped,
+        "grid": {"priors_only": list(sweep.PRIORS_ONLY_OPTIONS),
+                 "min_margin": list(sweep.MARGIN_OPTIONS),
+                 "min_sep_km": list(sweep.SEP_KM_OPTIONS)},
+        "sweep": [tally.to_dict() for tally in tallies.values()],
+        "rows": [tally.row() for tally in tallies.values()],
+        "header": sweep.GateTally(grid[0]).header(),
+    }
+
+
+def _gate_config(args: argparse.Namespace) -> GateConfig | None:
+    """None keeps the pre-gate raw-similarity behaviour the eval was written for."""
+    explicit = (args.priors_only is not None or args.min_margin is not None
+                or args.min_sep_km is not None)
+    if not explicit:
+        return None
+    return _sweep_module().GateConfig(
+        priors_only=True if args.priors_only is None else bool(args.priors_only),
+        min_margin=0.03 if args.min_margin is None else float(args.min_margin),
+        min_sep_km=500.0 if args.min_sep_km is None else float(args.min_sep_km),
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -265,21 +242,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, default=50)
     parser.add_argument("--ids", default=None)
     parser.add_argument("--out", default=None, help="write the full report here")
+    parser.add_argument("--priors-only", action=argparse.BooleanOptionalAction, default=None,
+                        help="gate: G3 may only break unproven-pin ties (default on when gating)")
+    parser.add_argument("--min-margin", type=float, default=None,
+                        help="gate: minimum G3 score gain needed to move the pin")
+    parser.add_argument("--min-sep-km", type=float, default=None,
+                        help="gate: minimum distance between the two competing pins")
+    parser.add_argument("--sweep", action="store_true",
+                        help="print the grid over (priors_only, min_margin, min_sep_km)")
     args = parser.parse_args(argv)
     if args.limit < 1:
         raise ValueError("--limit must be >= 1")
-    rows = load_manifest(Path(args.manifest).expanduser())
+    rows = _submodule("_g3_manifest").load_manifest(Path(args.manifest).expanduser())
     if args.ids:
         wanted = [piece.strip() for piece in args.ids.split(",") if piece.strip()]
         by_id = {row.id: row for row in rows}
         rows = [by_id[item] for item in wanted if item in by_id]
         if not rows:
             raise ValueError(f"--ids matched nothing: {args.ids}")
-    report = run(rows[: args.limit], Path(args.runs).expanduser(),
-                 geoclip_scorer(Path(args.weights).expanduser()))
+    runs, scorer = Path(args.runs).expanduser(), geoclip_scorer(
+        Path(args.weights).expanduser())
+    if args.sweep:
+        report = run_sweep(rows[: args.limit], runs, scorer)
+        if args.out:
+            _submodule("_g3_report").atomic_json(Path(args.out).expanduser(), report)
+        _submodule("_g3_report").print_sweep(report)
+        return 0
+    report = run(rows[: args.limit], runs, scorer, _gate_config(args))
     if args.out:
-        _atomic_json(Path(args.out).expanduser(), report)
-    _print_report(report)
+        _submodule("_g3_report").atomic_json(Path(args.out).expanduser(), report)
+    _submodule("_g3_report").print_report(report)
     if not args.out:
         print(json.dumps({k: report[k] for k in ("baseline", "g3_reranked", "changed")}))
     return 0

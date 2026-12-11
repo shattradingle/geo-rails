@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import requests
 from PIL import Image, ImageOps
 
 from . import ocr_anchor
+from ._crop_prep import prepare_reverse_image, rotate_pil, rotation_deg
 from ._detective_tools_base import (
     ToolContext,
     ToolError,
@@ -28,6 +30,7 @@ class CropArgs:
     box: tuple[float, float, float, float]
     label: str
     image: str
+    rotate_deg: int = 0
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,9 @@ class NominatimArgs:
     query: str
     countrycodes: str
     limit: int
+
+
+REVERSE_PREP_DIR = "reverse_prep"
 
 
 @dataclass(frozen=True)
@@ -63,14 +69,6 @@ class WebSearchArgs:
 
 
 @dataclass(frozen=True)
-class MetaLookupArgs:
-    category: str | None
-    keywords: str
-    countries: tuple[str, ...]
-    limit: int
-
-
-@dataclass(frozen=True)
 class NominatimHit:
     lat: float
     lon: float
@@ -88,7 +86,8 @@ def parse_crop(raw: dict[str, Any]) -> CropArgs:
     if x1 >= x2 or y1 >= y2:
         raise ValueError(f"crop box must be ordered: {values}")
     return CropArgs((x1, y1, x2, y2), _text(raw, "label", "crop"),
-                    _text(raw, "image", "query"))
+                    _text(raw, "image", "query"),
+                    rotation_deg(raw.get("rotate_deg", 0)))
 
 
 def parse_ocr(raw: dict[str, Any]) -> OcrArgs:
@@ -119,28 +118,12 @@ def parse_web_search(raw: dict[str, Any]) -> WebSearchArgs:
     return WebSearchArgs(query, _integer(raw, "max_results", lo=1, hi=20, default=8))
 
 
-def parse_meta_lookup(raw: dict[str, Any]) -> MetaLookupArgs:
-    category = raw.get("category")
-    if category is not None and not isinstance(category, str):
-        raise TypeError("category must be text or null")
-    keywords = raw.get("keywords", "")
-    if not isinstance(keywords, str):
-        raise TypeError("keywords must be text")
-    raw_countries = raw.get("countries", [])
-    if not isinstance(raw_countries, list) or not all(
-        isinstance(item, str) for item in raw_countries
-    ):
-        raise ValueError("countries must be a list of strings")
-    cat = category.strip() if category and category.strip() else None
-    return MetaLookupArgs(cat, keywords.strip(), tuple(raw_countries),
-                          _integer(raw, "limit", lo=1, hi=50, default=12))
-
-
 def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_crop(raw)
     source = resolve_image(args.image, ctx)
     with Image.open(source) as opened:
-        image = ImageOps.exif_transpose(opened).convert("RGB")
+        image = rotate_pil(ImageOps.exif_transpose(opened).convert("RGB"),
+                           args.rotate_deg)
     width, height = image.size
     box = normalize_crop_box(args.box, width, height)
     x1, y1, x2, y2 = box
@@ -158,6 +141,7 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     dest.parent.mkdir(parents=True, exist_ok=True)
     crop.save(dest, format="PNG")
     return ToolResult("crop", True, {"image": str(dest), "box": list(box),
+                                     "rotate_deg": args.rotate_deg,
                                      "size": [crop.width, crop.height]}, (str(dest),))
 
 
@@ -232,40 +216,62 @@ def run_ocr(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     return ToolResult("ocr", bool(lines), payload)
 
 
+def _cached_reverse(ctx: ToolContext, key: str, source: Path) -> ToolResult | None:
+    cached = ctx.reverse_cache.get(key)
+    if cached is None:
+        return None
+    return ToolResult("reverse", bool(cached.get("ok")), {
+        "image": str(source),
+        "results": cached.get("results", []),
+        "tags": cached.get("tags", []),
+        "engines": cached.get("engines", []),
+        "reused_cache": True,
+        "hint": "Reverse search already ran on this image; crop a specific sign, building, or landmark first.",
+    })
+
+
+def _lens_stage(
+    prepared: Path, ctx: ToolContext, serpapi: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """SerpAPI Lens is the paid fast rail; empty tuples mean it was unavailable."""
+    serp = serpapi.serpapi_lens_reverse(prepared, timeout=ctx.timeout)
+    if serp is None:
+        return [], [], []
+    engines = [{"engine": serp.engine, "status": serp.status,
+                "count": len(serp.hits), "detail": serp.detail}]
+    collected = [{"title": hit.title, "url": hit.url, "snippet": hit.snippet,
+                  "engine": serp.engine} for hit in serp.hits]
+    return engines, collected, list(serp.tags)
+
+
 def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_image(raw)
     source = resolve_image(args.image, ctx)
     cache_key = str(source.resolve())
-    cached = ctx.reverse_cache.get(cache_key)
+    cached = _cached_reverse(ctx, cache_key, source)
     if cached is not None:
-        return ToolResult("reverse", bool(cached.get("ok")), {
-            "image": str(source),
-            "results": cached.get("results", []),
-            "tags": cached.get("tags", []),
-            "engines": cached.get("engines", []),
-            "reused_cache": True,
-            "hint": "Reverse search already ran on this image; crop a specific sign, building, or landmark first.",
-        })
+        return cached
     from . import _reverse_engines, _reverse_serpapi, reverse
-    collected: list[dict[str, Any]] = []
-    engines: list[dict[str, Any]] = []
-    serp = _reverse_serpapi.serpapi_lens_reverse(source, timeout=ctx.timeout)
-    if serp is not None:
-        engines.append({"engine": serp.engine, "status": serp.status, "count": len(serp.hits), "detail": serp.detail})
-        for hit in serp.hits:
-            collected.append({"title": hit.title, "url": hit.url, "snippet": hit.snippet, "engine": serp.engine})
-        if collected:
-            hits = reverse.aggregate_hits(collected)
-            payload = {"image": str(source), "results": hits, "tags": list(serp.tags), "engines": engines}
-            ctx.reverse_cache[cache_key] = {"ok": True, **payload}
-            return ToolResult("reverse", True, payload)
-    for result in _reverse_engines.reverse_engines(source, timeout=ctx.timeout):
+    prepared = prepare_reverse_image(source, ctx.out_dir / REVERSE_PREP_DIR)
+    # Upscaled/masked bytes search differently, so they get their own cache slot
+    # while the plain-source key stays the one the intake worker writes.
+    prep_key = f"{cache_key}|{prepared.name}"
+    cached = _cached_reverse(ctx, prep_key, source)
+    if cached is not None:
+        return cached
+    engines, collected, tags = _lens_stage(prepared, ctx, _reverse_serpapi)
+    if collected:
+        payload = {"image": str(source), "tags": tags,
+                   "results": reverse.aggregate_hits(collected), "engines": engines}
+        ctx.reverse_cache[prep_key] = {"ok": True, **payload}
+        return ToolResult("reverse", True, payload)
+    for result in _reverse_engines.reverse_engines(prepared, timeout=ctx.timeout):
         engines.append({"engine": result.engine, "status": result.status, "count": len(result.hits), "detail": result.detail})
         for hit in result.hits:
             collected.append({"title": hit.title, "url": hit.url, "snippet": hit.snippet, "engine": result.engine})
     # Bing is the legacy Playwright rail; its failure must not discard direct hits.
     try:
-        bing = reverse.search("bing", source, ctx.out_dir / "reverse", timeout=ctx.timeout)
+        bing = reverse.search("bing", prepared, ctx.out_dir / "reverse", timeout=ctx.timeout)
     except (ImportError, reverse.ReverseError, OSError, RuntimeError) as exc:
         engines.append({"engine": "bing", "status": "error", "count": 0, "detail": str(exc)})
     else:
@@ -295,18 +301,6 @@ def run_web_search(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
             payload["auto_nominatim"] = resolved
             payload["hint"] = f"Auto-geocoded Wikimedia/Wikipedia place lead ({resolved[0]['candidate_id']}); run street + match on it now."
     return ToolResult("web_search", bool(payload.get("ok")), payload, error=payload.get("error"))
-
-
-def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
-    args = parse_meta_lookup(raw)
-    from . import meta_lookup
-    try:
-        payload = meta_lookup.lookup_meta(
-            category=args.category, keywords=args.keywords, countries=list(args.countries), limit=args.limit)
-    except ValueError:
-        payload = meta_lookup.lookup_meta(
-            category=None, keywords=args.keywords or (args.category or ""), countries=list(args.countries), limit=args.limit)
-    return ToolResult("meta_lookup", bool(payload.get("ok")), payload)
 
 
 MIN_PRIOR_SIDE, MAX_PRIOR_ASPECT = 160, 2.5
