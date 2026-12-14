@@ -1,0 +1,171 @@
+"""Targeted regression tests for scripts/eval_blind.py honest scorecard semantics."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from geo_rails.geo_math import step_along_bearing
+from geo_rails.lab_score import precision_ok
+from scripts import eval_blind
+
+
+def _row(rid: str, tags: tuple[str, ...] = ("urban_eu", "urban")) -> eval_blind.ManifestRow:
+    return eval_blind.ManifestRow(rid, f"{rid}.jpg", 51.5, -0.1, tags, "panoramax/cc0")
+
+
+def _pred_at(
+    rid: str,
+    distance_m: float | None,
+    tier: str,
+    *,
+    steps: int = 4,
+    cost_usd: float = 0.01,
+) -> eval_blind.Prediction:
+    if distance_m is None:
+        return eval_blind.Prediction(rid, None, None, tier, steps=steps, cost_usd=cost_usd)
+    lat, lon = step_along_bearing(51.5, -0.1, 90.0, distance_m)
+    return eval_blind.Prediction(rid, lat, lon, tier, steps=steps, cost_usd=cost_usd)
+
+
+def test_abstain_with_close_fallback_coords_is_never_counted_as_usable() -> None:
+    rows = [_row("a01")]
+    preds = [_pred_at("a01", 10.0, "ABSTAIN")]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["n"] == 1
+    assert metrics["raw_coord_count"] == 1
+    assert metrics["usable_count"] == 0
+    assert metrics["usable_pct"] == 0.0
+    assert metrics["located"] == 0
+    assert metrics["abstain_count"] == 1
+    assert metrics["abstain_pct"] == 100.0
+    assert metrics["abstain_with_coords_count"] == 1
+    assert metrics["under_100m_count"] == 0
+    assert metrics["under_1km_count"] == 0
+    assert metrics["under_25km_count"] == 0
+    assert metrics["under_100m_pct"] == 0.0
+    assert metrics["under_1km_pct"] == 0.0
+    assert metrics["under_25km_pct"] == 0.0
+    assert metrics["median_m"] is None
+
+
+def test_zero_confirmed_reports_undefined_precision_not_zero() -> None:
+    rows = [_row("r01"), _row("r02")]
+    preds = [_pred_at("r01", 80.0, "RING"), _pred_at("r02", 50.0, "ABSTAIN")]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["confirmed_count"] == 0
+    assert metrics["confirmed_within_250m_count"] == 0
+    assert metrics["false_confirmed_count"] == 0
+    assert metrics["confirmed_pct"] == 0.0
+    assert metrics["confirmed_precision_pct"] is None
+    assert metrics["false_confirmed_pct"] is None
+    assert metrics["precision_ok"] is True
+    assert precision_ok(metrics) is True
+
+
+def test_mixed_tiers_separate_raw_usable_abstain_error_and_confirmed() -> None:
+    rows = [
+        _row("m01", ("urban_eu", "urban")),
+        _row("m02", ("urban_eu", "urban")),
+        _row("m03", ("urban_eu", "urban")),
+        _row("m04", ("rural_baltic", "rural")),
+        _row("m05", ("rural_baltic", "rural")),
+    ]
+    preds = [
+        _pred_at("m01", 40.0, "CONFIRMED"),     # usable, <=100m, true confirmed (<=250m)
+        _pred_at("m02", 400.0, "CONFIRMED"),    # usable, <=1km, false confirmed (>250m)
+        _pred_at("m03", 5000.0, "RING"),        # usable, <=25km
+        _pred_at("m04", 15.0, "ABSTAIN"),       # fallback coords, NOT usable
+        _pred_at("m05", 25.0, "ERROR"),         # error coords, NOT usable
+    ]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["n"] == 5
+    assert metrics["raw_coord_count"] == 5
+    assert metrics["usable_count"] == 3
+    assert metrics["located"] == 3
+    assert metrics["usable_pct"] == 60.0
+    assert metrics["ring_count"] == 1
+    assert metrics["abstain_count"] == 1
+    assert metrics["abstain_with_coords_count"] == 1
+    assert metrics["error_count"] == 1
+    assert metrics["confirmed_count"] == 2
+    assert metrics["confirmed_within_250m_count"] == 1
+    assert metrics["false_confirmed_count"] == 1
+    assert metrics["confirmed_pct"] == 40.0
+    assert metrics["confirmed_precision_pct"] == 50.0
+    assert metrics["false_confirmed_pct"] == 50.0
+    assert metrics["under_100m_count"] == 1
+    assert metrics["under_1km_count"] == 2
+    assert metrics["under_25km_count"] == 3
+    assert metrics["under_100m_pct"] == 20.0
+    assert metrics["under_1km_pct"] == 40.0
+    assert metrics["under_25km_pct"] == 60.0
+    assert metrics["median_m"] == pytest.approx(400.0, abs=2.0)
+
+    rural = metrics["per_tag"]["rural"]
+    assert rural["usable_count"] == 0
+    assert rural["raw_coord_count"] == 2
+    assert rural["abstain_with_coords_count"] == 1
+    assert rural["confirmed_precision_pct"] is None
+
+
+def test_confirmed_without_coords_counts_as_false_confirmation() -> None:
+    rows = [_row("c01")]
+    preds = [_pred_at("c01", None, "CONFIRMED")]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["usable_count"] == 0
+    assert metrics["raw_coord_count"] == 0
+    assert metrics["confirmed_count"] == 1
+    assert metrics["confirmed_within_250m_count"] == 0
+    assert metrics["false_confirmed_count"] == 1
+    assert metrics["confirmed_precision_pct"] == 0.0
+    assert metrics["false_confirmed_pct"] == 100.0
+    assert metrics["precision_ok"] is False
+
+
+def test_offline_rescore_cli_and_unknown_id_validation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text(
+        "\n".join(
+            [
+                json.dumps({"id": "x01", "image": "x01.jpg", "gt_lat": 51.5, "gt_lon": -0.1, "tags": ["urban_eu"]}),
+                json.dumps({"id": "x02", "image": "x02.jpg", "gt_lat": 51.5, "gt_lon": -0.1, "tags": ["rural_baltic"]}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    lat_hit, lon_hit = step_along_bearing(51.5, -0.1, 90.0, 20.0)
+    report = tmp_path / "report.json"
+    report.write_text(
+        json.dumps(
+            {
+                "predictions": [
+                    {"id": "x01", "lat": lat_hit, "lon": lon_hit, "tier": "ABSTAIN", "steps": 3, "cost_usd": 0.02},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert eval_blind.main(["--manifest", str(manifest), "--rescore", str(report)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["scored_rows"] == 1
+    assert payload["metrics"]["raw_coord_count"] == 1
+    assert payload["metrics"]["usable_count"] == 0
+    assert payload["metrics"]["abstain_with_coords_count"] == 1
+    assert payload["metrics"]["confirmed_precision_pct"] is None
+
+    bad_report = tmp_path / "bad_report.json"
+    bad_report.write_text(json.dumps({"predictions": [{"id": "missing_99", "lat": 0.0, "lon": 0.0, "tier": "RING"}]}), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing_99"):
+        eval_blind.rescore_report(manifest, bad_report)

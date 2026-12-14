@@ -29,6 +29,7 @@ def _download(url: str, work: Path, timeout: float) -> Path:
 DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
 SEED = Path(__file__).with_name("blind_50_seed.jsonl")
 STRATA = ("urban_eu", "rural_baltic", "americas", "asia_oceania", "night_offroad")
+USABLE_TIERS = frozenset({"CONFIRMED", "RING"})
 
 
 @dataclass(frozen=True)
@@ -124,34 +125,85 @@ def validate_strata(rows: list[ManifestRow]) -> None:
 def _pct(count: int, total: int) -> float:
     return round(100.0 * count / total, 2) if total else 0.0
 
+def _has_coords(pred: Prediction | None) -> bool:
+    return (
+        pred is not None
+        and pred.lat is not None
+        and pred.lon is not None
+        and math.isfinite(pred.lat)
+        and math.isfinite(pred.lon)
+    )
+
+def _is_usable(pred: Prediction | None) -> bool:
+    return _has_coords(pred) and pred is not None and pred.tier in USABLE_TIERS
+
 def _distance_m(row: ManifestRow, pred: Prediction | None) -> float:
     from geo_rails.geo_math import distance_m
-    return math.inf if (pred is None or pred.lat is None or pred.lon is None) else distance_m(row.gt_lat, row.gt_lon, pred.lat, pred.lon)
+    if not _is_usable(pred) or pred is None or pred.lat is None or pred.lon is None:
+        return math.inf
+    return distance_m(row.gt_lat, row.gt_lon, pred.lat, pred.lon)
+
+
+def _tier_counts(pairs: list[tuple[ManifestRow, Prediction | None]], distances: list[float]) -> dict[str, int]:
+    raw_coords = ring = abstain = abstain_with_coords = errors = confirmed = false = 0
+    for (_row, pred), distance in zip(pairs, distances, strict=True):
+        if pred is None:
+            continue
+        has_coord = _has_coords(pred)
+        raw_coords += int(has_coord)
+        if pred.tier == "CONFIRMED":
+            confirmed += 1
+            false += int(distance > 250.0)
+        elif pred.tier == "RING":
+            ring += int(has_coord)
+        elif pred.tier == "ABSTAIN":
+            abstain += 1
+            abstain_with_coords += int(has_coord)
+        else:
+            errors += 1
+    return {
+        "raw_coord_count": raw_coords,
+        "ring_count": ring,
+        "abstain_count": abstain,
+        "abstain_with_coords_count": abstain_with_coords,
+        "error_count": errors,
+        "confirmed_count": confirmed,
+        "confirmed_within_250m_count": confirmed - false,
+        "false_confirmed_count": false,
+    }
 
 
 def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
     from geo_rails.lab_score import precision_ok, rainbolt_index
 
+    n = len(pairs)
     distances = [_distance_m(row, pred) for row, pred in pairs]
-    located = [value for value in distances if math.isfinite(value)]
-    confirmed = false = 0
-    for (_row, pred), distance in zip(pairs, distances, strict=True):
-        if pred is None or pred.tier != "CONFIRMED":
-            continue
-        confirmed += 1
-        if distance > 250.0:
-            false += 1
+    usable = [value for value in distances if math.isfinite(value)]
+    counts = _tier_counts(pairs, distances)
+    confirmed = counts["confirmed_count"]
+    false = counts["false_confirmed_count"]
+    u100 = sum(value <= 100.0 for value in distances)
+    u1k = sum(value <= 1000.0 for value in distances)
+    u25k = sum(value <= 25_000.0 for value in distances)
     steps = [pred.steps for _row, pred in pairs if pred is not None]
     costs = [pred.cost_usd for _row, pred in pairs if pred is not None]
-    out = {
-        "n": len(pairs), "located": len(located),
-        "median_m": round(sorted(located)[len(located) // 2], 1) if located else None,
-        "under_100m_pct": _pct(sum(value <= 100.0 for value in distances), len(pairs)),
-        "under_1km_pct": _pct(sum(value <= 1000.0 for value in distances), len(pairs)),
-        "under_25km_pct": _pct(sum(value <= 25_000.0 for value in distances), len(pairs)),
-        "confirmed_pct": _pct(confirmed, len(pairs)),
-        "false_confirmed_pct": _pct(false, confirmed),
-        "confirmed_precision_pct": _pct(confirmed - false, confirmed),
+    out: dict[str, Any] = {
+        "n": n,
+        "located": len(usable),
+        "usable_count": len(usable),
+        "usable_pct": _pct(len(usable), n),
+        **counts,
+        "abstain_pct": _pct(counts["abstain_count"], n),
+        "median_m": round(sorted(usable)[len(usable) // 2], 1) if usable else None,
+        "under_100m_count": u100,
+        "under_1km_count": u1k,
+        "under_25km_count": u25k,
+        "under_100m_pct": _pct(u100, n),
+        "under_1km_pct": _pct(u1k, n),
+        "under_25km_pct": _pct(u25k, n),
+        "confirmed_pct": _pct(confirmed, n),
+        "false_confirmed_pct": _pct(false, confirmed) if confirmed else None,
+        "confirmed_precision_pct": _pct(confirmed - false, confirmed) if confirmed else None,
         "mean_steps": round(sum(steps) / len(steps), 2) if steps else 0.0,
         "mean_cost_usd": round(sum(costs) / len(costs), 6) if costs else 0.0,
     }
@@ -181,11 +233,24 @@ def _fixture_checks() -> tuple[list[dict], dict]:
         rows.append(ManifestRow(f"f{index}", "x", 0.0, 0.0, ("urban_eu",)))
         preds.append(Prediction(f"f{index}", lat, lon, tier))
     metrics = evaluate(rows, preds)
-    def _metric_row(key: str, val: float) -> dict:
-        return {"name": f"metric:{key}", "ok": metrics[key] == val}
-    expected = {"under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
-                "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0}
-    return [_metric_row(k, v) for k, v in expected.items()] + [{"name": "pct:empty", "ok": _pct(0, 0) == 0.0}], metrics
+    abstain_lat, abstain_lon = step_along_bearing(0.0, 0.0, 90.0, 10.0)
+    abstain_only = evaluate(
+        [ManifestRow("a0", "x", 0.0, 0.0, ("urban_eu",))],
+        [Prediction("a0", abstain_lat, abstain_lon, "ABSTAIN")],
+    )
+    expected = {
+        "located": 3, "usable_count": 3, "raw_coord_count": 4,
+        "abstain_count": 1, "abstain_with_coords_count": 1,
+        "under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
+        "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0,
+    }
+    checks = [{"name": f"metric:{k}", "ok": metrics[k] == v} for k, v in expected.items()]
+    checks.extend([
+        {"name": "abstain:not_usable", "ok": abstain_only["usable_count"] == 0 and abstain_only["raw_coord_count"] == 1 and abstain_only["under_100m_pct"] == 0.0},
+        {"name": "precision:zero_confirmed_none", "ok": abstain_only["confirmed_count"] == 0 and abstain_only["confirmed_precision_pct"] is None and abstain_only["false_confirmed_pct"] is None},
+        {"name": "pct:empty", "ok": _pct(0, 0) == 0.0},
+    ])
+    return checks, metrics
 
 def _sample_predictions(rows: list[ManifestRow]) -> list[Prediction]:
     offsets = (40.0, 650.0, 3000.0, 28_000.0)
@@ -292,11 +357,53 @@ def run_live(rows: list[ManifestRow], manifest: Path, limit: int, opts: LiveOpti
     preds = [_run_one(r, manifest, opts) for r in chosen]
     return BenchResult(evaluate(chosen, preds), preds)
 
+def load_report_predictions(path: str | Path) -> list[Prediction]:
+    target = Path(path).expanduser()
+    if not target.is_file():
+        raise FileNotFoundError(f"saved report missing: {target}")
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    raw_preds = payload.get("predictions") if isinstance(payload, dict) else None
+    if not isinstance(raw_preds, list) or not raw_preds:
+        raise ValueError(f"{target}: report must contain a non-empty predictions list")
+    preds: list[Prediction] = []
+    for index, item in enumerate(raw_preds):
+        if not isinstance(item, dict):
+            raise TypeError(f"{target}: prediction[{index}] must be an object")
+        pid = _text(item, "id", f"{target}:prediction[{index}]")
+        steps = item.get("steps")
+        preds.append(Prediction(
+            pid, _num(item.get("lat")), _num(item.get("lon")),
+            str(item.get("tier") or "ABSTAIN"),
+            int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
+            _num(item.get("cost_usd")) or 0.0,
+            str(item.get("error") or ""),
+        ))
+    return preds
+
+
+def rescore_report(manifest_path: str | Path, report_path: str | Path) -> dict:
+    rows = load_manifest(manifest_path)
+    preds = load_report_predictions(report_path)
+    by_id = {row.id: row for row in rows}
+    pred_ids = list(dict.fromkeys(pred.id for pred in preds))
+    if missing := [pid for pid in pred_ids if pid not in by_id]:
+        raise ValueError(f"report predictions missing from manifest: {', '.join(missing)}")
+    selected = [by_id[pid] for pid in pred_ids]
+    return {
+        "ok": True,
+        "manifest": str(Path(manifest_path).expanduser()),
+        "report": str(Path(report_path).expanduser()),
+        "scored_rows": len(selected),
+        "metrics": evaluate(selected, preds),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for flag, kw in (
         ("--manifest", {"default": str(DEFAULT_MANIFEST)}), ("--seed", {"default": str(SEED)}),
         ("--dry-run", {"action": "store_true"}), ("--build-manifest", {"action": "store_true"}),
+        ("--rescore", {"default": None}),
         ("--live", {"action": "store_true"}), ("--limit", {"type": int, "default": 50}),
         ("--ids", {"default": None}), ("--model", {"default": None}),
         ("--max-steps", {"type": int, "default": 15}), ("--timeout", {"type": float, "default": 60.0}),
@@ -311,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
         result = build_manifest(args.seed, args.manifest)
     elif args.dry_run:
         result = dry_run(args.manifest)
+    elif args.rescore:
+        result = rescore_report(args.manifest, args.rescore)
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")
