@@ -305,3 +305,83 @@ def test_cli_live_refuses_without_confirm_and_budget(tmp_path: Path) -> None:
     blind, _ = _make_dev_fixture(tmp_path)
     assert run_ablation.main(["--inputs", str(blind), "--live"]) == 2
     assert run_ablation.main(["--inputs", str(blind), "--live", "--confirm-live"]) == 2
+
+
+def test_strict_routing_blocks_hardcoded_free_fallbacks(tmp_path: Path) -> None:
+    blind, _ = _make_dev_fixture(tmp_path)
+    settings = _fake_settings()
+    configs = run_ablation.build_configs(
+        selected=("C3",), model_role="vision", free_first=True,
+        escalate_role="vision-high", strict_routing=True,
+    )
+    pre = run_ablation.run_preflight(blind, configs, max_provider_calls=10, settings=settings)
+    c3_chain = pre["resolved_chains"]["C3"]
+    assert c3_chain["base"]["chain"] == ["mock/base"]
+    assert c3_chain["escalate"]["chain"] == ["mock/high"]
+
+
+def test_partial_budget_run_is_marked_incomplete_and_resume_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    blind, _ = _make_dev_fixture(tmp_path)
+    _patch_heavy_rails(monkeypatch, [])
+
+    def _finish_in_two(cfg: run_ablation.AblationConfig, row: run_ablation.BlindInput) -> Any:
+        step = {"n": 0}
+
+        def _fn(messages: Any, timeout: float = 60.0) -> dict[str, Any]:
+            idx = step["n"]
+            step["n"] += 1
+            if idx == 0:
+                body = json.dumps({"thought": "p", "action": "add_hypothesis", "args": {"lat": 1.0, "lon": 1.0, "label": "x", "evidence": "y"}})
+            else:
+                body = json.dumps({"thought": "d", "action": "finish", "args": {"candidate_id": "h01", "proposed_tier": "RING", "summary": "ok"}})
+            return {"choices": [{"message": {"content": body}}], "usage": {"prompt_tokens": 10, "completion_tokens": 10}}
+
+        return _fn
+
+    configs = run_ablation.build_configs(selected=("C0",), max_steps=4, free_first=False, strict_routing=True)
+    out_dir = tmp_path / "resume_out"
+
+    # Batch 1: 3 calls allows d01 (2 calls) to finish, d02 hits budget on call 2 (mid-item failure).
+    partial = run_ablation.run_ablation(
+        blind, out_dir, configs,
+        max_provider_calls=3,
+        settings=_fake_settings(),
+        llm_factory=_finish_in_two,
+    )
+    assert partial["ok"] is False
+    assert partial["complete"] is False
+    assert partial["configs"]["C0"]["complete"] is False
+    assert "budget_exhausted_items(1)" in partial["configs"]["C0"]["incomplete_reasons"]
+    d02_saved = json.loads((out_dir / "C0" / "items" / "d02" / "investigate.json").read_text())
+    assert d02_saved["budget_exhausted"] is True
+
+    # Batch 2: --resume skips completed d01 (0 calls), re-runs failed d02 (2 calls), completes cleanly.
+    calls_on_resume: list[str] = []
+
+    def _counting_finish(cfg: run_ablation.AblationConfig, row: run_ablation.BlindInput) -> Any:
+        calls_on_resume.append(row.id)
+        return _finish_in_two(cfg, row)
+
+    resumed = run_ablation.run_ablation(
+        blind, out_dir, configs,
+        max_provider_calls=4,
+        resume=True,
+        settings=_fake_settings(),
+        llm_factory=_counting_finish,
+    )
+    assert calls_on_resume == ["d02"]
+    assert resumed["ok"] is True
+    assert resumed["complete"] is True
+    assert resumed["configs"]["C0"]["complete"] is True
+    assert resumed["configs"]["C0"]["incomplete_reasons"] == []
+    assert resumed["budget"]["calls_used"] == 2
+
+    # Mismatched config on --resume must fail loudly.
+    bad_configs = run_ablation.build_configs(selected=("C0",), max_steps=6, free_first=False, strict_routing=True)
+    with pytest.raises(ValueError, match="resume mismatch on config C0"):
+        run_ablation.run_ablation(
+            blind, out_dir, bad_configs,
+            max_provider_calls=4, resume=True, settings=_fake_settings(), llm_factory=_finish_in_two,
+        )

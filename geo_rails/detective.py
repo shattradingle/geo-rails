@@ -260,7 +260,8 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
                 allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | None = None,
                 auto_reverse: bool = True,
                 g3_tiebreak: bool = True,
-                call_budget: CallBudget | None = None) -> dict[str, Any]:
+                call_budget: CallBudget | None = None,
+                strict_routing: bool = False) -> dict[str, Any]:
     """Run the bounded loop, optional close-in spot snap, then deterministic proof gate."""
     t0 = time.perf_counter()
     if not 1 <= max_steps <= 60:
@@ -273,7 +274,8 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     media = prepare_media(media_path, root)
     board = Board(root / "board.json")
     session = LlmSession(settings or _load_settings(llm_fn), model_role,
-                         free_first, llm_fn=llm_fn, call_budget=call_budget)
+                         free_first, llm_fn=llm_fn, call_budget=call_budget,
+                         strict_routing=strict_routing)
     ctx = ToolContext(Path(media.query_image), root, board,
                       image_size=(media.width, media.height),
                       allowed_tools=tools_allow,

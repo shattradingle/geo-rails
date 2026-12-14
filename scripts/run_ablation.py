@@ -66,6 +66,7 @@ class AblationConfig:
     free_first: bool
     escalate_role: str | None
     escalate_step: int
+    strict_routing: bool = True
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,7 @@ def build_configs(
     escalate_role: str = "vision-high",
     escalate_step: int = 6,
     allow_paid_reverse: bool = False,
+    strict_routing: bool = True,
 ) -> list[AblationConfig]:
     c2_tools = tuple(sorted(ALL_TOOLS if allow_paid_reverse else (ALL_TOOLS - {"reverse"})))
     catalog = {
@@ -210,6 +212,7 @@ def build_configs(
             free_first=free_first,
             escalate_role=None,
             escalate_step=escalate_step,
+            strict_routing=strict_routing,
         ),
         "C1": AblationConfig(
             config_id="C1",
@@ -224,6 +227,7 @@ def build_configs(
             free_first=free_first,
             escalate_role=None,
             escalate_step=escalate_step,
+            strict_routing=strict_routing,
         ),
         "C2": AblationConfig(
             config_id="C2",
@@ -238,6 +242,7 @@ def build_configs(
             free_first=free_first,
             escalate_role=None,
             escalate_step=escalate_step,
+            strict_routing=strict_routing,
         ),
         "C3": AblationConfig(
             config_id="C3",
@@ -252,6 +257,7 @@ def build_configs(
             free_first=free_first,
             escalate_role=escalate_role,
             escalate_step=escalate_step,
+            strict_routing=strict_routing,
         ),
     }
     ordered: list[AblationConfig] = []
@@ -288,8 +294,10 @@ def _offline_dry_settings(model_role: str, escalate_role: str) -> LlmSettings:
     return LlmSettings({"freellmapi": free_prov, "dryrun": dry_prov}, roles, Path("<dry-run>"))
 
 
-def _chain_summary(settings: LlmSettings, role: str, free_first: bool) -> dict[str, Any]:
-    chain = resolve_chain(settings, role, free_first)
+def _chain_summary(
+    settings: LlmSettings, role: str, free_first: bool, *, strict: bool = False,
+) -> dict[str, Any]:
+    chain = resolve_chain(settings, role, free_first, strict=strict)
     free_models: list[str] = []
     paid_models: list[dict[str, Any]] = []
     for mid in chain:
@@ -336,9 +344,13 @@ def run_preflight(
     warnings: list[str] = []
     any_paid = False
     for cfg in configs:
-        base_c = _chain_summary(llm_settings, cfg.model_role, cfg.free_first)
+        base_c = _chain_summary(
+            llm_settings, cfg.model_role, cfg.free_first, strict=cfg.strict_routing,
+        )
         esc_c = (
-            _chain_summary(llm_settings, cfg.escalate_role, False)
+            _chain_summary(
+                llm_settings, cfg.escalate_role, False, strict=cfg.strict_routing,
+            )
             if cfg.escalate_role else None
         )
         if base_c["paid_models"] or (esc_c and esc_c["paid_models"]):
@@ -463,6 +475,58 @@ def _summarize_records(records: list[PredictionRecord], total_s: float) -> dict[
     }
 
 
+def _load_completed_payload(saved: Path) -> dict[str, Any] | None:
+    if not saved.is_file():
+        return None
+    try:
+        payload = json.loads(saved.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if str(payload.get("error") or "").strip():
+        return None
+    if bool(payload.get("budget_exhausted", False)):
+        return None
+    if payload.get("tier") not in {"CONFIRMED", "RING", "ABSTAIN"}:
+        return None
+    return payload
+
+
+def _validate_resume_doc(
+    pred_path: Path, cfg: AblationConfig, preflight: dict[str, Any],
+) -> None:
+    if not pred_path.is_file():
+        return
+    try:
+        prior = json.loads(pred_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot resume corrupt predictions file {pred_path}: {exc}") from exc
+    if not isinstance(prior, dict):
+        raise ValueError(f"cannot resume non-object predictions file {pred_path}")
+    if prior.get("inputs_sha256") != preflight["inputs_sha256"]:
+        raise ValueError(f"resume mismatch on inputs_sha256 in {pred_path}")
+    prior_roles = prior.get("roles_sha256")
+    curr_roles = preflight["roles_sha256"]
+    if prior_roles != "in-memory" and curr_roles != "in-memory" and prior_roles != curr_roles:
+        raise ValueError(f"resume mismatch on roles_sha256 in {pred_path}")
+    if prior.get("config") != json.loads(json.dumps(asdict(cfg))):
+        raise ValueError(f"resume mismatch on config {cfg.config_id} in {pred_path}")
+
+
+def _incomplete_reasons(stats: dict[str, Any], expected_n: int) -> list[str]:
+    reasons: list[str] = []
+    if stats["n"] != expected_n:
+        reasons.append(f"count_mismatch({stats['n']}/{expected_n})")
+    if stats["budget_exhausted_items"] > 0:
+        reasons.append(f"budget_exhausted_items({stats['budget_exhausted_items']})")
+    if stats["early_failures"] > 0:
+        reasons.append(f"early_failures({stats['early_failures']})")
+    if stats["tier_counts"]["ERROR"] > 0:
+        reasons.append(f"error_items({stats['tier_counts']['ERROR']})")
+    return reasons
+
+
 def run_ablation(
     inputs_path: str | Path,
     out_dir: str | Path,
@@ -502,15 +566,19 @@ def run_ablation(
     for cfg in configs:
         cfg_root = out_root / cfg.config_id
         cfg_root.mkdir(parents=True, exist_ok=True)
+        pred_path = cfg_root / "predictions.json"
+        if resume:
+            _validate_resume_doc(pred_path, cfg, preflight)
         cfg_t0 = time.perf_counter()
         records: list[PredictionRecord] = []
         for row in rows:
             item_dir = cfg_root / "items" / row.id
             saved = item_dir / "investigate.json"
-            if resume and saved.is_file():
-                payload = json.loads(saved.read_text(encoding="utf-8"))
-                records.append(_record_from_payload(row.id, payload, 0.0))
-                continue
+            if resume:
+                payload = _load_completed_payload(saved)
+                if payload is not None:
+                    records.append(_record_from_payload(row.id, payload, 0.0))
+                    continue
             if budget.exhausted:
                 reason = budget.exhausted_reason or "provider call budget exhausted"
                 records.append(PredictionRecord(
@@ -544,6 +612,7 @@ def run_ablation(
                     auto_reverse=cfg.auto_reverse,
                     g3_tiebreak=cfg.g3_tiebreak,
                     call_budget=budget,
+                    strict_routing=cfg.strict_routing,
                 )
                 records.append(_record_from_payload(row.id, payload, time.perf_counter() - item_t0))
             except (OSError, ValueError, TypeError, RuntimeError, TimeoutError) as exc:
@@ -556,9 +625,13 @@ def run_ablation(
                 ))
         cfg_elapsed = time.perf_counter() - cfg_t0
         cfg_stats = _summarize_records(records, cfg_elapsed)
+        reasons = _incomplete_reasons(cfg_stats, len(rows))
+        cfg_complete = not reasons
         pred_doc = {
             "schema_version": 1,
             "mode": "dry_run" if dry_run else "live",
+            "complete": cfg_complete,
+            "incomplete_reasons": reasons,
             "config": asdict(cfg),
             "resolved_chain": preflight["resolved_chains"][cfg.config_id],
             "git_commit": preflight["git_commit"],
@@ -572,15 +645,21 @@ def run_ablation(
             "stats": cfg_stats,
             "predictions": [asdict(r) for r in records],
         }
-        pred_path = cfg_root / "predictions.json"
         _atomic_text(pred_path, json.dumps(pred_doc, indent=2, sort_keys=True) + "\n")
         config_summaries[cfg.config_id] = {
             "predictions_path": str(pred_path),
+            "complete": cfg_complete,
+            "incomplete_reasons": reasons,
             "stats": cfg_stats,
         }
 
+    all_complete = (
+        all(entry["complete"] for entry in config_summaries.values())
+        and not budget.exhausted
+    )
     summary = {
-        "ok": True,
+        "ok": all_complete,
+        "complete": all_complete,
         "mode": "dry_run" if dry_run else "live",
         "cold_start_s": cold_start_s,
         "total_elapsed_s": round(time.perf_counter() - t_start, 4),
@@ -606,6 +685,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=15, help="Max detective steps per image")
     parser.add_argument("--model-role", default="vision", help="Base LLM role from llm_roles.json")
     parser.add_argument("--no-free-first", action="store_true", help="Disable free-first routing")
+    parser.add_argument("--no-strict-routing", action="store_true", help="Allow default FREE_MODELS fallback injection")
     parser.add_argument("--escalate-role", default="vision-high", help="C3 escalation role")
     parser.add_argument("--escalate-step", type=int, default=6, help="C3 escalation step")
     parser.add_argument("--allow-paid-reverse", action="store_true", help="Enable SerpAPI reverse in C2/C3 (default off)")
@@ -628,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         escalate_role=args.escalate_role,
         escalate_step=args.escalate_step,
         allow_paid_reverse=args.allow_paid_reverse,
+        strict_routing=not args.no_strict_routing,
     )
     if args.live:
         if not args.confirm_live:

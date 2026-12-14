@@ -152,6 +152,7 @@ class LlmSession:
     timeout: float = DEFAULT_TIMEOUT
     llm_fn: Callable[..., Any] | None = None
     call_budget: CallBudget | None = None
+    strict_routing: bool = False
     turns: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -163,11 +164,13 @@ class LlmSession:
     budget_exhausted: bool = False
 
     def chain(self) -> list[str]:
-        return resolve_chain(self.settings, self.model_role, self.free_first)
+        return resolve_chain(
+            self.settings, self.model_role, self.free_first, strict=self.strict_routing,
+        )
 
     def switch_role(self, model_role: str, *, free_first: bool = False) -> None:
         """Switch to a stronger role mid-run while preserving token/cost totals."""
-        resolve_chain(self.settings, model_role, free_first)
+        resolve_chain(self.settings, model_role, free_first, strict=self.strict_routing)
         self.model_role = model_role
         self.free_first = free_first
 
@@ -398,13 +401,25 @@ def _provider_from(name: str, row: Any) -> Provider:
 
 
 def resolve_chain(
-    settings: LlmSettings, model_role: str | None = None, free_first: bool = True
+    settings: LlmSettings, model_role: str | None = None, free_first: bool = True,
+    *, strict: bool = False,
 ) -> list[str]:
-    """Free models first by default; explicit non-default roles keep configured order."""
+    """Free models first by default; strict=True keeps only explicit role models."""
     role_name = model_role or "vision"
     role_models = settings.roles.get(role_name)
     if role_models is None:
         raise ValueError(f"unknown model role: {role_name!r}")
+    if strict:
+        chain: list[str] = []
+        seen: set[str] = set()
+        for model_id in role_models:
+            settings.provider_for(model_id)
+            if model_id not in seen:
+                seen.add(model_id)
+                chain.append(model_id)
+        if not chain:
+            raise ValueError(f"strict role {role_name!r} has no configured models")
+        return chain
     free = list(FREE_MODELS)
     paid = [model for model in role_models if model not in FREE_MODELS]
     if role_name == "vision":
