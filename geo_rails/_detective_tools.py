@@ -135,6 +135,13 @@ _EXTRA_ERRORS = (LookupError, ArithmeticError, UnicodeError, subprocess.Subproce
 def dispatch(action: str, raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if not isinstance(raw, dict):
         return ToolResult(action or "unknown", False, {}, error="args must be an object")
+    if ctx.allowed_tools is not None and action not in ctx.allowed_tools:
+        return ToolResult(
+            action or "unknown",
+            False,
+            {},
+            error=f"tool disabled by config: {action}",
+        )
     handler = _SIMPLE.get(action)
     try:
         if action in {"plonk", "geoclip"}:

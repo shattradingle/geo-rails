@@ -275,7 +275,9 @@ def _crop_covers_enough(crop: Path, source: Path, min_share: float = 0.20) -> bo
     return (c_area / float(s_area)) >= min_share
 
 
-def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[str, Any]:
+def run_turn0_intake(
+    media: MediaInfo, board: Board, ctx: ToolContext, *, auto_reverse: bool = True,
+) -> dict[str, Any]:
     """Run masking + pure-bg extraction first, then OCR, cues, priors, meta, and conditional Lens."""
     logger.debug("turn0 intake for %s with %d board candidates",
                  media.query_image, len(board.candidates))
@@ -300,7 +302,12 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         "meta": _meta_worker,
     }
     order = ("ocr", "cues", "plonk", "geoclip", "meta")
-    reverse_result: dict[str, Any] = {"ok": False, "skipped": True}
+    allow_rev = bool(auto_reverse and ctx.auto_reverse)
+    reverse_result: dict[str, Any] = (
+        {"ok": False, "skipped": True}
+        if allow_rev
+        else {"ok": False, "skipped": True, "reason": "disabled_by_config"}
+    )
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures: dict[str, Any] = {
             "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
@@ -309,7 +316,7 @@ def run_turn0_intake(media: MediaInfo, board: Board, ctx: ToolContext) -> dict[s
         ocr = futures["ocr"].result()
         rev_future = (
             pool.submit(_guard, "reverse", _reverse_worker, prior_ctx)
-            if _should_auto_reverse(ocr) else None
+            if (allow_rev and _should_auto_reverse(ocr)) else None
         )
         results = {name: (ocr if name == "ocr" else futures[name].result())
                    for name in order}

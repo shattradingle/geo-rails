@@ -74,6 +74,8 @@ class ToolContext:
     preferred_countries: frozenset[str] = field(default_factory=frozenset)
     eliminated_countries: frozenset[str] = field(default_factory=frozenset)
     intake_prior_on_query: bool = True
+    allowed_tools: frozenset[str] | None = None
+    auto_reverse: bool = True
 
 
 @dataclass(frozen=True)

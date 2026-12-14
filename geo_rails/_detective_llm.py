@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,11 +29,79 @@ from ._detective_llm_io import (
 )
 
 __all__ = [
-    "DEFAULT_TIMEOUT", "FREE_MODELS", "MAX_IMAGE_SIDE", "LlmError",
-    "LlmSession", "LlmSettings", "Provider", "attach_images",
-    "effective_timeout", "extract_json", "http_chat", "image_data_url",
-    "load_roles", "requests", "resolve_chain",
+    "BudgetExceededError", "CallBudget", "DEFAULT_TIMEOUT", "FREE_MODELS",
+    "MAX_IMAGE_SIDE", "LlmError", "LlmSession", "LlmSettings", "Provider",
+    "attach_images", "effective_timeout", "extract_json", "http_chat",
+    "image_data_url", "load_roles", "requests", "resolve_chain",
 ]
+
+
+class BudgetExceededError(LlmError):
+    """Raised before making a provider call once the run budget is exhausted."""
+
+
+class CallBudget:
+    """Thread-safe shared provider call and cost budget across a benchmark run."""
+
+    def __init__(
+        self, max_calls: int | None = None, max_cost_usd: float | None = None,
+    ) -> None:
+        if max_calls is not None and max_calls < 0:
+            raise ValueError("max_calls must be >= 0")
+        if max_cost_usd is not None and max_cost_usd < 0.0:
+            raise ValueError("max_cost_usd must be >= 0")
+        self.max_calls = max_calls
+        self.max_cost_usd = max_cost_usd
+        self.calls_used = 0
+        self.cost_used_usd = 0.0
+        self.exhausted_reason = ""
+        self._lock = threading.Lock()
+
+    def reserve_call(self) -> None:
+        with self._lock:
+            if self.max_calls is not None and self.calls_used >= self.max_calls:
+                self.exhausted_reason = (
+                    f"provider call budget exhausted ({self.calls_used}/{self.max_calls})"
+                )
+                raise BudgetExceededError(self.exhausted_reason)
+            if self.max_cost_usd is not None and self.cost_used_usd >= self.max_cost_usd:
+                self.exhausted_reason = (
+                    f"provider cost budget exhausted (${self.cost_used_usd:.6f}/${self.max_cost_usd:.6f})"
+                )
+                raise BudgetExceededError(self.exhausted_reason)
+            self.calls_used += 1
+
+    def record_cost(self, cost_usd: float) -> None:
+        if cost_usd <= 0.0:
+            return
+        with self._lock:
+            self.cost_used_usd += cost_usd
+
+    @property
+    def exhausted(self) -> bool:
+        with self._lock:
+            if self.exhausted_reason:
+                return True
+            if self.max_calls is not None and self.calls_used >= self.max_calls:
+                return True
+            return bool(
+                self.max_cost_usd is not None and self.cost_used_usd >= self.max_cost_usd
+            )
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "max_calls": self.max_calls,
+                "calls_used": self.calls_used,
+                "max_cost_usd": self.max_cost_usd,
+                "cost_used_usd": round(self.cost_used_usd, 6),
+                "exhausted": bool(
+                    self.exhausted_reason
+                    or (self.max_calls is not None and self.calls_used >= self.max_calls)
+                    or (self.max_cost_usd is not None and self.cost_used_usd >= self.max_cost_usd)
+                ),
+                "exhausted_reason": self.exhausted_reason,
+            }
 
 DEFAULT_ROLES_PATH = Path.home() / ".myday/llm_roles.json"
 FREE_MODELS = ("freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash")
@@ -81,6 +151,7 @@ class LlmSession:
     free_first: bool = True
     timeout: float = DEFAULT_TIMEOUT
     llm_fn: Callable[..., Any] | None = None
+    call_budget: CallBudget | None = None
     turns: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
@@ -88,6 +159,8 @@ class LlmSession:
     model_used: str | None = None
     errors: list[str] = field(default_factory=list)
     failed_models: set[str] = field(default_factory=set)
+    call_log: list[dict[str, Any]] = field(default_factory=list)
+    budget_exhausted: bool = False
 
     def chain(self) -> list[str]:
         return resolve_chain(self.settings, self.model_role, self.free_first)
@@ -123,6 +196,10 @@ class LlmSession:
                 continue
             try:
                 payload = self._one_model(model_id, prepared)
+            except BudgetExceededError as exc:
+                self.budget_exhausted = True
+                self.errors.append(f"{model_id}: {exc}")
+                raise
             except (LlmError, OSError, TimeoutError, ValueError, TypeError) as exc:
                 self.failed_models.add(model_id)
                 failures.append(f"{model_id}: {exc}")
@@ -146,16 +223,44 @@ class LlmSession:
                 raise LlmError(f"unparseable JSON: {exc}; repair: {exc2}") from exc2
 
     def _invoke(self, model_id: str, messages: list[dict[str, Any]]) -> str:
-        reply = self._transport(model_id, messages)
-        content = _reply_content(reply)
+        if self.call_budget is not None:
+            self.call_budget.reserve_call()
+        t0 = time.perf_counter()
+        try:
+            reply = self._transport(model_id, messages)
+            content = _reply_content(reply)
+        except (LlmError, OSError, TimeoutError, ValueError, TypeError) as exc:
+            self.call_log.append({
+                "model_id": model_id,
+                "elapsed_s": round(time.perf_counter() - t0, 4),
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "est_cost_usd": 0.0,
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            raise
+        elapsed_s = round(time.perf_counter() - t0, 4)
         prompt_tokens, completion_tokens = _reply_usage(reply)
         in_rate, out_rate = self.settings.rates_for(model_id)
+        call_cost = (
+            prompt_tokens / 1_000_000 * in_rate + completion_tokens / 1_000_000 * out_rate
+        )
         self.turns += 1
         self.prompt_tokens += prompt_tokens
         self.completion_tokens += completion_tokens
-        self.est_cost_usd += (
-            prompt_tokens / 1_000_000 * in_rate + completion_tokens / 1_000_000 * out_rate
-        )
+        self.est_cost_usd += call_cost
+        if self.call_budget is not None:
+            self.call_budget.record_cost(call_cost)
+        self.call_log.append({
+            "model_id": model_id,
+            "elapsed_s": elapsed_s,
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "est_cost_usd": round(call_cost, 6),
+            "ok": True,
+            "error": "",
+        })
         return content
 
     def _transport(self, model_id: str, messages: list[dict[str, Any]]) -> dict[str, Any]:

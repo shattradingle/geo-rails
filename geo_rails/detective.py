@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -18,6 +19,7 @@ from ._detective_guard import LoopGuard
 from ._detective_intake import run_turn0_intake
 from ._detective_llm import (
     FREE_MODELS,
+    CallBudget,
     LlmError,
     LlmSession,
     LlmSettings,
@@ -56,8 +58,15 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None,
               no_text_pending: bool = False,
-              blocked_tools: list[str] | tuple[str, ...] = ()) -> tuple[list[dict], list[str]]:
-    system = {"role": "system", "content": prompt.SYSTEM_PROMPT}
+              blocked_tools: list[str] | tuple[str, ...] = (),
+              allowed_tools: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
+    sys_content = prompt.SYSTEM_PROMPT
+    if allowed_tools is not None:
+        sys_content = (
+            f"{sys_content}\nActive tools for this run: {', '.join(sorted(allowed_tools))}. "
+            "Do not call disabled tools."
+        )
+    system = {"role": "system", "content": sys_content}
     if step == 0:
         text = prompt.initial_text(context, media.to_dict(), intake=intake)
         images = [media.query_image]
@@ -115,7 +124,7 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
     blocked = guard.exhausted_tools() if guard is not None else ()
     messages, images = _messages(
         media, context, board, step, max_steps, history, last, artifacts,
-        intake, _no_text_pending(ctx), blocked,
+        intake, _no_text_pending(ctx), blocked, ctx.allowed_tools,
     )
     actions = parse_actions(session.ask_json(messages, images))[:budget]
     results = _execute(actions, ctx, guard)
@@ -145,7 +154,7 @@ def _build_payload(
     gate: dict[str, Any], finish_summary: str, trace: list[dict[str, Any]],
     media: MediaInfo, session: LlmSession, root: Path, proof: str,
     intake: dict[str, Any] | None, snap: dict[str, Any] | None,
-    escalated_to: str | None, llm_error: str,
+    escalated_to: str | None, llm_error: str, elapsed_s: float = 0.0,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "tier": gate["tier"], "final": {
@@ -155,6 +164,10 @@ def _build_payload(
         "reasons": gate["reasons"], "summary": finish_summary or "no model summary",
         "steps": len(trace), "trace": trace, "media": media.to_dict(),
         "model_used": session.model_used, "turns": session.turns,
+        "provider_calls": len(session.call_log),
+        "call_log": session.call_log,
+        "budget_exhausted": session.budget_exhausted,
+        "elapsed_s": round(elapsed_s, 4),
         "prompt_tokens": session.prompt_tokens,
         "completion_tokens": session.completion_tokens,
         "est_cost_usd": round(session.est_cost_usd, 6),
@@ -243,20 +256,28 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
                 auto_intake: bool | None = None,
                 spot_snap: bool | None = None,
                 escalate_role: str | None = None,
-                escalate_step: int = 6) -> dict[str, Any]:
+                escalate_step: int = 6,
+                allowed_tools: frozenset[str] | set[str] | tuple[str, ...] | None = None,
+                auto_reverse: bool = True,
+                g3_tiebreak: bool = True,
+                call_budget: CallBudget | None = None) -> dict[str, Any]:
     """Run the bounded loop, optional close-in spot snap, then deterministic proof gate."""
+    t0 = time.perf_counter()
     if not 1 <= max_steps <= 60:
         raise ValueError("max_steps must be in 1..60")
     run_intake = (llm_fn is None) if auto_intake is None else auto_intake
     run_snap = (llm_fn is None) if spot_snap is None else spot_snap
+    tools_allow = frozenset(allowed_tools) if allowed_tools is not None else None
     root = Path(out_dir).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     media = prepare_media(media_path, root)
     board = Board(root / "board.json")
     session = LlmSession(settings or _load_settings(llm_fn), model_role,
-                         free_first, llm_fn=llm_fn)
+                         free_first, llm_fn=llm_fn, call_budget=call_budget)
     ctx = ToolContext(Path(media.query_image), root, board,
-                      image_size=(media.width, media.height))
+                      image_size=(media.width, media.height),
+                      allowed_tools=tools_allow,
+                      auto_reverse=auto_reverse)
     intake: dict[str, Any] | None = None
     if run_intake:
         intake = run_turn0_intake(media, board, ctx)
@@ -282,13 +303,14 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
-    g3 = g3_scores_for_board(board, media.query_image)
+    g3 = g3_scores_for_board(board, media.query_image) if g3_tiebreak else {}
     gate = enforce_proof_gate(board, trace, proposed_id, tier, g3 or None)
     proof = render_case_proof(media.query_image, root / "proof.png", gate,
                               finish_summary or str(gate["reasons"]))
     payload = _build_payload(
         gate, finish_summary, trace, media, session, root, proof,
         intake, snap, escalate_role if escalated else None, llm_error,
+        elapsed_s=time.perf_counter() - t0,
     )
     atomic_json(root / "investigate.json", payload)
     return payload
