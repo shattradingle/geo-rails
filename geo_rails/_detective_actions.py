@@ -42,7 +42,7 @@ def parse_action(doc: dict[str, Any]) -> Action:
 
 
 def parse_actions(doc: dict[str, Any]) -> list[Action]:
-    """Accept one action or an independent 2-3 action batch (never finish)."""
+    """Accept one action or an independent 2-3 action batch (finish only as last)."""
     raw_actions = doc.get("actions")
     if raw_actions is None and doc.get("action") == "actions":
         args = doc.get("args")
@@ -56,11 +56,11 @@ def parse_actions(doc: dict[str, Any]) -> list[Action]:
     thought = doc.get("thought")
     base = thought.strip() if isinstance(thought, str) else ""
     actions: list[Action] = []
-    for item in raw_actions:
+    for idx, item in enumerate(raw_actions):
         if not isinstance(item, dict):
             raise TypeError("each action must be an object")
         parsed = parse_action({"thought": base, **item})
-        if parsed.action == "finish":
-            raise ValueError("finish cannot be batched")
+        if parsed.action == "finish" and idx < len(raw_actions) - 1:
+            raise ValueError("finish cannot be batched before other actions")
         actions.append(parsed)
     return actions

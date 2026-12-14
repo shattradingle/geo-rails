@@ -612,6 +612,25 @@ def test_batch_rejects_finish_and_oversize(tmp_path: Path, photo: Path,
         detective.parse_actions({"actions": [{"action": "crop", "args": {}}] * 4})
 
 
+def test_batch_allows_terminal_finish(tmp_path: Path, photo: Path,
+                                      settings: LlmSettings,
+                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    batch = json.dumps({"actions": [
+        {"action": "add_hypothesis", "args": {"lat": 51.5, "lon": -0.1, "label": "pin", "evidence": "sign"}},
+        {"action": "finish", "args": {"candidate_id": "h01", "proposed_tier": "RING", "summary": "done"}},
+    ]})
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "term_finish"), llm_fn=lambda _m, **_: batch,
+        settings=settings, max_steps=4,
+    )
+    assert "error" not in payload
+    assert [entry["action"] for entry in payload["trace"]] == ["add_hypothesis", "finish"]
+    assert payload["proposed_tier"] == "RING"
+    solo = detective.parse_actions({"actions": [{"action": "finish", "args": {"proposed_tier": "ABSTAIN"}}]})
+    assert [a.action for a in solo] == ["finish"]
+
+
 def test_batched_turns_never_exceed_max_steps(tmp_path: Path, photo: Path,
                                               settings: LlmSettings,
                                               monkeypatch: pytest.MonkeyPatch) -> None:
