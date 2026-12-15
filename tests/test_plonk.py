@@ -1,5 +1,6 @@
 import json
 import math
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -8,6 +9,32 @@ import pytest
 from geo_rails import plonk
 
 AIDET = Path.home() / ".venvs/aidet/bin/python"
+_STREETCLIP_CACHE = (
+    Path.home() / ".cache/huggingface/hub/models--geolocal--StreetCLIP/snapshots"
+)
+
+
+def _clip_processor_cached() -> bool:
+    return _STREETCLIP_CACHE.is_dir() and any(
+        (snapshot / "preprocessor_config.json").is_file()
+        for snapshot in _STREETCLIP_CACHE.iterdir()
+        if snapshot.is_dir()
+    )
+
+
+def test_clip_processor_guard_missing_cache(tmp_path, monkeypatch):
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_STREETCLIP_CACHE", tmp_path / "missing")
+    assert module._clip_processor_cached() is False
+
+
+def test_clip_processor_guard_detects_snapshot(tmp_path, monkeypatch):
+    module = sys.modules[__name__]
+    snapshots = tmp_path / "snapshots"
+    (snapshots / "abc").mkdir(parents=True)
+    (snapshots / "abc" / "preprocessor_config.json").write_text("{}")
+    monkeypatch.setattr(module, "_STREETCLIP_CACHE", snapshots)
+    assert module._clip_processor_cached() is True
 
 
 def _sphere(lat, lon):
@@ -114,8 +141,12 @@ def test_predict_plonk_rejects_bad_arguments(tmp_path):
 
 
 @pytest.mark.skipif(
-    not (AIDET.is_file() and (Path.home() / ".cache/geo_rails/plonk/model.safetensors").is_file()),
-    reason="PLONK weights/aidet not cached; offline test skips live smoke",
+    not (
+        AIDET.is_file()
+        and (Path.home() / ".cache/geo_rails/plonk/model.safetensors").is_file()
+        and _clip_processor_cached()
+    ),
+    reason="PLONK weights/aidet/StreetCLIP cache incomplete; offline test skips live smoke",
 )
 def test_live_smoke_if_weights_cached(tmp_path):
     import cv2
