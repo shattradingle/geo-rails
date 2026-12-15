@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "title": "Geo Rails replay gallery",
+  "description": "Three saved public-development replays showing one confirmed pin, one honest ring and one abstention. Built offline from curated fixtures; no model calls or network access.",
+  "provenance": {
+    "dev_dataset": "blind_50 (public development set)",
+    "source_manifest_rows": "b02, b10, b30",
+    "image_license": "CC0 1.0 (Panoramax) for all three query photos",
+    "saved_runs": "runs_50_v14b_hybrid for b02 and b10; runs_50_v9 for b30",
+    "proof_images": "Not included: saved proof.png files contain third-party street-view imagery. The gallery shows the CC0 query photos and offline schematics.",
+    "private_data": "Only public development examples are included; no private evaluation data or paths."
+  },
+  "cases": [
+    {
+      "id": "b02",
+      "label": "Correct pin",
+      "tier": "CONFIRMED",
+      "source_id": "b02",
+      "dev_set": "blind_50",
+      "source_run": "runs_50_v14b_hybrid",
+      "source": "panoramax/cc0",
+      "license": "CC0 1.0 (Panoramax)",
+      "attribution": "Panoramax contributors; blind_50 public dev set row b02",
+      "image": "assets/b02.jpg",
+      "image_alt": "Street photo of Oxford Circus House corner in London",
+      "ground_truth": {
+        "lat": 51.5152,
+        "lon": -0.1419
+      },
+      "prediction": {
+        "tier": "CONFIRMED",
+        "usable": true,
+        "candidate_id": "h04",
+        "lat": 51.51525,
+        "lon": -0.1413,
+        "label": "Oxford Circus House, 245, Oxford Street, London"
+      },
+      "distance_m": 41.9,
+      "distance_note": "Output pin distance to ground truth",
+      "steps": 10,
+      "turns": 10,
+      "model_used": "openrouter/google/gemini-3.8-flash",
+      "escalated_role": "vision-high",
+      "saved_est_cost_usd": 0.028991,
+      "summary": "The saved loop identified Oxford Circus House and passed the geometric proof gate with a 74-inlier match.",
+      "board_summary": {
+        "total_candidates": 7,
+        "top_candidates": [
+          {
+            "id": "h04",
+            "label": "Oxford Circus House, 245, Oxford Street, London",
+            "inliers": 74,
+            "vpr_sim": 0.54044,
+            "decision": "PLAUSIBLE"
+          },
+          {
+            "id": "h03",
+            "label": "London Palladium, 7-8, Argyll Street, Soho",
+            "inliers": 5,
+            "vpr_sim": 0.428815,
+            "decision": "ABSTAIN"
+          },
+          {
+            "id": "h01",
+            "label": "Argyll Street, Soho",
+            "inliers": 0,
+            "vpr_sim": 0.0,
+            "decision": "prior"
+          }
+        ],
+        "street_snap": {
+          "ran": false,
+          "snapped": false,
+          "reason": "already_confirmed"
+        }
+      },
+      "evidence": [
+        "Board h04 (Oxford Circus House): 74 match inliers, VPR similarity 0.54, match decision PLAUSIBLE; the proof gate accepted it as CONFIRMED.",
+        "Board has 7 candidates; next best h03 (London Palladium) had 5 inliers and VPR 0.43. Two earlier match calls abstained at 7 and 5 inliers.",
+        "Trace: 10 steps / 10 turns — Nominatim, street, match, street_walk, match, street, Nominatim, street, match, finish.",
+        "Saved run: v14b hybrid, escalated to vision-high (gemini-3.8-flash), est. cost $0.028991; 2 transient LLM retry errors."
+      ],
+      "failure_note": "Correct pin, not an exact one: 41.9 m from ground truth (inside the <50 m bucket, outside <10 m). The run needed two abstains before a 74-inlier match passed. Saved proof.png is not copied because it contains third-party street-view imagery; the gallery shows the CC0 query photo and an offline schematic."
+    },
+    {
+      "id": "b10",
+      "label": "Honest ring",
+      "tier": "RING",
+      "source_id": "b10",
+      "dev_set": "blind_50",
+      "source_run": "runs_50_v14b_hybrid",
+      "source": "panoramax/cc0",
+      "license": "CC0 1.0 (Panoramax)",
+      "attribution": "Panoramax contributors; blind_50 public dev set row b10",
+      "image": "assets/b10.jpg",
+      "image_alt": "Street photo of O'Connell Street Upper in Dublin",
+      "ground_truth": {
+        "lat": 53.3498,
+        "lon": -6.2603
+      },
+      "prediction": {
+        "tier": "RING",
+        "usable": true,
+        "candidate_id": "h01",
+        "lat": 53.3498253,
+        "lon": -6.2606827,
+        "label": "Tourism Office, 69, O'Connell Street Upper, Dublin"
+      },
+      "distance_m": 25.6,
+      "distance_note": "Ring centre distance to ground truth",
+      "steps": 16,
+      "turns": 14,
+      "model_used": "openrouter/google/gemini-3.8-flash",
+      "escalated_role": "vision-high",
+      "saved_est_cost_usd": 0.062197,
+      "summary": "The saved loop narrowed to O'Connell Street but never reached the geometric proof needed for CONFIRMED.",
+      "board_summary": {
+        "total_candidates": 4,
+        "top_candidates": [
+          {
+            "id": "h01",
+            "label": "Tourism Office, 69, O'Connell Street Upper, Dublin",
+            "inliers": 11,
+            "vpr_sim": 0.368574,
+            "decision": "ABSTAIN"
+          },
+          {
+            "id": "p02",
+            "label": "GeoCLIP hotspot 53.3432,-6.2579",
+            "inliers": 6,
+            "vpr_sim": 0.400938,
+            "decision": "ABSTAIN"
+          },
+          {
+            "id": "p01",
+            "label": "PLONK hotspot 53.1027,-6.5927",
+            "inliers": 0,
+            "vpr_sim": 0.0,
+            "decision": "prior"
+          }
+        ],
+        "street_snap": {
+          "ran": true,
+          "snapped": false,
+          "reason": "below_threshold",
+          "views": 32,
+          "best_inliers": 8,
+          "best_vpr_sim": 0.4248,
+          "decision": "ABSTAIN"
+        }
+      },
+      "evidence": [
+        "Board h01 (Tourism Office, O'Connell Street Upper): 11 inliers, VPR similarity 0.37, match decision ABSTAIN.",
+        "Close-in street snap inspected 32 views and did not snap: best 8 inliers, VPR 0.42, below threshold.",
+        "Gate stayed RING: reasons were street narrowed the search, Nominatim narrowed the search, multiple converging hypotheses, and active candidate carries evidence.",
+        "Trace: 16 steps / 14 turns — 4 match attempts (two input/tool errors recovered), 2 web searches and 3 Nominatim lookups.",
+        "Saved run: v14b hybrid, vision-high (gemini-3.8-flash), est. cost $0.062197."
+      ],
+      "failure_note": "Honest ring: the top candidate is 25.6 m from ground truth, but geometric proof never passed, so the gate refuses CONFIRMED. Two early match calls failed on invalid inputs (fetched image passed as query; empty candidate_images); the final 11-inlier match and 32-view street snap stayed below threshold. RING is an area, not a confirmed pin."
+    },
+    {
+      "id": "b30",
+      "label": "Abstention",
+      "tier": "ABSTAIN",
+      "source_id": "b30",
+      "dev_set": "blind_50",
+      "source_run": "runs_50_v9",
+      "source": "panoramax/cc0",
+      "license": "CC0 1.0 (Panoramax)",
+      "attribution": "Panoramax contributors; blind_50 public dev set row b30",
+      "image": "assets/b30.jpg",
+      "image_alt": "Street photo near Centro Civico in San Carlos de Bariloche",
+      "ground_truth": {
+        "lat": -41.133,
+        "lon": -71.31
+      },
+      "prediction": {
+        "tier": "ABSTAIN",
+        "usable": false,
+        "candidate_id": "h01",
+        "lat": -41.1337056,
+        "lon": -71.3103263,
+        "label": "Centro Civico, San Carlos de Bariloche"
+      },
+      "distance_m": 82.7,
+      "distance_note": "Rejected candidate distance to ground truth (not a usable output)",
+      "steps": 11,
+      "turns": 11,
+      "model_used": "openrouter/z-ai/glm-5.3-flash",
+      "escalated_role": null,
+      "saved_est_cost_usd": 0.007632,
+      "summary": "The saved loop proposed Centro Civico but every match check abstained; the gate emitted an abstention.",
+      "board_summary": {
+        "total_candidates": 12,
+        "top_candidates": [
+          {
+            "id": "h01",
+            "label": "Centro Civico, San Carlos de Bariloche",
+            "inliers": 12,
+            "vpr_sim": 0.223518,
+            "decision": "ABSTAIN"
+          },
+          {
+            "id": "h02",
+            "label": "Centro Civico, Bartolome Mitre, Bariloche",
+            "inliers": 0,
+            "vpr_sim": 0.0,
+            "decision": "duplicate Nominatim result"
+          },
+          {
+            "id": "p10",
+            "label": "GeoCLIP hotspot -53.1474,-70.9264",
+            "inliers": 0,
+            "vpr_sim": 0.0,
+            "decision": "prior"
+          }
+        ],
+        "street_snap": null
+      },
+      "evidence": [
+        "Board h01 (Centro Civico, Bariloche): 12 recorded inliers, VPR similarity 0.22, match decision ABSTAIN; the first match had 18 inliers but still abstained.",
+        "Board has 12 candidates: h01, a duplicate Nominatim h02, and 10 zero-evidence turn-0 priors. Every match attempt abstained.",
+        "Trace: 11 steps / 11 turns — Nominatim, street, sun, match (18 inliers, ABSTAIN), street_walk, match (12, ABSTAIN), street_walk, invalid match input, match (12, ABSTAIN), street_walk, match tool error, finish.",
+        "Gate stayed ABSTAIN with reason model abstained; ABSTAIN outputs are excluded from usable coverage."
+      ],
+      "failure_note": "Abstention worked on a near-miss: the rejected candidate sits 82.7 m from ground truth, close enough that a loose system might claim it, but geometric proof never passed. The saved run also hit two tool mistakes (a fetched street image passed to match; a dinov2 embed-worker cache error) and finished after 11 steps without a usable coordinate."
+    }
+  ]
+}

@@ -21,5 +21,6 @@ LAB_LOG.lock
 
 # Frozen evaluation data must never enter git
 /data/
+demo-out/
 manifest.jsonl
 provenance.json

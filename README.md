@@ -53,6 +53,17 @@ On a separate 20-image dev slice (`unseen_50`, also iterated on), `v24` produced
 
 On `v14b` ($0.395 total across 10 pins), all 4 confirmed pins landed within 0-29 m (`b01` 0 m, `b03` 0 m, `b26` 29 m, `b38` 0 m).
 
+## Replay gallery
+
+Build a local, static gallery of three saved public-development replays — one CONFIRMED pin, one RING and one ABSTAIN — with evidence, ground truth and failure notes:
+
+```bash
+python3 scripts/build_replay_gallery.py --out demo-out
+# open demo-out/index.html
+```
+
+See [`demo/README.md`](demo/README.md) for the selected cases, licences and limitations. The build is offline and uses only curated fixtures.
+
 ## Quickstart
 
 ### Install
