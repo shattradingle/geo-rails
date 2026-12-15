@@ -9,7 +9,6 @@ from pathlib import Path
 from PIL import Image
 
 from scripts.build_holdout_v1 import (
-    compute_dhash,
     hamming_distance,
     license_is_open,
     scan_jpeg_forbidden_markers,

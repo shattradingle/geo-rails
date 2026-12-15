@@ -18,3 +18,8 @@ runs/
 LAB_LOG.md
 DEAD_ENDS.md
 LAB_LOG.lock
+
+# Frozen evaluation data must never enter git
+/data/
+manifest.jsonl
+provenance.json

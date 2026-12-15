@@ -35,7 +35,7 @@ import sys
 import tempfile
 import time
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -379,7 +379,7 @@ def _panoramax_bbox(lat: float, lon: float, radius_m: float) -> str:
     return f"{w_lon:.6f},{s_lat:.6f},{e_lon:.6f},{n_lat:.6f}"
 
 
-def _fetch_panoramax_candidate(
+def _fetch_panoramax_candidate(  # noqa: C901
     session: requests.Session,
     lat: float,
     lon: float,
@@ -493,7 +493,7 @@ def _wiki_get(session: requests.Session, params: dict[str, Any]) -> requests.Res
     return None
 
 
-def _fetch_wikimedia_candidate(
+def _fetch_wikimedia_candidate(  # noqa: C901
     session: requests.Session,
     lat: float,
     lon: float,
@@ -624,7 +624,7 @@ def _git_head() -> str:
         return "unknown"
 
 
-def build_holdout(
+def build_holdout(  # noqa: C901
     out_dir: Path,
     *,
     target_independent: int = 40,
@@ -639,7 +639,6 @@ def build_holdout(
     prior_anchors: list[tuple[float, float]] = list(prior["anchors"])
     all_anchors: list[tuple[float, float]] = list(prior["anchors"])
     seen_sha256: set[str] = set(prior["sha256s"])
-    prior_dhashes: list[tuple[str, int]] = list(prior["dhashes"])
     all_dhashes: list[tuple[str, int]] = list(prior["dhashes"])
 
     used_collections: set[str] = set()
@@ -795,7 +794,7 @@ def build_holdout(
     freeze_doc = {
         "schema_version": 1,
         "dataset": "holdout_v1",
-        "frozen_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "frozen_at_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "repo_commit": _git_head(),
         "collector": "scripts/build_holdout_v1.py",
         "collector_command": (
@@ -902,7 +901,7 @@ def _write_local_readme(out_dir: Path, freeze_doc: dict[str, Any]) -> None:
     (out_dir / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def verify_holdout(
+def verify_holdout(  # noqa: C901
     out_dir: Path,
     *,
     prior_manifests: tuple[Path, ...] = PRIOR_MANIFESTS,

@@ -503,7 +503,7 @@ def _validate_resume_doc(
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"cannot resume corrupt predictions file {pred_path}: {exc}") from exc
     if not isinstance(prior, dict):
-        raise ValueError(f"cannot resume non-object predictions file {pred_path}")
+        raise TypeError(f"cannot resume non-object predictions file {pred_path}")
     if prior.get("inputs_sha256") != preflight["inputs_sha256"]:
         raise ValueError(f"resume mismatch on inputs_sha256 in {pred_path}")
     prior_roles = prior.get("roles_sha256")
