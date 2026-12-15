@@ -39,7 +39,7 @@ Tested on a 50-pin global blind set (`blind_50`: 10 urban Europe, 10 rural Balti
 - Offroad (`n=8`): 25.0% `<100 m`, 25.0% `<1 km`, 50.0% `<25 km`, 12.5% `CONFIRMED`
 - Night (`n=5`): 20.0% `<100 m`, 20.0% `<1 km`, 60.0% `<25 km`, 20.0% `CONFIRMED`
 
-`v14b` more than doubles `<100 m` locks vs `v11` (14% -> 30%, 28% within 50 m). Confirmed precision is 10/11 = 90.9% (95% Wilson CI 62.3%–98.4%) — small sample, so read it as `10/11`, not a headline percentage. `v11` Flash hits higher `<25 km` (70% vs 60%) because it falls back to regional PLONK/GeoCLIP centroids instead of committing to specific streets.
+`v14b` more than doubles `<100 m` locks vs `v11` (14% -> 30%, 28% within 50 m). Confirmed precision is 10/11 = 90.9% (95% Wilson CI 62.26%–98.38%; evaluator fields `confirmed_precision_ci95_low_pct`/`high_pct`, `sample_warning=true`) — small sample, so read it as `10/11`, not a headline percentage. `v11` Flash hits higher `<25 km` (70% vs 60%) because it falls back to regional PLONK/GeoCLIP centroids instead of committing to specific streets.
 
 On a separate 20-image dev slice (`unseen_50`, also iterated on), `v24` produced 18/20 usable (2 abstained), 4/20 within 100 m, 3/3 CONFIRMED within 250 m, at $0.0439/pin. See the scorecard for full tables and caveats.
 

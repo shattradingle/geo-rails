@@ -63,8 +63,74 @@ def test_zero_confirmed_reports_undefined_precision_not_zero() -> None:
     assert metrics["confirmed_pct"] == 0.0
     assert metrics["confirmed_precision_pct"] is None
     assert metrics["false_confirmed_pct"] is None
+    assert metrics["confirmed_precision_ci95_low_pct"] is None
+    assert metrics["confirmed_precision_ci95_high_pct"] is None
+    assert metrics["sample_warning"] is True
     assert metrics["precision_ok"] is True
     assert precision_ok(metrics) is True
+
+
+def test_wilson_ci95_exact_bounds_and_zero_denominator() -> None:
+    assert eval_blind.WILSON_Z_95 == 1.959963984540054
+    assert eval_blind.SMALL_SAMPLE_CONFIRMED == 30
+    assert eval_blind.wilson_ci95(3, 3) == (43.85, 100.0)
+    assert eval_blind.wilson_ci95(10, 11) == (62.26, 98.38)
+    assert eval_blind.wilson_ci95(1, 2) == (9.45, 90.55)
+    assert eval_blind.wilson_ci95(0, 0) == (None, None)
+    assert eval_blind._wilson_ci95(3, 3) == (43.85, 100.0)
+
+
+def test_evaluator_emits_three_of_three_ci_and_small_sample_flag() -> None:
+    rows = [_row(f"s{i}") for i in range(3)]
+    preds = [_pred_at(f"s{i}", 40.0, "CONFIRMED") for i in range(3)]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["confirmed_count"] == 3
+    assert metrics["confirmed_within_250m_count"] == 3
+    assert metrics["confirmed_precision_pct"] == 100.0
+    assert metrics["confirmed_precision_ci95_low_pct"] == 43.85
+    assert metrics["confirmed_precision_ci95_high_pct"] == 100.0
+    assert metrics["sample_warning"] is True
+
+
+def test_evaluator_emits_ten_of_eleven_ci_and_sample_threshold() -> None:
+    rows = [_row(f"n{i}") for i in range(11)]
+    preds = [
+        _pred_at(f"n{i}", 40.0 if i < 10 else 400.0, "CONFIRMED")
+        for i in range(11)
+    ]
+    metrics = eval_blind.evaluate(rows, preds)
+
+    assert metrics["confirmed_count"] == 11
+    assert metrics["confirmed_within_250m_count"] == 10
+    assert metrics["confirmed_precision_pct"] == 90.91
+    assert metrics["confirmed_precision_ci95_low_pct"] == 62.26
+    assert metrics["confirmed_precision_ci95_high_pct"] == 98.38
+    assert metrics["sample_warning"] is True
+
+    rows30 = [_row(f"t{i}") for i in range(30)]
+    preds30 = [_pred_at(f"t{i}", 40.0, "CONFIRMED") for i in range(30)]
+    metrics30 = eval_blind.evaluate(rows30, preds30)
+    assert metrics30["confirmed_count"] == 30
+    assert metrics30["confirmed_precision_pct"] == 100.0
+    assert metrics30["confirmed_precision_ci95_low_pct"] == 88.65
+    assert metrics30["confirmed_precision_ci95_high_pct"] == 100.0
+    assert metrics30["sample_warning"] is False
+
+
+def test_fixture_checks_include_wilson_bounds_and_zero_confirmed_null() -> None:
+    checks, metrics = eval_blind._fixture_checks()
+    by_name = {check["name"]: check["ok"] for check in checks}
+    assert all(by_name.values())
+    assert by_name["wilson:3of3"] is True
+    assert by_name["wilson:10of11"] is True
+    assert by_name["wilson:zero"] is True
+    assert by_name["metric:confirmed_precision_ci95_low_pct"] is True
+    assert by_name["metric:confirmed_precision_ci95_high_pct"] is True
+    assert by_name["precision:zero_confirmed_none"] is True
+    assert metrics["confirmed_precision_ci95_low_pct"] == 9.45
+    assert metrics["confirmed_precision_ci95_high_pct"] == 90.55
+    assert metrics["sample_warning"] is True
 
 
 def test_mixed_tiers_separate_raw_usable_abstain_error_and_confirmed() -> None:
@@ -99,6 +165,9 @@ def test_mixed_tiers_separate_raw_usable_abstain_error_and_confirmed() -> None:
     assert metrics["confirmed_pct"] == 40.0
     assert metrics["confirmed_precision_pct"] == 50.0
     assert metrics["false_confirmed_pct"] == 50.0
+    assert metrics["confirmed_precision_ci95_low_pct"] == 9.45
+    assert metrics["confirmed_precision_ci95_high_pct"] == 90.55
+    assert metrics["sample_warning"] is True
     assert metrics["under_100m_count"] == 1
     assert metrics["under_1km_count"] == 2
     assert metrics["under_25km_count"] == 3
@@ -112,6 +181,9 @@ def test_mixed_tiers_separate_raw_usable_abstain_error_and_confirmed() -> None:
     assert rural["raw_coord_count"] == 2
     assert rural["abstain_with_coords_count"] == 1
     assert rural["confirmed_precision_pct"] is None
+    assert rural["confirmed_precision_ci95_low_pct"] is None
+    assert rural["confirmed_precision_ci95_high_pct"] is None
+    assert rural["sample_warning"] is True
 
 
 def test_confirmed_without_coords_counts_as_false_confirmation() -> None:
@@ -126,6 +198,9 @@ def test_confirmed_without_coords_counts_as_false_confirmation() -> None:
     assert metrics["false_confirmed_count"] == 1
     assert metrics["confirmed_precision_pct"] == 0.0
     assert metrics["false_confirmed_pct"] == 100.0
+    assert metrics["confirmed_precision_ci95_low_pct"] == 0.0
+    assert metrics["confirmed_precision_ci95_high_pct"] == 79.35
+    assert metrics["sample_warning"] is True
     assert metrics["precision_ok"] is False
 
 
@@ -164,6 +239,9 @@ def test_offline_rescore_cli_and_unknown_id_validation(
     assert payload["metrics"]["usable_count"] == 0
     assert payload["metrics"]["abstain_with_coords_count"] == 1
     assert payload["metrics"]["confirmed_precision_pct"] is None
+    assert payload["metrics"]["confirmed_precision_ci95_low_pct"] is None
+    assert payload["metrics"]["confirmed_precision_ci95_high_pct"] is None
+    assert payload["metrics"]["sample_warning"] is True
 
     bad_report = tmp_path / "bad_report.json"
     bad_report.write_text(json.dumps({"predictions": [{"id": "missing_99", "lat": 0.0, "lon": 0.0, "tier": "RING"}]}), encoding="utf-8")

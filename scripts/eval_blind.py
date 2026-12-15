@@ -30,6 +30,8 @@ DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
 SEED = Path(__file__).with_name("blind_50_seed.jsonl")
 STRATA = ("urban_eu", "rural_baltic", "americas", "asia_oceania", "night_offroad")
 USABLE_TIERS = frozenset({"CONFIRMED", "RING"})
+WILSON_Z_95 = 1.959963984540054
+SMALL_SAMPLE_CONFIRMED = 30
 
 
 @dataclass(frozen=True)
@@ -125,6 +127,26 @@ def validate_strata(rows: list[ManifestRow]) -> None:
 def _pct(count: int, total: int) -> float:
     return round(100.0 * count / total, 2) if total else 0.0
 
+def wilson_ci95(
+    k: int, n: int, z: float = WILSON_Z_95
+) -> tuple[float | None, float | None]:
+    """95% Wilson score interval as (low_pct, high_pct), null when n is zero."""
+    if n <= 0:
+        return None, None
+    p = k / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    margin = (
+        z * math.sqrt((p * (1.0 - p) / n) + (z2 / (4.0 * n * n))) / denom
+    )
+    low = max(0.0, center - margin)
+    high = min(1.0, center + margin)
+    return round(low * 100.0, 2), round(high * 100.0, 2)
+
+# Alias for callers/fixture checks that use the private-style helper name.
+_wilson_ci95 = wilson_ci95
+
 def _has_coords(pred: Prediction | None) -> bool:
     return (
         pred is not None
@@ -182,6 +204,12 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
     counts = _tier_counts(pairs, distances)
     confirmed = counts["confirmed_count"]
     false = counts["false_confirmed_count"]
+    ci_low, ci_high = (
+        wilson_ci95(confirmed - false, confirmed)
+        if confirmed
+        else (None, None)
+    )
+    sample_warning = confirmed < SMALL_SAMPLE_CONFIRMED
     u100 = sum(value <= 100.0 for value in distances)
     u1k = sum(value <= 1000.0 for value in distances)
     u25k = sum(value <= 25_000.0 for value in distances)
@@ -204,6 +232,9 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
         "confirmed_pct": _pct(confirmed, n),
         "false_confirmed_pct": _pct(false, confirmed) if confirmed else None,
         "confirmed_precision_pct": _pct(confirmed - false, confirmed) if confirmed else None,
+        "confirmed_precision_ci95_low_pct": ci_low,
+        "confirmed_precision_ci95_high_pct": ci_high,
+        "sample_warning": sample_warning,
         "mean_steps": round(sum(steps) / len(steps), 2) if steps else 0.0,
         "mean_cost_usd": round(sum(costs) / len(costs), 6) if costs else 0.0,
     }
@@ -243,11 +274,17 @@ def _fixture_checks() -> tuple[list[dict], dict]:
         "abstain_count": 1, "abstain_with_coords_count": 1,
         "under_100m_pct": 25.0, "under_1km_pct": 50.0, "under_25km_pct": 75.0,
         "confirmed_pct": 50.0, "false_confirmed_pct": 50.0, "confirmed_precision_pct": 50.0,
+        "confirmed_precision_ci95_low_pct": 9.45,
+        "confirmed_precision_ci95_high_pct": 90.55,
+        "sample_warning": True,
     }
     checks = [{"name": f"metric:{k}", "ok": metrics[k] == v} for k, v in expected.items()]
     checks.extend([
         {"name": "abstain:not_usable", "ok": abstain_only["usable_count"] == 0 and abstain_only["raw_coord_count"] == 1 and abstain_only["under_100m_pct"] == 0.0},
-        {"name": "precision:zero_confirmed_none", "ok": abstain_only["confirmed_count"] == 0 and abstain_only["confirmed_precision_pct"] is None and abstain_only["false_confirmed_pct"] is None},
+        {"name": "precision:zero_confirmed_none", "ok": abstain_only["confirmed_count"] == 0 and abstain_only["confirmed_precision_pct"] is None and abstain_only["false_confirmed_pct"] is None and abstain_only["confirmed_precision_ci95_low_pct"] is None and abstain_only["confirmed_precision_ci95_high_pct"] is None and abstain_only["sample_warning"] is True},
+        {"name": "wilson:3of3", "ok": wilson_ci95(3, 3) == (43.85, 100.0)},
+        {"name": "wilson:10of11", "ok": wilson_ci95(10, 11) == (62.26, 98.38)},
+        {"name": "wilson:zero", "ok": wilson_ci95(0, 0) == (None, None)},
         {"name": "pct:empty", "ok": _pct(0, 0) == 0.0},
     ])
     return checks, metrics
