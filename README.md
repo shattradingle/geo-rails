@@ -109,6 +109,23 @@ python scripts/eval_blind.py --live --limit 10 --max-steps 16 \
   --workers 2 --out-root ./runs
 ```
 
+### Replay a saved case or predictions (offline)
+
+One command replays a saved case through the proof gate or rescores saved predictions, with no model calls, no network, and provider credentials stripped. It writes `scorecard.json` and `summary.md` into `--out` (default `./replay-out`); missing or corrupt inputs exit `2` without writing a partial summary.
+
+```bash
+# One saved case (investigate.json + board.json), scored against the manifest row
+python scripts/replay_demo.py \
+  --case /data/evals/blind_50/runs_50_v14b_hybrid/b02 \
+  --out replay-out
+
+# Saved holdout predictions + manifest
+python scripts/replay_demo.py \
+  --predictions /data/evals/holdout_v1_c0_c3/run/C1/predictions.json \
+  --manifest /data/evals/holdout_v1/manifest.jsonl \
+  --out replay-out
+```
+
 ## Development
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the module layout.
