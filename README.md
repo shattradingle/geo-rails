@@ -22,6 +22,8 @@ Vision models are good at spotting clues (signage, road markings, bollards, plat
 
 Tested on a 50-pin global blind set (`blind_50`: 10 urban Europe, 10 rural Baltics/Eastern Europe, 10 Americas, 10 Asia-Oceania, 10 night/offroad) and a 10-pin stratified slice (`slice_10`, 2 per group). No EXIF, no metadata, no hints.
 
+`blind_50` and `slice_10` are **development sets** (used for v8–v14b iteration). The numbers below are an offline re-score with a fixed evaluator that excludes `ABSTAIN` fallback coordinates from usable coverage. An untouched 80-pin holdout (`holdout_v1`) was frozen on 2026-12-14 with zero predictions run yet; see [`BENCHMARK_SCORECARD.md`](BENCHMARK_SCORECARD.md) for the exact definitions, hashes and protocol.
+
 ### 50-pin blind set (`blind_50`)
 
 | Run | Located | `<50 m` | `<100 m` | `<1 km` | `<25 km` | `CONFIRMED` (Prec) | Cost / Pin |
@@ -29,7 +31,7 @@ Tested on a 50-pin global blind set (`blind_50`: 10 urban Europe, 10 rural Balti
 | `v8` baseline (`glm-5.3-flash`) | 31/50 | - | 20.0% | 44.0% | 50.0% | 18.0% (77.8%) | $0.0045 |
 | `v10` loop + gate fixes (`glm-5.3-flash`) | 43/50 | - | 22.0% | **54.0%** | 64.0% | **24.0%** (83.3%) | $0.0064 |
 | `v11` all initial rails (`glm-5.3-flash`) | **50/50** | - | 14.0% | 50.0% | **70.0%** | 10.0% (60.0%) | $0.0084 |
-| `v14b` **hybrid (Flash -> Gemini 3.8)** | **50/50** | **28.0%** | **30.0%** | 46.0% | 60.0% | 22.0% (**90.9%**) | $0.0398 |
+| `v14b` **hybrid (Flash -> Gemini 3.8)** | **49/50** | **28.0%** | **30.0%** | 46.0% | 60.0% | 11/50 CONFIRMED, 10/11 within 250 m (90.9%) | $0.0398 |
 
 `v14b` hybrid ($1.99 total across 50 pins):
 - Urban (`n=31`): 32.3% `<100 m`, 58.1% `<1 km`, 74.2% `<25 km`, 29.0% `CONFIRMED`
@@ -37,7 +39,9 @@ Tested on a 50-pin global blind set (`blind_50`: 10 urban Europe, 10 rural Balti
 - Offroad (`n=8`): 25.0% `<100 m`, 25.0% `<1 km`, 50.0% `<25 km`, 12.5% `CONFIRMED`
 - Night (`n=5`): 20.0% `<100 m`, 20.0% `<1 km`, 60.0% `<25 km`, 20.0% `CONFIRMED`
 
-`v14b` more than doubles `<100 m` locks vs `v11` (14% -> 30%, 28% within 50 m, 90.9% confirmed precision). `v11` Flash hits higher `<25 km` (70% vs 60%) because it falls back to regional PLONK/GeoCLIP centroids instead of committing to specific streets.
+`v14b` more than doubles `<100 m` locks vs `v11` (14% -> 30%, 28% within 50 m). Confirmed precision is 10/11 = 90.9% (95% Wilson CI 62.3%–98.4%) — small sample, so read it as `10/11`, not a headline percentage. `v11` Flash hits higher `<25 km` (70% vs 60%) because it falls back to regional PLONK/GeoCLIP centroids instead of committing to specific streets.
+
+On a separate 20-image dev slice (`unseen_50`, also iterated on), `v24` produced 18/20 usable (2 abstained), 4/20 within 100 m, 3/3 CONFIRMED within 250 m, at $0.0439/pin. See the scorecard for full tables and caveats.
 
 ### 10-pin slice (`slice_10`)
 
