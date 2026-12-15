@@ -102,19 +102,21 @@ def _candidate_from(raw: Mapping[str, Any]) -> Candidate:
 class Board:
     """One board.json per case; every mutation is saved atomically."""
 
-    def __init__(self, path: Path | str = _DEFAULT_PATH) -> None:
+    def __init__(
+        self, path: Path | str = _DEFAULT_PATH, *, reset: bool = False
+    ) -> None:
         self.path = Path(path)
         self.candidates: dict[str, Candidate] = {}
         self.events: list[dict[str, Any]] = []
         self._lock = threading.RLock()
-        self._load()
+        self._load(reset=reset)
 
     @property
     def lock(self) -> threading.RLock:
         return self._lock
 
-    def _load(self) -> None:
-        if not self.path.exists():
+    def _load(self, reset: bool = False) -> None:
+        if reset or not self.path.exists():  # solver reruns: rebuild, no stale ids
             return
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict):

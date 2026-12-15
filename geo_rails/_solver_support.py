@@ -20,9 +20,32 @@ def _warn(warnings: list[dict[str, str]], stage: str, exc: BaseException) -> Non
     warnings.append({"stage": stage, "error": message})
 
 
+def _tilted_views(
+    args: tuple[float, float, Path], headings: tuple[int, ...],
+    pitches: tuple[float, ...], views: list[dict[str, Any]], stage: str,
+) -> list[dict[str, Any]]:
+    """Add lower-pitch frames without re-saving a pano already captured."""
+    seen_paths = {str(v.get("path") or "") for v in views}
+    for pitch in pitches[1:]:
+        try:
+            tilted = street_api.fetch_street_views(
+                *args, headings=headings, radius_m=60.0, pitch=pitch,
+            )
+        except (OSError, RuntimeError, ValueError) as exc:
+            logger.debug("%s pitch=%s skipped: %s", stage, pitch, exc)
+            continue
+        for view in tilted:
+            path = str(view.get("path") or "")
+            if path and path not in seen_paths:
+                seen_paths.add(path)
+                views.append(view)
+    return views
+
+
 def _candidate_views(
     row: dict[str, Any], root: Path, headings: tuple[int, ...],
     warnings: list[dict[str, str]], *, pitches: tuple[float, ...] = DEFAULT_PITCHES,
+    warn_empty: bool = True,
 ) -> list[dict[str, Any]]:
     stage = f"sweep:{row['id']}"
     out_dir = root / "street" / row["id"]
@@ -50,26 +73,14 @@ def _candidate_views(
             _warn(warnings, stage, exc)
             return []
         if not views:
-            warnings.append({"stage": stage, "error": (
-                f"zero street views for candidate {row['id']} "
-                f"({row['lat']}, {row['lon']}) even after widened sweep"
-            )})
+            if warn_empty:
+                warnings.append({"stage": stage, "error": (
+                    f"zero street views for candidate {row['id']} "
+                    f"({row['lat']}, {row['lon']}) even after widened sweep"
+                )})
             return []
     if not widened and len(pitches) > 1:
-        seen_paths = {str(v.get("path") or "") for v in views}
-        for pitch in pitches[1:]:
-            try:
-                tilted = street_api.fetch_street_views(
-                    *args, headings=headings, radius_m=60.0, pitch=pitch,
-                )
-            except (OSError, RuntimeError, ValueError) as exc:
-                logger.debug("%s pitch=%s skipped: %s", stage, pitch, exc)
-                continue
-            for view in tilted:
-                path = str(view.get("path") or "")
-                if path and path not in seen_paths:
-                    seen_paths.add(path)
-                    views.append(view)
+        views = _tilted_views(args, headings, pitches, views, stage)
     return views
 
 

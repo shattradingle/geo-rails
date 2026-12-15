@@ -1,10 +1,12 @@
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
-from geo_rails import cli, cli_v2, cues_auto, sat_scan
+from geo_rails import cli, cli_v2, cues_auto, sat_scan, solver
 
 V2 = ("intake", "geoclip", "plonk", "street", "sun", "skyline", "pose",
       "sat-scan", "cues", "board", "solve")
@@ -101,6 +103,24 @@ def test_board_and_solve_dispatch(capsys, monkeypatch, tmp_path):
     payload = json.loads(capsys.readouterr().out)
     assert payload["decision"]["tier"] == "STRONG"
     assert payload["solve_json"].endswith("solve.json")
+
+
+def test_solve_without_out_dir_uses_per_image_dir(capsys, monkeypatch, tmp_path):
+    image = tmp_path / "query.png"
+    Image.new("RGB", (8, 8), (5, 5, 5)).save(image)
+    seen = {}
+
+    def fake_solve(media, out_dir, **kwargs):
+        seen["out_dir"] = Path(out_dir)
+        return {"decision": {"tier": "WEAK"}, "final": {"winner": "h01"},
+                "warnings": []}
+
+    monkeypatch.setattr(cli_v2.solver, "solve_media", fake_solve)
+    assert cli.main(["solve", str(image)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    expected = solver.default_out_dir(image)
+    assert seen["out_dir"] == expected
+    assert payload["solve_json"] == str(expected / "solve.json")
 
 
 def test_sun_requires_shadow_hit(capsys, monkeypatch):

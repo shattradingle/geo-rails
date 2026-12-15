@@ -23,13 +23,7 @@ __all__ = ["IntersectError", "SpatialHit", "TagExpression", "TagPart", "build_qu
 
 Fetch = Callable[[str, str, float], tuple[int, bytes, float]]
 
-MIRRORS = (
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    overpass.OSM_FR,
-    "https://overpass-api.de/api/interpreter",
-)
+MIRRORS = tuple(url for _, url in overpass.MIRRORS)
 
 UA = "geo-rails/0.1 (spatial intersection; contact: local operator)"
 

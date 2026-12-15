@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import re
 import subprocess
 import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import requests
 from PIL import Image, ImageOps
@@ -27,6 +30,70 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 USER_AGENT = "geo-rails/1.0"
 TESSERACT = "/usr/bin/tesseract"
 OCR_BACKEND_ERRORS = (ImportError, OSError, RuntimeError, ValueError)
+MAX_PIN_BBOX_KM = 3.5
+BROAD_GRANULARITIES = frozenset({"city", "region", "country"})
+
+_COUNTRY_TYPES = frozenset({"country", "nation", "continent"})
+_REGION_TYPES = frozenset({
+    "state", "region", "province", "county", "state_district",
+    "ceremonial_county", "metropolitan_area", "territory", "archipelago",
+})
+_CITY_TYPES = frozenset({
+    "city", "municipality", "town", "metropolis", "capital",
+    "city_district", "borough",
+})
+_NEIGHBORHOOD_TYPES = frozenset({
+    "suburb", "neighbourhood", "neighborhood", "quarter", "hamlet",
+    "village", "locality", "city_block", "postcode",
+})
+_STREET_TYPES = frozenset({
+    "road", "street", "residential", "primary", "secondary", "tertiary",
+    "unclassified", "pedestrian", "footway", "living_street", "service",
+    "trunk", "motorway", "path", "cycleway", "square",
+})
+_VENUE_CLASSES = frozenset({
+    "amenity", "shop", "tourism", "leisure", "building", "railway",
+    "public_transport", "historic", "office", "craft", "club",
+    "healthcare", "aeroway",
+})
+_VENUE_TYPES = frozenset({
+    "amenity", "shop", "tourism", "leisure", "building", "house",
+    "railway", "historic", "office", "club", "station", "hotel",
+    "cafe", "restaurant", "pub", "bar", "museum", "attraction",
+    "theatre", "cinema", "yes",
+})
+_BARE_COUNTRY_NAMES = frozenset({
+    "united kingdom", "uk", "great britain", "england", "scotland", "wales",
+    "northern ireland", "france", "germany", "deutschland", "italy", "italia",
+    "spain", "espana", "españa", "netherlands", "holland", "nederland",
+    "denmark", "danmark", "belgium", "switzerland", "austria", "portugal",
+    "ireland", "sweden", "sverige", "norway", "finland", "poland", "greece",
+    "turkey", "usa", "united states", "united states of america", "canada",
+    "australia", "japan", "china", "india", "brazil", "mexico", "uae",
+    "united arab emirates",
+})
+_BARE_CITY_NAMES = frozenset({
+    "london", "greater london", "city of london", "amsterdam", "bristol",
+    "manchester", "paris", "rome", "roma", "berlin", "copenhagen",
+    "københavn", "kobenhavn", "birmingham", "leeds", "liverpool", "glasgow",
+    "edinburgh", "sheffield", "newcastle", "nottingham", "brighton", "oxford",
+    "cambridge", "cardiff", "belfast", "dublin", "new york", "new york city",
+    "nyc", "los angeles", "chicago", "miami", "san francisco", "toronto",
+    "tokyo", "dubai", "madrid", "barcelona", "lisbon", "lisboa", "vienna",
+    "wien", "prague", "praha", "milan", "milano", "venice", "venezia",
+    "florence", "firenze", "naples", "napoli", "munich", "münchen", "munchen",
+    "hamburg", "frankfurt", "zurich", "zürich", "geneva", "stockholm", "oslo",
+    "helsinki", "brussels", "bruxelles", "antwerp", "rotterdam", "utrecht",
+    "athens", "istanbul", "budapest", "warsaw", "warszawa", "krakow", "kraków",
+    "lyon", "marseille", "nice", "ibiza", "marbella", "mykonos", "santorini",
+    "bali", "singapore", "hong kong", "seoul", "bangkok", "sydney", "melbourne",
+})
+_STREET_WORDS_RE = re.compile(
+    r"\b(?:street|st|road|rd|avenue|ave|lane|ln|rue|straße|strasse|way|drive|dr|"
+    r"place|square|sq|boulevard|blvd|plaza|gardens|terrace|crescent|court|"
+    r"hill|walk|row|mews|alley|close|bridge|embankment|circus|parkway|highway)\b",
+    re.IGNORECASE,
+)
 
 
 class OcrError(RuntimeError):
@@ -54,6 +121,12 @@ class AnchorPin:
     bbox: tuple[float, float, float, float] | None
     country_code: str
     score: float
+    bbox_km: float | None = None
+    granularity: str = "venue"
+    is_broad_area: bool = False
+    place_type: str = ""
+    place_class: str = ""
+    addresstype: str = ""
 
     def to_dict(self) -> dict[str, object]:
         doc = asdict(self)
@@ -225,6 +298,188 @@ def _float(value: object, name: str, limit: float = 180.0) -> float:
     return number
 
 
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2.0 * r * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+def _norm_place_name(text: str) -> str:
+    cleaned = re.sub(r"[^0-9a-zA-Z\u00c0-\u024f\s]+", " ", text or "")
+    return " ".join(cleaned.lower().split())
+
+
+def _parse_bbox(
+    item: Mapping[str, Any], lat: float, lon: float
+) -> tuple[tuple[float, float, float, float] | None, float | None]:
+    raw_bb = item.get("boundingbox")
+    if isinstance(raw_bb, (list, tuple)) and len(raw_bb) == 4:
+        south = _float(raw_bb[0], "boundingbox", 90.0)
+        north = _float(raw_bb[1], "boundingbox", 90.0)
+        west = _float(raw_bb[2], "boundingbox")
+        east = _float(raw_bb[3], "boundingbox")
+        bbox = (south, north, west, east)
+        return bbox, round(_haversine_km(south, west, north, east), 3)
+    raw_bbox = item.get("bbox")
+    if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) == 4:
+        vals = tuple(_float(v, "bbox") for v in raw_bbox)
+        v0, v1, v2, v3 = vals
+        if (
+            abs(v0) <= 90.0
+            and abs(v2) <= 90.0
+            and min(v0, v2) - 0.5 <= lat <= max(v0, v2) + 0.5
+            and min(v1, v3) - 0.5 <= lon <= max(v1, v3) + 0.5
+        ):
+            south, north = min(v0, v2), max(v0, v2)
+            west, east = min(v1, v3), max(v1, v3)
+        elif abs(v0) <= 90.0 and abs(v1) <= 90.0:
+            south, north = min(v0, v1), max(v0, v1)
+            west, east = min(v2, v3), max(v2, v3)
+        else:
+            south, north = min(v0, v2), max(v0, v2)
+            west, east = min(v1, v3), max(v1, v3)
+        return vals, round(_haversine_km(south, west, north, east), 3)
+    return None, None
+
+
+def _classify_granularity(  # noqa: C901
+    query: str,
+    display_name: str,
+    *,
+    place_type: str = "",
+    place_class: str = "",
+    addresstype: str = "",
+    bbox_km: float | None = None,
+    max_bbox_km: float = MAX_PIN_BBOX_KM,
+) -> tuple[str, bool]:
+    q_norm = _norm_place_name(query)
+    first_seg = _norm_place_name(display_name.split(",", 1)[0])
+    full_norm = _norm_place_name(display_name)
+    pt = place_type.strip().lower()
+    pc = place_class.strip().lower()
+    at = addresstype.strip().lower()
+
+    is_bare_country = (
+        first_seg in _BARE_COUNTRY_NAMES
+        or q_norm in _BARE_COUNTRY_NAMES
+        or full_norm in _BARE_COUNTRY_NAMES
+    )
+    is_bare_city = (
+        first_seg in _BARE_CITY_NAMES
+        or q_norm in _BARE_CITY_NAMES
+        or full_norm in _BARE_CITY_NAMES
+    )
+
+    if at in _COUNTRY_TYPES or pt in _COUNTRY_TYPES or is_bare_country:
+        granularity = "country"
+    elif at in _REGION_TYPES or pt in _REGION_TYPES:
+        granularity = "region"
+    elif at in _CITY_TYPES or pt in _CITY_TYPES:
+        granularity = "city"
+    elif pc == "boundary" or pt == "administrative":
+        if bbox_km is not None and bbox_km >= 250.0:
+            granularity = "country"
+        elif bbox_km is not None and bbox_km >= 50.0:
+            granularity = "region"
+        elif bbox_km is None or bbox_km > max_bbox_km:
+            granularity = "city"
+        else:
+            granularity = "neighborhood"
+    elif is_bare_city:
+        granularity = "city"
+    elif bbox_km is not None and bbox_km > max_bbox_km:
+        if bbox_km >= 250.0:
+            granularity = "country"
+        elif bbox_km >= 50.0:
+            granularity = "region"
+        else:
+            granularity = "city"
+    elif at in _NEIGHBORHOOD_TYPES or pt in _NEIGHBORHOOD_TYPES:
+        granularity = "neighborhood"
+    elif pc == "highway" or at in _STREET_TYPES or pt in _STREET_TYPES:
+        granularity = "street"
+    elif pc in _VENUE_CLASSES or at in _VENUE_TYPES or pt in _VENUE_TYPES:
+        granularity = "venue"
+    elif _STREET_WORDS_RE.search(first_seg) or _STREET_WORDS_RE.search(q_norm):
+        granularity = "street"
+    elif bbox_km is not None:
+        if bbox_km <= 0.5:
+            granularity = "venue"
+        elif bbox_km <= 2.0:
+            granularity = "street"
+        else:
+            granularity = "neighborhood"
+    else:
+        granularity = "venue"
+
+    is_broad = (
+        granularity in BROAD_GRANULARITIES
+        or (bbox_km is not None and bbox_km > max_bbox_km)
+        or is_bare_city
+        or is_bare_country
+    )
+    return granularity, is_broad
+
+
+def is_broad_pin(  # noqa: C901
+    pin: Mapping[str, Any] | AnchorPin, *, max_bbox_km: float = MAX_PIN_BBOX_KM
+) -> bool:
+    """Return True when an OCR pin represents a broad area / city centroid, not a street/venue."""
+    if isinstance(pin, AnchorPin):
+        if pin.is_broad_area or pin.granularity in BROAD_GRANULARITIES:
+            return True
+        if pin.bbox_km is not None and pin.bbox_km > max_bbox_km:
+            return True
+        _, broad = _classify_granularity(
+            pin.query,
+            pin.display_name,
+            place_type=pin.place_type,
+            place_class=pin.place_class,
+            addresstype=pin.addresstype,
+            bbox_km=pin.bbox_km,
+            max_bbox_km=max_bbox_km,
+        )
+        return broad
+    if not isinstance(pin, Mapping):
+        return False
+    if pin.get("is_broad_area") is True:
+        return True
+    gran = str(pin.get("granularity") or "").strip().lower()
+    if gran in BROAD_GRANULARITIES:
+        return True
+    bbox_km = pin.get("bbox_km")
+    if isinstance(bbox_km, (int, float)) and not isinstance(bbox_km, bool) and math.isfinite(bbox_km):
+        if float(bbox_km) > max_bbox_km:
+            return True
+    else:
+        bbox_km = None
+        if "boundingbox" in pin or "bbox" in pin:
+            try:
+                lat = float(pin.get("lat", 0.0))
+                lon = float(pin.get("lon", 0.0))
+                _, bbox_km = _parse_bbox(pin, lat, lon)
+            except (ResolveError, TypeError, ValueError):
+                bbox_km = None
+    query = str(pin.get("query") or "")
+    display = str(pin.get("display_name") or pin.get("label") or "")
+    place_type = str(pin.get("place_type") or pin.get("type") or "")
+    place_class = str(pin.get("place_class") or pin.get("class") or pin.get("category") or "")
+    addresstype = str(pin.get("addresstype") or "")
+    _, broad = _classify_granularity(
+        query,
+        display,
+        place_type=place_type,
+        place_class=place_class,
+        addresstype=addresstype,
+        bbox_km=float(bbox_km) if bbox_km is not None else None,
+        max_bbox_km=max_bbox_km,
+    )
+    return broad
+
+
 def _parse_pin(item: object, query: str, score: float) -> AnchorPin:
     if not isinstance(item, dict):
         raise ResolveError("Nominatim result is not an object")
@@ -233,13 +488,27 @@ def _parse_pin(item: object, query: str, score: float) -> AnchorPin:
     if not isinstance(name, str):
         raise ResolveError("Nominatim result has no display_name")
     country = item.get("country_code")
-    raw_bbox = item.get("bbox")
-    bbox: tuple[float, float, float, float] | None = None
-    if isinstance(raw_bbox, list) and len(raw_bbox) == 4:
-        bbox = tuple(_float(v, "bbox") for v in raw_bbox)  # type: ignore[assignment]
+    bbox, bbox_km = _parse_bbox(item, lat, lon)
+    place_type = str(item.get("type") or "").strip().lower()
+    place_class = str(item.get("class") or item.get("category") or "").strip().lower()
+    addresstype = str(item.get("addresstype") or "").strip().lower()
+    granularity, is_broad = _classify_granularity(
+        query,
+        name,
+        place_type=place_type,
+        place_class=place_class,
+        addresstype=addresstype,
+        bbox_km=bbox_km,
+    )
     return AnchorPin(
         query, lat, lon, name, bbox,
         country.lower() if isinstance(country, str) else "", score,
+        bbox_km=bbox_km,
+        granularity=granularity,
+        is_broad_area=is_broad,
+        place_type=place_type,
+        place_class=place_class,
+        addresstype=addresstype,
     )
 
 

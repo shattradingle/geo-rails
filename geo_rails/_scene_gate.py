@@ -37,6 +37,11 @@ NON_ROAD_GATE_SHARE = 0.70
 # the softmax has nothing ordinary to spend the rest of the mass on.
 TYPOLOGY_MIN_SCORE = 0.55
 TYPOLOGY_BASELINE_MARGIN = 0.30
+# Two rare prompts fighting over one frame is ambiguity, not a read: the winner
+# must also put daylight between itself and the next-best label.
+TYPOLOGY_RUNNER_UP_MARGIN = 0.15
+# A ten-prompt softmax is too coarse to certify 0.99; never emit above this.
+TYPOLOGY_CONFIDENCE_CAP = 0.90
 
 TYPOLOGY_PROMPTS: tuple[tuple[str, str], ...] = (
     ("brick_masonry_facade", "a building facade of exposed red brick masonry"),
@@ -59,9 +64,23 @@ TYPOLOGY_BASELINE_PROMPTS: tuple[tuple[str, str], ...] = (
 TYPOLOGY_BASELINE_LABELS: frozenset[str] = frozenset(
     label for label, _prompt in TYPOLOGY_BASELINE_PROMPTS
 )
+# Neutral reject: a desert salt flat has no rare label of its own, so without a
+# generic "none of these" prompt the softmax hands 0.95 to the nearest rare one.
+TYPOLOGY_REJECT_PROMPTS: tuple[tuple[str, str], ...] = (
+    (
+        "generic_landscape_reject",
+        "a generic landscape, desert, salt flat, plain or ordinary scenery that "
+        "matches none of these specific features",
+    ),
+)
+TYPOLOGY_NON_EMITTABLE_LABELS: frozenset[str] = TYPOLOGY_BASELINE_LABELS | frozenset(
+    label for label, _prompt in TYPOLOGY_REJECT_PROMPTS
+)
 
 TYPOLOGY_TEXT_PROMPTS: tuple[str, ...] = tuple(
-    prompt for _label, prompt in (*TYPOLOGY_PROMPTS, *TYPOLOGY_BASELINE_PROMPTS)
+    prompt for _label, prompt in (
+        *TYPOLOGY_PROMPTS, *TYPOLOGY_BASELINE_PROMPTS, *TYPOLOGY_REJECT_PROMPTS
+    )
 )
 
 
@@ -157,20 +176,44 @@ def classify_typology(
 
 
 def typology_from_scores(scores: Sequence[float]) -> list[dict[str, Any]]:
-    """Keep rare typology labels that beat both the threshold and the ordinary baseline."""
-    if len(scores) != len(TYPOLOGY_PROMPTS) + len(TYPOLOGY_BASELINE_PROMPTS):
+    """Keep rare labels that clear the reject class, the baseline and the runner-up."""
+    if len(scores) != len(TYPOLOGY_TEXT_PROMPTS):
         return []
-    labels = tuple(label for label, _prompt in (*TYPOLOGY_PROMPTS, *TYPOLOGY_BASELINE_PROMPTS))
+    if not all(
+        not isinstance(value, bool)
+        and isinstance(value, (int, float))
+        and math.isfinite(value)
+        for value in scores
+    ):
+        return []
+    labels = tuple(
+        label for label, _prompt in (
+            *TYPOLOGY_PROMPTS, *TYPOLOGY_BASELINE_PROMPTS, *TYPOLOGY_REJECT_PROMPTS
+        )
+    )
     shares = _shares(scores, labels)
     baseline = max(
-        (shares.get(label, 0.0) for label in TYPOLOGY_BASELINE_LABELS), default=0.0
+        (shares.get(label, 0.0) for label in TYPOLOGY_NON_EMITTABLE_LABELS),
+        default=0.0,
     )
-    rows = [
-        {"label": label, "score": round(share, 4), "prompt": prompt}
-        for label, prompt in TYPOLOGY_PROMPTS
-        if (share := shares.get(label, 0.0)) >= TYPOLOGY_MIN_SCORE
-        and share - baseline >= TYPOLOGY_BASELINE_MARGIN
-    ]
+    rows: list[dict[str, Any]] = []
+    for label, prompt in TYPOLOGY_PROMPTS:
+        share = shares.get(label, 0.0)
+        runner_up = max(
+            (value for other, value in shares.items() if other != label), default=0.0
+        )
+        if share < TYPOLOGY_MIN_SCORE:
+            continue
+        if share - baseline < TYPOLOGY_BASELINE_MARGIN:
+            continue
+        if share - runner_up < TYPOLOGY_RUNNER_UP_MARGIN:
+            continue
+        rows.append({
+            "label": label,
+            "score": round(min(share, TYPOLOGY_CONFIDENCE_CAP), 4),
+            "margin": round(share - runner_up, 4),
+            "prompt": prompt,
+        })
     rows.sort(key=lambda row: (-float(row["score"]), str(row["label"])))
     return rows
 

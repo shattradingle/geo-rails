@@ -119,3 +119,15 @@ def test_zero_verified_evidence_is_not_plausible(tmp_path):
     result = b.finalize()
     assert result["tier"] == "ABSTAIN"
     assert result["abstained"] is True
+
+
+def test_reset_board_ignores_stale_run_state(tmp_path):
+    path = tmp_path / "board.json"
+    stale = board.Board(path)
+    _add(stale, "h01", 0.9, 1.0)
+    fresh = board.Board(path, reset=True)
+    assert fresh.candidates == {}
+    fresh.add_candidate("h01", "second run", 40.0, -3.0)
+    saved = json.loads(path.read_text())
+    assert saved["candidates"]["h01"]["label"] == "second run"
+    assert saved["candidates"]["h01"]["lat"] == pytest.approx(40.0)

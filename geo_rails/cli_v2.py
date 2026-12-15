@@ -167,8 +167,9 @@ def cmd_board(args: argparse.Namespace) -> int:
 
 
 def cmd_solve(args: argparse.Namespace) -> int:
+    out_dir = Path(args.out_dir or solver.default_out_dir(args.media))
     payload = solver.solve_media(
-        args.media, args.out_dir, global_model=args.global_model,
+        args.media, out_dir, global_model=args.global_model,
         run_ocr=not args.no_ocr, run_cues=not args.no_cues,
         run_sweep=not args.no_sweep, use_vpr=not args.no_vpr,
         screen_xfeat=not args.no_xfeat, refine=not args.no_refine,
@@ -177,7 +178,7 @@ def cmd_solve(args: argparse.Namespace) -> int:
         skyline_check=args.skyline, overpass_cues=args.overpass,
         near=tuple(args.near) if args.near else None)
     _print({"decision": payload["decision"], "final": payload["final"],
-            "warnings": payload["warnings"], "solve_json": str(Path(args.out_dir) / "solve.json")})
+            "warnings": payload["warnings"], "solve_json": str(out_dir / "solve.json")})
     return 0 if payload["decision"]["tier"] != "ABSTAIN" else 1
 
 
@@ -304,7 +305,7 @@ def _add_board_solve_parsers(sub: argparse._SubParsersAction) -> None:
 
     solve = sub.add_parser("solve", help="unified end-to-end solve")
     solve.add_argument("media")
-    solve.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/solve"))
+    solve.add_argument("--out-dir", default=None, help="run dir (default: per-image)")
     solve.add_argument("--global-model", choices=["geoclip", "plonk", "both", "none"],
                        default="both")
     solve.add_argument("--no-ocr", action="store_true")

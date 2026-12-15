@@ -21,13 +21,10 @@ import requests
 from ._facade_geom import METERS_PER_DEG_LAT, METERS_PER_DEG_LON, FacadeQuery
 from ._offstreet_safe import GEO_HEADERS, safe_float, safe_get, validate_geo
 from .facade_filter import filter_building_facades
+from .overpass import MIRRORS as _MIRRORS
 
 OVERPASS_MAX_BYTES = 8 * 1024 * 1024
-OVERPASS_MIRRORS = (
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-    "https://overpass.openstreetmap.fr/api/interpreter",
-)
+OVERPASS_MIRRORS = tuple(url for _, url in _MIRRORS)
 OSM_MAP_URL = "https://api.openstreetmap.org/api/0.6/map"
 
 

@@ -130,3 +130,54 @@ def test_zero_view_retry_uses_widened_views(tmp_path, monkeypatch):
     assert radii == [60.0, 400.0]
     assert ranking and owner[str(view)] == "h01"
     assert warnings == []
+
+
+def test_default_out_dir_is_per_image_and_stable(tmp_path):
+    first = _png(tmp_path / "one.png")
+    second = _png(tmp_path / "two.png", (10, 20, 30))
+    root = tmp_path / "solve"
+    run_dir = solver.default_out_dir(first, root)
+    assert run_dir == solver.default_out_dir(first, root)
+    assert run_dir != solver.default_out_dir(second, root)
+    assert run_dir.parent == root
+    stem, _, digest = run_dir.name.partition("_")
+    assert stem == "one" and len(digest) == 8
+
+
+def test_default_out_dir_rejects_missing_media(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        solver.default_out_dir(tmp_path / "nope.png", tmp_path / "solve")
+
+
+def test_solve_twice_in_one_dir_resets_board(tmp_path, monkeypatch):
+    image = _png(tmp_path / "target.png")
+    hotspot = {"lat": 51.5, "lon": -0.12, "probability": 0.9,
+               "count": 2, "bbox": (51.0, -1.0, 52.0, 0.0), "top_points": []}
+    monkeypatch.setattr(solver, "_intake", lambda *a, **k: _intake(image))
+    monkeypatch.setattr(solver, "_global_priors", lambda *a, **k: ([hotspot], []))
+    run = solver.default_out_dir(image, tmp_path / "solve")
+    first = solver.solve_media(image, run, run_ocr=False, run_cues=False,
+                               run_sweep=False, auto_mask=False)
+    second = solver.solve_media(image, run, run_ocr=False, run_cues=False,
+                                run_sweep=False, auto_mask=False)
+    assert second["decision"]["tier"] == first["decision"]["tier"]
+    board_state = json.loads((run / "board.json").read_text())
+    assert sorted(board_state["candidates"]) == ["h01"]
+
+
+def test_two_images_never_share_a_default_run_dir(tmp_path, monkeypatch):
+    first = _png(tmp_path / "first.png")
+    second = _png(tmp_path / "second.png", (10, 20, 30))
+    hotspot = {"lat": 51.5, "lon": -0.12, "probability": 0.9,
+               "count": 2, "bbox": (51.0, -1.0, 52.0, 0.0), "top_points": []}
+
+    def intake(media, *a, **k):
+        return _intake(Path(media))
+
+    monkeypatch.setattr(solver, "_intake", intake)
+    monkeypatch.setattr(solver, "_global_priors", lambda *a, **k: ([hotspot], []))
+    for image in (first, second):
+        run = solver.default_out_dir(image, tmp_path / "solve")
+        payload = solver.solve_media(image, run, run_ocr=False, run_cues=False,
+                                     run_sweep=False, auto_mask=False)
+        assert payload["out_dir"] == str(run)

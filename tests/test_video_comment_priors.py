@@ -591,10 +591,11 @@ def test_facade_fetch_validates_radius_and_timeout() -> None:
 
 
 def _typology_vector(**weights: float) -> list[float]:
-    """A synthetic batched typology softmax: rare labels plus the baseline pair."""
+    """A synthetic batched typology softmax: rare labels, baseline, reject."""
     labels = [
         label for label, _prompt in
-        (*_scene_gate.TYPOLOGY_PROMPTS, *_scene_gate.TYPOLOGY_BASELINE_PROMPTS)
+        (*_scene_gate.TYPOLOGY_PROMPTS, *_scene_gate.TYPOLOGY_BASELINE_PROMPTS,
+         *_scene_gate.TYPOLOGY_REJECT_PROMPTS)
     ]
     return [weights.get(label, 0.0) for label in labels]
 

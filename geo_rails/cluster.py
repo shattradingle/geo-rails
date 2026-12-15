@@ -1,8 +1,8 @@
 """Overpass ``around:`` spatial-cluster queries -> typed pins with road bearings.
 
-Primary mirror is overpass.openstreetmap.fr, fallback maps.mail.ru. Pure query
-building, response parsing and cluster scoring are split from HTTP so every
-failure mode is unit-tested without a network.
+Mirrors come from :mod:`geo_rails.overpass` so there is one ordered, probed list.
+Pure query building, response parsing and cluster scoring are split from HTTP so
+every failure mode is unit-tested without a network.
 """
 
 from __future__ import annotations
@@ -17,17 +17,17 @@ from dataclasses import dataclass
 import requests
 
 from .geo_math import bearing_between, distance_m
+from .overpass import MIRRORS as _MIRRORS
 
-PRIMARY = "https://overpass.openstreetmap.fr/api/interpreter"
-FALLBACK = "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
-DEFAULT_ENDPOINTS = (
-    PRIMARY,
-    FALLBACK,
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-)
+PRIMARY = _MIRRORS[0][1]
+FALLBACK = _MIRRORS[1][1]
+DEFAULT_ENDPOINTS = tuple(url for _, url in _MIRRORS)
 UA = "geo-rails-check/1.0 (spatial cluster query; https://github.com/shattradingle/geo-rails)"
 MAX_RADIUS_M = 500.0
+# A merged hypothesis cluster's centroid can sit in water, a field or a courtyard
+# while its members are on covered streets, so member coords need a deduped sweep.
+MEMBER_DEDUPE_KM = 0.04
+MAX_MEMBER_PROBES = 3
 _TAG_RE = re.compile(r"^[A-Za-z0-9_:.-]+$")
 _ALLOWED_TYPES = {"node", "way", "relation"}
 
@@ -211,6 +211,50 @@ def parse_features(payload: bytes) -> tuple[OsmFeature, ...]:
             )
         )
     return tuple(features)
+
+
+def _checked_point(lat: object, lon: object, named: str) -> tuple[float, float]:
+    if isinstance(lat, bool) or isinstance(lon, bool):
+        raise TypeError(f"{named} coordinate is not numeric")
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        raise TypeError(f"{named} coordinate is not numeric")
+    number_lat, number_lon = float(lat), float(lon)
+    if not (-90 <= number_lat <= 90 and -180 <= number_lon <= 180):
+        raise ValueError(f"{named} coordinate out of range: {number_lat},{number_lon}")
+    return number_lat, number_lon
+
+
+def dedupe_member_points(
+    centroid: tuple[float, float],
+    members: Sequence[tuple[float, float]],
+    *,
+    min_km: float = MEMBER_DEDUPE_KM,
+    cap: int = MAX_MEMBER_PROBES,
+) -> tuple[tuple[float, float], ...]:
+    """Member coords worth sweeping when the merged centroid has no street view.
+
+    Weighted centroids of a fused hotspot cluster can land in open water or a
+    field while the member predictions sit on covered roads.  Keep members that
+    are neither the centroid nor duplicates of an already-kept member, highest
+    weight first (callers pass members in weight order), capped for cost.
+    """
+    if cap < 1:
+        raise ValueError(f"cap must be >= 1: {cap}")
+    if not math.isfinite(min_km) or min_km < 0:
+        raise ValueError(f"min_km must be finite and >= 0: {min_km}")
+    centre_lat, centre_lon = _checked_point(*centroid, "centroid")
+    radius_m = min_km * 1000.0
+    kept: list[tuple[float, float]] = []
+    for raw_lat, raw_lon in members:
+        lat, lon = _checked_point(raw_lat, raw_lon, "member")
+        if distance_m(lat, lon, centre_lat, centre_lon) <= radius_m:
+            continue
+        if any(distance_m(lat, lon, p_lat, p_lon) <= radius_m for p_lat, p_lon in kept):
+            continue
+        kept.append((lat, lon))
+        if len(kept) >= cap:
+            break
+    return tuple(kept)
 
 
 def _nearest_point(

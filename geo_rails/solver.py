@@ -4,15 +4,18 @@ hand-off becomes a warning on the result instead of losing the whole case.
 """
 # ruff: noqa: I001
 from __future__ import annotations
+import hashlib
 import logging
+import math
 import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 import numpy as np
 from . import (
-    _match_mask, _turn0_routing, board, chronoloc, cues_auto, geoclip, match, meta,
-    ocr_anchor, overpass, plonk, profile_audio, skyline, street_api, video,
+    _match_mask, _turn0_routing, board, chronoloc, cluster, cues_auto, geoclip,
+    match, meta, ocr_anchor, overpass, plonk, profile_audio, skyline, street_api,
+    video,
 )
 from ._solver_intake import _intake
 from ._solver_support import (
@@ -26,6 +29,38 @@ __all__ = ("solve_media", "street_api", "video", "profile_audio", "_match_mask")
 logger = logging.getLogger(__name__)
 DEFAULT_HEADINGS = (0, 90, 180, 270)
 MAX_SWEEP = 6
+SOLVE_ROOT = Path.home() / "tmp" / "geo" / "solve"
+_HASH_BYTES = 1 << 16
+# Off-road frames have no street sweep to rank; surface the DEM/satellite rails
+# instead of returning an abstain with no evidence at all.
+OFFROAD_WILD_SHARE = 0.40
+OFFROAD_ROAD_FLOOR = 0.05
+OFFROAD_MAX_ROWS = 3
+OFFROAD_TIMEOUT_S = 60.0
+OFFROAD_SAT_ZOOM = 16
+OFFROAD_SAT_SPAN_DEG = 0.005
+OFFROAD_SAT_CELLS = 12
+OFFROAD_SAT_PROMPTS = {
+    "open_water": "an aerial view of a lake, reservoir or coastline with open water",
+    "nature_trail": "an aerial view of a track, trail or path through wild terrain",
+}
+OFFROAD_SAT_DEFAULT = "an aerial view of the landscape matching the reference photo"
+
+
+def default_out_dir(
+    media: str | os.PathLike[str], root: Path | None = None
+) -> Path:
+    """Per-image run dir so two solves never share (and reload) one board.json.
+
+    Keyed on a short digest of the file head, so re-running one image lands in
+    the same dir (its board is reset) while a new image always gets its own.
+    """
+    path = Path(media)
+    if not path.is_file():
+        raise FileNotFoundError(f"media missing: {path}")
+    with path.open("rb") as handle:
+        digest = hashlib.sha1(handle.read(_HASH_BYTES)).hexdigest()[:8]
+    return (root or SOLVE_ROOT) / f"{path.stem}_{digest}"
 def _global_priors(images: Path | Sequence[Path], global_model: str, timeout: float,
                    warnings: list[dict[str, str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     paths = [images] if isinstance(images, Path) else list(images)
@@ -105,10 +140,26 @@ def _overpass_pins(cues: Any, near: Any, hotspots: list[dict[str, Any]],
     prob = 0.75 if near is not None else 0.35
     return [{"id": f"o{i:02d}", "label": c.label, "lat": c.lat, "lon": c.lon,
              "probability": prob} for i, c in enumerate(found, start=1)]
+def _hotspot_members(hotspot: dict[str, Any]) -> list[tuple[float, float]]:
+    """Ordered member coords from a fused hotspot, keeping only parseable rows."""
+    members: list[tuple[float, float]] = []
+    for item in hotspot.get("top_points") or ():
+        if not isinstance(item, dict):
+            continue
+        lat, lon = item.get("lat"), item.get("lon")
+        if isinstance(lat, bool) or isinstance(lon, bool):
+            continue
+        if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+            continue
+        members.append((float(lat), float(lon)))
+    return members
+
+
 def _candidates(intake: dict[str, Any], hotspots: list[dict[str, Any]],
                 overpass_pins: list[dict[str, Any]], near: Any = None) -> list[dict[str, Any]]:
     rows = [{"id": f"h{i:02d}", "label": f"hotspot {i}", "lat": h["lat"],
-             "lon": h["lon"], "probability": float(h["probability"])}
+             "lon": h["lon"], "probability": float(h["probability"]),
+             "members": _hotspot_members(h)}
             for i, h in enumerate(hotspots, start=1)]
     rows += [{"id": f"p{i:02d}", "label": p["display_name"], "lat": float(p["lat"]),
               "lon": float(p["lon"]), "probability": float(p["score"])}
@@ -170,6 +221,27 @@ def _apply_filters(rows: list[dict[str, Any]], image: Path, *, sun_date: str | N
             _warn(warnings, f"filter:{row['id']}", exc)
         kept.append(row)
     return kept, rejected
+def _hypothesis_views(row: dict[str, Any], root: Path, headings: tuple[int, ...],
+                      warnings: list[dict[str, str]], *,
+                      pitches: tuple[float, ...]) -> list[dict[str, Any]]:
+    """Centroid sweep first, then the merged cluster's own member coords."""
+    views = _candidate_views(row, root, headings, warnings, pitches=pitches)
+    if views:
+        return views
+    probes = cluster.dedupe_member_points(
+        (float(row["lat"]), float(row["lon"])), row.get("members") or ())
+    for lat, lon in probes:
+        views = _candidate_views({**row, "lat": lat, "lon": lon}, root, headings,
+                                 warnings, pitches=pitches, warn_empty=False)
+        if views:
+            return views
+    if probes:
+        warnings.append({"stage": f"sweep:{row['id']}", "error": (
+            f"zero street views for candidate {row['id']} at its centroid or any "
+            f"of {len(probes)} member points")})
+    return []
+
+
 def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
                 headings: tuple[int, ...], match_timeout: float,
                 use_vpr: bool, screen_xfeat: bool,
@@ -180,7 +252,7 @@ def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
     owner: dict[str, str] = {}
     seen: set[tuple[str, float, str]] = set()
     for row in rows[:MAX_SWEEP]:
-        views = _candidate_views(row, root, headings, warnings, pitches=pitches)
+        views = _hypothesis_views(row, root, headings, warnings, pitches=pitches)
         for view in views:
             panoid = view.get("panoid")
             if panoid and view.get("path"):
@@ -202,11 +274,111 @@ def _sweep_rank(image: Path, rows: list[dict[str, Any]], root: Path, *,
         _warn(warnings, "ranking", exc)
         return [], owner
     return ranking, owner
+def _scene_share(scene: dict[str, Any], key: str) -> float | None:
+    """One finite scene-context share, or None when the wire shape is junk."""
+    scores = scene.get("scores")
+    if not isinstance(scores, dict):
+        return None
+    value = scores.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _offroad_trigger(cues: dict[str, Any]) -> str | None:
+    """Name why a zero-view frame is off-road; None keeps the plain abstain."""
+    scene = cues.get("scene_context")
+    if not isinstance(scene, dict):
+        return None
+    road = _scene_share(scene, "road_street")
+    wild = sum(
+        share for key in ("nature_trail", "open_water")
+        if (share := _scene_share(scene, key)) is not None
+    )
+    if wild >= OFFROAD_WILD_SHARE:
+        return f"nature_trail+open_water={wild:.2f}"
+    if road is not None and road < OFFROAD_ROAD_FLOOR:
+        return f"road_street={road:.2f}"
+    return None
+
+
+def _offroad_sat_cells(
+    row: dict[str, Any], cues: dict[str, Any], timeout: float,
+) -> list[dict[str, Any]]:
+    """Small aerial grid around one hypothesis; the import stays optional."""
+    from . import sat_scan
+
+    lat, lon = float(row["lat"]), float(row["lon"])
+    span = OFFROAD_SAT_SPAN_DEG
+    scene = cues.get("scene_context")
+    context = scene.get("context") if isinstance(scene, dict) else None
+    prompt = OFFROAD_SAT_PROMPTS.get(str(context), OFFROAD_SAT_DEFAULT)
+    cells = sat_scan.scan_bbox(
+        (lat - span, lon - span, lat + span, lon + span),
+        zoom=OFFROAD_SAT_ZOOM, prompts=(prompt,), top_k=2,
+        max_cells=OFFROAD_SAT_CELLS, timeout=timeout,
+    )
+    return [{"id": row["id"], **cell.to_dict()} for cell in cells]
+
+
+def _offroad_evidence(
+    image: Path, rows: list[dict[str, Any]], cues: dict[str, Any],
+    warnings: list[dict[str, str]], *, timeout: float = OFFROAD_TIMEOUT_S,
+) -> dict[str, list[dict[str, Any]]]:
+    """DEM horizon + satellite scan fallback; each rail degrades to a warning."""
+    evidence: dict[str, list[dict[str, Any]]] = {"skyline": [], "sat_scan": []}
+    ridge: np.ndarray | None = None
+    try:
+        ridge = skyline.extract_photo_ridge(str(image))
+    except (OSError, RuntimeError, ValueError) as exc:
+        _warn(warnings, "offroad_ridge", exc)
+    for row in rows[:OFFROAD_MAX_ROWS]:
+        if ridge is not None:
+            try:
+                grid = skyline.fetch_dem_mosaic(
+                    float(row["lat"]), float(row["lon"]), timeout=timeout)
+                horizon = skyline.raycast_horizon(
+                    grid, float(row["lat"]), float(row["lon"]))
+                fit = skyline.match_skyline(ridge, horizon)
+            except (OSError, RuntimeError, ValueError) as exc:
+                _warn(warnings, f"offroad_dem:{row['id']}", exc)
+            else:
+                score = round(float(fit["score"]), 4)
+                row["skyline_score"] = score
+                evidence["skyline"].append({
+                    "id": row["id"], "score": score,
+                    "heading_deg": round(float(fit["best_heading_deg"]), 1),
+                })
+        try:
+            evidence["sat_scan"].extend(_offroad_sat_cells(row, cues, timeout))
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            _warn(warnings, f"offroad_sat:{row['id']}", exc)
+    return evidence
+
+
+def _offroad_stage(
+    run_sweep: bool, ranking: list[dict[str, Any]], rows: list[dict[str, Any]],
+    cues: dict[str, Any], image: Path, warnings: list[dict[str, str]],
+) -> dict[str, Any] | None:
+    """Run the off-road rails only when the street sweep found nothing and the
+    scene says the frame is not a road; otherwise stay on the normal abstain."""
+    if not run_sweep or ranking or not rows:
+        return None
+    reason = _offroad_trigger(cues)
+    if reason is None:
+        return None
+    offroad: dict[str, Any] = {"triggered": True, "reason": reason,
+                               "skyline": [], "sat_scan": []}
+    offroad.update(_offroad_evidence(image, rows, cues, warnings))
+    return offroad
+
+
 def _finish_board(image: Path, root: Path, rows: list[dict[str, Any]],
                   rejected: list[dict[str, Any]], ranking: list[dict[str, Any]],
                   owner: dict[str, str], warnings: list[dict[str, str]],
                   match_decision: str | None = None) -> tuple[dict[str, Any], str | None]:
-    ledger = board.Board(root / "board.json")
+    ledger = board.Board(root / "board.json", reset=True)
     for row in (*rows, *rejected):
         ledger.add_candidate(row["id"], row["label"], row["lat"], row["lon"],
                              probability_share=row["probability"])
@@ -219,6 +391,12 @@ def _finish_board(image: Path, root: Path, rows: list[dict[str, Any]],
         path = str(entry["path"])
         ledger.record_evidence(cid, "lightglue_inliers", float(entry.get("inliers") or 0), path, "ABSTAIN-gated")
         ledger.record_evidence(cid, "vpr_similarity", float(entry.get("dinov2_sim") or 0), path, str(entry.get("backend") or ""))
+    for row in rows:
+        skyline_score = row.get("skyline_score")
+        if isinstance(skyline_score, (int, float)) and not isinstance(skyline_score, bool):
+            ledger.record_evidence(
+                row["id"], "offroad_skyline", float(skyline_score), str(image),
+                "street sweep was empty; DEM horizon fallback")
     ledger.save()
     final = ledger.finalize(match_decision=match_decision)
     winner = ledger.candidates.get(final["winner"])
@@ -301,6 +479,7 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
     decision = (match.classify_match_decision(ranking) if ranking
                 else {"decision": "ABSTAIN", "tier": "ABSTAIN",
                       "reason": "no swept candidates"})
+    offroad = _offroad_stage(run_sweep, ranking, rows, cues, image, warnings)
     final, proof = _finish_board(image, root, rows, rejected, ranking, owner,
                                  warnings, decision["decision"])
     payload = {"media": str(media), "image": str(image), "out_dir": str(root),
@@ -309,5 +488,7 @@ def solve_media(media_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
                "excluded": [{"id": r["id"], "reason": r["reason"]} for r in rejected],
                "ranking": ranking, "decision": decision, "final": final,
                "proof_png": proof, "warnings": warnings}
+    if offroad is not None:
+        payload["offroad"] = offroad
     atomic_json(root / "solve.json", payload)
     return payload

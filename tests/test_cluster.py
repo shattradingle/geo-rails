@@ -134,7 +134,7 @@ def test_fetch_cluster_falls_back_to_second_mirror():
 
     def fetch(url, query, timeout):
         calls.append((url, timeout))
-        if "openstreetmap.fr" in url:
+        if url == cluster.PRIMARY:
             return 500, b"upstream error", 0.5
         return 200, body, 0.8
 
@@ -155,5 +155,5 @@ def test_fetch_cluster_reports_all_mirror_failures():
     with pytest.raises(RuntimeError) as err:
         cluster.fetch_cluster(BBOX, ANCHOR, [TREE], 50, fetch=fetch)
     message = str(err.value)
-    assert "openstreetmap.fr" in message and "mail.ru" in message
+    assert cluster.PRIMARY in message and cluster.FALLBACK in message
     assert "timeout" in message and "not JSON" in message

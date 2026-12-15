@@ -3,7 +3,7 @@ import json
 import pytest
 import requests
 
-from geo_rails import overpass
+from geo_rails import _facade_osm, cluster, overpass, overpass_intersect
 
 GOOD = json.dumps(
     {
@@ -180,3 +180,54 @@ def test_fetch_candidates_network_error():
         overpass.fetch_candidates(
             (51.58, -0.08, 51.59, -0.06), [("amenity", "bank")], 1, fetch=refused
         )
+
+
+def test_mirror_list_serves_data_and_skips_whitelist_gate():
+    urls = [url for _, url in overpass.MIRRORS]
+    assert urls[0] == overpass.OSM_DE
+    assert urls[0].startswith("https://overpass-api.de/")
+    assert len(set(urls)) == len(urls)
+    assert all(url.startswith("https://") for url in urls)
+    # overpass.openstreetmap.fr answers 500 "only available to white-listed
+    # usages"; osm.ch only holds a Swiss extract (empty results elsewhere).
+    assert not any("openstreetmap.fr" in url or "overpass.osm.ch" in url
+                   for url in urls)
+
+
+def test_mirror_lists_share_one_ordered_source():
+    urls = tuple(url for _, url in overpass.MIRRORS)
+    assert cluster.DEFAULT_ENDPOINTS == urls
+    assert (cluster.PRIMARY, cluster.FALLBACK) == (urls[0], urls[1])
+    assert tuple(overpass_intersect.MIRRORS) == urls
+    assert _facade_osm.OVERPASS_MIRRORS == urls
+
+
+def test_fetch_candidates_reports_every_mirror_failure():
+    tried = []
+
+    def fetch(url, query, timeout):
+        tried.append(url)
+        if "openstreetmap.fr" in url:
+            raise AssertionError("whitelist-gated mirror must not be queried")
+        return 500, b"This service is only available to white-listed usages", 0.1
+
+    with pytest.raises(RuntimeError) as excinfo:
+        overpass.fetch_candidates(
+            (51.58, -0.08, 51.59, -0.06), [("amenity", "bank")], 1, fetch=fetch
+        )
+    message = str(excinfo.value)
+    assert tried == [url for _, url in overpass.MIRRORS]
+    assert message.count("HTTP 500") == len(tried)
+    assert "maps.mail.ru" in message
+
+
+def test_fetch_candidates_falls_through_to_working_mirror():
+    def fetch(url, query, timeout):
+        if "overpass-api.de" in url:
+            return 500, b"whitelist", 0.1
+        return 200, CANDIDATES, 0.2
+
+    got = overpass.fetch_candidates(
+        (51.58, -0.08, 51.59, -0.06), [("amenity", "bank")], 1, fetch=fetch
+    )
+    assert got and got[0].osm_id == 10

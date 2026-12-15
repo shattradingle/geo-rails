@@ -16,13 +16,18 @@ import requests
 BBOX = (51.58, -0.08, 51.59, -0.06)  # London slice: south, west, north, east
 UA = "geo-rails-check/1.0 (Overpass capability test; https://github.com/shattradingle/geo-rails)"
 
-OSM_FR = "https://overpass.openstreetmap.fr/api/interpreter"
-
+# Probed live 2026-12-12. overpass.openstreetmap.fr answers HTTP 500 "this
+# service is only available to white-listed usages" (dropped: it can never serve
+# a request), kumi/private.coffee answer 200 with a broken-db XML error (kept as
+# last resort, they report cleanly through OverpassParseError). osm.ch is left
+# out on purpose: it holds a Swiss-only extract, so elsewhere it returns an empty
+# candidate set instead of an error, which reads as "nothing here".
+OSM_DE = "https://overpass-api.de/api/interpreter"
 MIRRORS = (
-    ("kumi", "https://overpass.kumi.systems/api/interpreter"),
+    ("osm.de", OSM_DE),
     ("mail.ru", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"),
+    ("kumi", "https://overpass.kumi.systems/api/interpreter"),
     ("private.coffee", "https://overpass.private.coffee/api/interpreter"),
-    ("osm.fr", "https://overpass.openstreetmap.fr/api/interpreter"),
 )
 
 
@@ -282,20 +287,21 @@ def fetch_candidates(
 ) -> tuple[Candidate, ...]:
     query = build_tag_query(bbox, tags)
     endpoints = (url,) if url is not None else tuple(m_url for _, m_url in MIRRORS)
-    last_exc: Exception | None = None
-    all_timeouts = True
+    errors: list[str] = []
+    timeouts = 0
     for endpoint in endpoints:
         try:
             body = _fetch_one(endpoint, query, timeout, fetch)
             return rank_candidates(parse_candidates(body), bbox, limit)
         except TimeoutError as exc:
-            last_exc = exc
+            timeouts += 1
+            errors.append(f"{endpoint}: {exc}")
         except (RuntimeError, OverpassParseError) as exc:
-            all_timeouts = False
-            last_exc = exc
-    if all_timeouts and isinstance(last_exc, TimeoutError):
-        raise last_exc
-    raise RuntimeError(f"overpass mirrors failed: {last_exc}") from last_exc
+            errors.append(f"{endpoint}: {exc}")
+    if endpoints and timeouts == len(endpoints):
+        raise TimeoutError(f"overpass timed out after {timeout}s on every mirror")
+    detail = "; ".join(errors) or "no mirrors configured"
+    raise RuntimeError(f"overpass mirrors failed: {detail}")
 
 
 def main() -> int:
