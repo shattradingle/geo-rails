@@ -62,7 +62,7 @@ python3 scripts/build_replay_gallery.py --out demo-out
 # open demo-out/index.html
 ```
 
-See [`demo/README.md`](demo/README.md) for the selected cases, licences and limitations. The build is offline and uses only curated fixtures.
+See [`demo/README.md`](demo/README.md) for the selected cases, licences and limitations. The build is offline, deterministic, uses only curated fixtures, and outputs static HTML/CSS with in-page case links and no JavaScript.
 
 ## Quickstart
 

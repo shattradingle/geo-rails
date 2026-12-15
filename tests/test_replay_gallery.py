@@ -1,10 +1,15 @@
-"""Tests for the offline three-case replay gallery builder (issue T0016)."""
+"""Tests for the offline three-case replay gallery builder (T0016/T0029)."""
 
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import os
+import re
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -171,6 +176,97 @@ def test_leak_negative_rejects_private_or_holdout_references_without_output(
     mutated = _write_mutated(tmp_path, cases_path, mutator)
     out = tmp_path / "out"
     with pytest.raises(GalleryError, match=needle):
+        build_gallery(mutated, out)
+    assert not out.exists()
+    assert build_replay_gallery.main(["--cases", str(mutated), "--out", str(out)]) == 2
+    assert not out.exists()
+
+
+def test_gallery_builds_offline_from_clean_temp_copy(tmp_path: Path) -> None:
+    clean = tmp_path / "clean"
+    (clean / "scripts").mkdir(parents=True)
+    shutil.copyfile(
+        REPO_ROOT / "scripts" / "build_replay_gallery.py",
+        clean / "scripts" / "build_replay_gallery.py",
+    )
+    shutil.copytree(DEMO_DIR, clean / "demo")
+    out = tmp_path / "out"
+    env = dict(os.environ)
+    env["HOME"] = str(tmp_path)
+    env["PYTHONPATH"] = ""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(clean / "scripts" / "build_replay_gallery.py"),
+            "--out",
+            str(out),
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "built replay gallery:" in proc.stdout
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert index.count("<article ") == 3
+    assert "prototype" not in index.lower()
+    assert (out / "gallery.json").is_file()
+    assert {p.name for p in (out / "assets").iterdir()} == {
+        "b02.jpg",
+        "b10.jpg",
+        "b30.jpg",
+    }
+
+
+def test_gallery_renders_readable_case_links_and_labels(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    build_gallery(CASES_JSON, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert '<nav class="case-nav" id="cases" aria-label="Gallery cases">' in index
+    for case_id, label in (
+        ("b02", "Correct pin"),
+        ("b10", "Honest ring"),
+        ("b30", "Abstention"),
+    ):
+        assert f'href="#case-{case_id}"' in index
+        assert f'<h2 id="case-title-{case_id}">{label}</h2>' in index
+    assert index.count('href="#cases"') == 3
+    assert index.count('<p class="back-link">') == 3
+    hrefs = re.findall(r'href="(#[^"]+)"', index)
+    targets = set(re.findall(r'id="([^"]+)"', index))
+    assert len(hrefs) == 6
+    assert all(href[1:] in targets for href in hrefs)
+    data = json.loads((out / "gallery.json").read_text(encoding="utf-8"))
+    for case in data["cases"]:
+        assert html.escape(case["label"]) in index
+        assert html.escape(case["failure_note"].split(":", 1)[0]) in index
+        assert html.escape(case["evidence"][0]) in index
+
+
+def test_readmes_link_gallery_build_command() -> None:
+    root_readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    demo_readme = (DEMO_DIR / "README.md").read_text(encoding="utf-8")
+    command = "python3 scripts/build_replay_gallery.py --out demo-out"
+    assert command in root_readme
+    assert command in demo_readme
+    assert "demo/README.md" in root_readme
+    assert "README.md#replay-gallery" in demo_readme
+    assert "prototype" not in demo_readme.lower()
+
+
+def test_holdout_manifest_path_is_refused_without_output(tmp_path: Path) -> None:
+    _, cases_path = _copy_fixtures(tmp_path)
+    mutated = _write_mutated(
+        tmp_path,
+        cases_path,
+        lambda d: d["cases"][0]["evidence"].append(
+            "/data/evals/holdout_v1/manifest.jsonl"
+        ),
+    )
+    out = tmp_path / "out"
+    with pytest.raises(GalleryError, match="forbidden"):
         build_gallery(mutated, out)
     assert not out.exists()
     assert build_replay_gallery.main(["--cases", str(mutated), "--out", str(out)]) == 2

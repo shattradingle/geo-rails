@@ -350,11 +350,11 @@ def _render_case(case: dict[str, Any], index: int, image_name: str) -> str:
     snap = _render_street_snap(case)
     facts = _render_fact_list(case)
     return f"""
-    <article class="case" id="case-{case_id}" data-tier="{tier}" data-case-id="{case_id}">
+    <article class="case" id="case-{case_id}" data-tier="{tier}" data-case-id="{case_id}" aria-labelledby="case-title-{case_id}">
       <header class="case-head">
         <div>
           <p class="kicker">Case {index} · {html.escape(case['dev_set'])} row {html.escape(case['source_id'])}</p>
-          <h2>{label}</h2>
+          <h2 id="case-title-{case_id}">{label}</h2>
         </div>
         <span class="tier tier-{tier_class}">{tier}</span>
       </header>
@@ -398,6 +398,7 @@ def _render_case(case: dict[str, Any], index: int, image_name: str) -> str:
           <span class="muted">Source: {source} · {html.escape(case['dev_set'])} / {html.escape(case['source_run'])} (saved dev replay)</span></p>
         </section>
       </div>
+      <p class="back-link"><a href="#cases">↑ All cases</a></p>
     </article>"""
 
 
@@ -418,6 +419,17 @@ header.top p { margin: 6px 0; color: var(--muted); max-width: 820px; }
 .intro { border:1px solid var(--line); border-radius:12px; background:var(--panel);
   padding:14px 16px; margin:18px 0 26px; color:var(--muted); font-size:14px; }
 .intro code { color:var(--text); }
+.case-nav { display:flex; flex-wrap:wrap; gap:10px; margin:0 0 24px; }
+.case-nav a { display:inline-flex; align-items:center; gap:8px; min-height:44px;
+  padding:8px 14px; border:1px solid var(--line); border-radius:999px;
+  background:var(--panel2); color:var(--text); text-decoration:none;
+  font-size:14px; font-weight:600; }
+.case-nav a:hover, .case-nav a:focus-visible { border-color:var(--accent); outline:2px solid transparent; }
+.nav-tier { font-size:11px; letter-spacing:0.06em; color:var(--muted); }
+.back-link { margin:18px 0 0; font-size:13px; }
+.back-link a { display:inline-flex; align-items:center; min-height:34px; color:var(--muted);
+  text-decoration:underline; text-underline-offset:3px; }
+.back-link a:hover, .back-link a:focus-visible { color:var(--accent); }
 .case { border:1px solid var(--line); border-radius:16px; background:var(--panel);
   padding:22px; margin:0 0 26px; }
 .case-head { display:flex; align-items:flex-start; justify-content:space-between;
@@ -468,6 +480,16 @@ footer { color:var(--muted); font-size:12px; margin-top:24px; }
 """
 
 
+def _render_case_nav(cases: list[dict[str, Any]]) -> str:
+    links = "".join(
+        f'<a href="#case-{html.escape(case["id"])}">'
+        f'<span>{html.escape(case["label"])}</span>'
+        f'<span class="nav-tier">{html.escape(case["tier"])}</span></a>'
+        for case in cases
+    )
+    return f'<nav class="case-nav" id="cases" aria-label="Gallery cases">{links}</nav>'
+
+
 def _render_html(data: dict[str, Any]) -> str:
     cases_html = "".join(
         _render_case(case, index, Path(case["image"]).name)
@@ -481,12 +503,13 @@ def _render_html(data: dict[str, Any]) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{description}">
   <title>{title}</title>
   <style>{STYLE}</style>
 </head>
 <body>
   <div class="wrap">
-    <header class="top">
+    <header class="top" id="top">
       <p class="kicker">Geo Rails · public development replays</p>
       <h1>{title}</h1>
       <p>{description}</p>
@@ -498,10 +521,11 @@ def _render_html(data: dict[str, Any]) -> str:
       </div>
     </header>
     <div class="intro">
-      <p><strong>What this is:</strong> a prototype gallery built from saved public dev runs. Each panel shows the query photo, a schematic comparing output to ground truth, board evidence, ground truth and a failure note. No API keys or network calls are needed to build or view it.</p>
+      <p><strong>What this is:</strong> a static evidence gallery built from saved public dev runs. Each panel shows the query photo, a schematic comparing output to ground truth, board evidence, ground truth and a failure note. No API keys or network calls are needed to build or view it.</p>
       <p><strong>Build:</strong> <code>python3 scripts/build_replay_gallery.py --out demo-out</code> then open <code>demo-out/index.html</code>.</p>
       <p><strong>Provenance:</strong> {html.escape(provenance.get('dev_dataset', ''))} · {html.escape(provenance.get('image_license', ''))} · {html.escape(provenance.get('saved_runs', ''))}</p>
     </div>
+    {_render_case_nav(data['cases'])}
     <main>
 {cases_html}
     </main>
@@ -537,8 +561,11 @@ def build_gallery(
     out_cases = _prepare_output_cases(data, images)
     out_data = dict(data)
     out_data["cases"] = out_cases
+    _validate_no_private_refs(out_data, "prepared output")
     html_text = _render_html(out_data)
     json_text = json.dumps(out_data, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    _validate_no_private_refs(html_text, "rendered html")
+    _validate_no_private_refs(json_text, "rendered gallery.json")
     out_dir.mkdir(parents=True, exist_ok=True)
     assets_dir = out_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)

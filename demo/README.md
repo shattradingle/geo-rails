@@ -1,4 +1,4 @@
-# Replay gallery (prototype)
+# Replay gallery
 
 A static, offline gallery of three saved public-development replays: one confirmed pin, one honest ring and one abstention. It is built from curated fixtures in [`cases.json`](cases.json) and the CC0 query photos in [`assets/`](assets/); no API keys, network calls or private evaluation data are used.
 
@@ -10,7 +10,7 @@ From the repo root:
 python3 scripts/build_replay_gallery.py --out demo-out
 ```
 
-Open `demo-out/index.html`. Each build writes `index.html`, `gallery.json` and the three images under `assets/`. The builder is deterministic and refuses private or holdout paths in fixtures or output.
+Open `demo-out/index.html`. Each build writes `index.html`, `gallery.json` and the three images under `assets/`. The builder is deterministic, renders in-page case links, and refuses private or holdout paths in fixtures or output.
 
 ## Cases
 
@@ -25,5 +25,5 @@ All three are from the `blind_50` public development set (manifest rows `b02`, `
 ## Notes
 
 - The gallery replays saved `investigate.json` and `board.json` evidence; it does not run the model or tools.
-- Output is static HTML/CSS with inline SVG schematics, no JavaScript and no external assets.
-- To rebuild from a clean checkout, only this directory and `scripts/build_replay_gallery.py` are needed.
+- Output is static HTML/CSS with inline SVG schematics and in-page anchor links, no JavaScript and no external assets.
+- To rebuild from a clean checkout, only this directory and `scripts/build_replay_gallery.py` are needed; the build command is also linked from the root [`README.md`](../README.md#replay-gallery).
