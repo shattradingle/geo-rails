@@ -56,6 +56,9 @@ On `v14b` ($0.395 total across 10 pins), all 4 confirmed pins landed within 0-29
 ```bash
 python -m venv .venv
 source .venv/bin/activate
+pip install -e .
+geo-rails --help
+# For tests and optional media tools
 pip install -e ".[dev]"
 # Optional local ML priors + matchers (PLONK, GeoCLIP, StreetCLIP, DINOv2, LightGlue/XFeat):
 pip install -e ".[ml]"
