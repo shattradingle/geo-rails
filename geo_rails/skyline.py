@@ -344,3 +344,27 @@ def match_skyline(
                     "score": score,
                 }
     return best
+
+
+from ._skyline_fit import (  # noqa: E402
+    CorridorCluster,
+    match_skyline_roll,
+    rank_skyline_sites,
+    render_skyline_overlay,
+    scan_terrain_corridor,
+)
+
+__all__ = [
+    "CorridorCluster",
+    "DEMGrid",
+    "SkylineError",
+    "decode_terrarium",
+    "extract_photo_ridge",
+    "fetch_dem_mosaic",
+    "match_skyline",
+    "match_skyline_roll",
+    "rank_skyline_sites",
+    "raycast_horizon",
+    "render_skyline_overlay",
+    "scan_terrain_corridor",
+]

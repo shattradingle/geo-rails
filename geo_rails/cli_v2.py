@@ -348,3 +348,6 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     ind.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/indoor"))
     ind.add_argument("--no-vision", action="store_true")
     ind.set_defaults(func=cmd_indoor)
+    from ._cli_v3 import add_v3_parsers
+
+    add_v3_parsers(sub)

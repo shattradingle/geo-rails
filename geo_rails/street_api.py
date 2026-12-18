@@ -311,13 +311,16 @@ def _dispatch_source(source: str, http: requests.Session, lat: float, lon: float
     if source in {"streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"}:
         from . import global_street
         return global_street.fetch_provider_views(source, lat, lon, root, headings=bearings, radius_m=radius_m, **lens)
+    if source == "mapillary":
+        from . import mapillary
+        return mapillary.fetch_mapillary_views(http, lat, lon, root, bearings, radius_m, **lens)
     fetcher = {"gsv": fetch_gsv_views, "panoramax": fetch_panoramax_views, "kartaview": fetch_kartaview_views}.get(source)
     if fetcher is None:
         raise ValueError(f"unknown street view source: {source}")
     views = fetcher(http, lat, lon, root, bearings, radius_m, **lens) if (lens and source != "kartaview") else fetcher(http, lat, lon, root, bearings, radius_m)
     return [asdict(view) for view in views]
 
-_VALID_SOURCES = frozenset({"gsv", "panoramax", "kartaview", "lookaround", "geograph", "commons", "streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"})
+_VALID_SOURCES = frozenset({"gsv", "panoramax", "kartaview", "mapillary", "lookaround", "geograph", "commons", "streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"})
 def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
     """Try sources in order and return the first one that yields usable views."""
     _validate(lat, lon, radius_m)
