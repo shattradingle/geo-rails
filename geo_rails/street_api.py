@@ -288,8 +288,6 @@ def parse_kartaview(payload: Any) -> list[KartaPhoto]:
         photos.append(KartaPhoto(photo_id, lat, lon, _number(entry.get("heading")), _kartaview_url(path)))
     return photos
 KARTAVIEW_MAX_RADIUS_M = 500
-
-
 def _fetch_kartaview_photos(session: requests.Session, lat: float, lon: float, radius_m: float) -> list[KartaPhoto]:
     clamped = max(1, min(int(radius_m), KARTAVIEW_MAX_RADIUS_M))
     reply = session.get(KARTAVIEW_URL, params={"lat": lat, "lng": lon, "radius": clamped}, timeout=TIMEOUT)

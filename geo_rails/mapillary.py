@@ -191,6 +191,22 @@ def _fetch_tile_images(
     return parse_mapillary_images(reply.json())
 
 
+def _view_row(
+    photo: MapillaryPhoto, target: Path, hdg: float, lat: float, lon: float
+) -> dict[str, Any]:
+    return {
+        "source": "mapillary",
+        "path": str(target),
+        "lat": photo.lat,
+        "lon": photo.lon,
+        "heading": float(hdg),
+        "panoid": photo.photo_id,
+        "date": photo.date,
+        "distance_m": round(distance_m(lat, lon, photo.lat, photo.lon), 2),
+        "status": "ok",
+    }
+
+
 def _render_pano(
     session: requests.Session,
     photo: MapillaryPhoto,
@@ -212,23 +228,10 @@ def _render_pano(
     stem = re.sub(r"[^A-Za-z0-9_.-]", "_", photo.photo_id)[:24] or "pano"
     views: list[dict[str, Any]] = []
     for hdg in headings:
-        yaw = (float(hdg) - base_hdg) % 360.0
-        crop = Image.fromarray(equirect_to_perspective(arr, yaw, fov, -pitch))
+        crop = Image.fromarray(equirect_to_perspective(arr, (float(hdg) - base_hdg) % 360.0, fov, -pitch))
         target = out_dir / f"mapillary_{stem}_{int(hdg)}.jpg"
         if _save_ok(target, crop):
-            views.append(
-                {
-                    "source": "mapillary",
-                    "path": str(target),
-                    "lat": photo.lat,
-                    "lon": photo.lon,
-                    "heading": float(hdg),
-                    "panoid": photo.photo_id,
-                    "date": photo.date,
-                    "distance_m": round(distance_m(lat, lon, photo.lat, photo.lon), 2),
-                    "status": "ok",
-                }
-            )
+            views.append(_view_row(photo, target, hdg, lat, lon))
     return views
 
 
@@ -245,10 +248,7 @@ def _render_flat(
     for hdg in headings:
         chosen = min(
             photos,
-            key=lambda p: (
-                _heading_delta(p.heading or 0.0, float(hdg)),
-                distance_m(lat, lon, p.lat, p.lon),
-            ),
+            key=lambda p: (_heading_delta(p.heading or 0.0, float(hdg)), distance_m(lat, lon, p.lat, p.lon)),
         )
         if chosen.photo_id not in loaded:
             try:
@@ -259,20 +259,39 @@ def _render_flat(
         stem = re.sub(r"[^A-Za-z0-9_.-]", "_", chosen.photo_id)[:24] or "img"
         target = out_dir / f"mapillary_{stem}_{int(hdg)}.jpg"
         if img is not None and _save_ok(target, img):
-            views.append(
-                {
-                    "source": "mapillary",
-                    "path": str(target),
-                    "lat": chosen.lat,
-                    "lon": chosen.lon,
-                    "heading": float(hdg),
-                    "panoid": chosen.photo_id,
-                    "date": chosen.date,
-                    "distance_m": round(distance_m(lat, lon, chosen.lat, chosen.lon), 2),
-                    "status": "ok",
-                }
-            )
+            views.append(_view_row(chosen, target, hdg, lat, lon))
     return views
+
+
+def _collect_tile_photos(
+    session: requests.Session,
+    tiles: Sequence[tuple[float, float, float, float]],
+    token: str,
+) -> list[MapillaryPhoto]:
+    seen: set[str] = set()
+    photos: list[MapillaryPhoto] = []
+    last_err: Exception | None = None
+    succeeded = 0
+    for tile in tiles:
+        try:
+            batch = _fetch_tile_images(session, tile, token, limit=40)
+        except requests.HTTPError as exc:
+            status = getattr(exc.response, "status_code", None)
+            if status in (401, 403):
+                raise StreetApiError(f"Mapillary auth failed (HTTP {status})") from exc
+            last_err = exc
+            continue
+        except (requests.RequestException, ValueError, TypeError) as exc:
+            last_err = exc
+            continue
+        succeeded += 1
+        for photo in batch:
+            if photo.photo_id and photo.photo_id not in seen:
+                seen.add(photo.photo_id)
+                photos.append(photo)
+    if succeeded == 0 and last_err is not None:
+        raise StreetApiError(f"Mapillary tile queries failed: {last_err}") from last_err
+    return photos
 
 
 def fetch_mapillary_views(
@@ -286,20 +305,13 @@ def fetch_mapillary_views(
     token: str | None = None,
     pitch: float = 0.0,
     fov: float = 90.0,
-    max_tiles: int = 9,
 ) -> list[dict[str, Any]]:
     """Fetch street views from Mapillary Graph API v4 (no-op if no token)."""
     tok = resolve_token(token)
     if not tok:
         return []
-    tiles = tile_bbox(bbox_from_radius(lat, lon, radius_m))[:max_tiles]
-    seen: set[str] = set()
-    photos: list[MapillaryPhoto] = []
-    for tile in tiles:
-        for photo in _fetch_tile_images(session, tile, tok, limit=40):
-            if photo.photo_id and photo.photo_id not in seen:
-                seen.add(photo.photo_id)
-                photos.append(photo)
+    tiles = tile_bbox(bbox_from_radius(lat, lon, radius_m))[:9]
+    photos = _collect_tile_photos(session, tiles, tok)
     if not photos:
         return []
     photos.sort(key=lambda p: distance_m(lat, lon, p.lat, p.lon))

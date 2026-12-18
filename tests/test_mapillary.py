@@ -125,3 +125,47 @@ def test_fetch_mapillary_features(monkeypatch):
     )
     assert len(feats) == 1
     assert feats[0]["object_value"] == "regulatory--stop--g1"
+
+
+def test_partial_tile_failure_preserves_other_tiles_and_401_fails_fast(tmp_path, monkeypatch):
+    import requests
+
+    from geo_rails._street_errors import StreetApiError
+
+    monkeypatch.setenv("MAPILLARY_TOKEN", "MLY|test-token")
+
+    class _PartialSession:
+        def __init__(self):
+            self.n = 0
+
+        def get(self, url, **kwargs):
+            if "graph.mapillary.com" in url:
+                self.n += 1
+                if self.n == 1:
+                    raise requests.Timeout("tile 1 timed out")
+                return _FakeReply(
+                    payload={
+                        "data": [
+                            {
+                                "id": "ok1",
+                                "computed_geometry": {"coordinates": [4.893, 52.373]},
+                                "computed_compass_angle": 0.0,
+                                "is_pano": False,
+                                "thumb_1024_url": "https://img.example/ok1.jpg",
+                            }
+                        ]
+                    }
+                )
+            return _FakeReply(content=_jpeg_bytes())
+
+    views = mapillary.fetch_mapillary_views(_PartialSession(), 52.373, 4.893, tmp_path, (0,), 1000.0)
+    assert len(views) == 1 and views[0]["panoid"] == "ok1"
+
+    class _AuthFailSession:
+        def get(self, url, **kwargs):
+            resp = requests.Response()
+            resp.status_code = 401
+            raise requests.HTTPError("Unauthorized", response=resp)
+
+    with pytest.raises(StreetApiError, match="401"):
+        mapillary.fetch_mapillary_views(_AuthFailSession(), 52.373, 4.893, tmp_path, (0,), 80.0)

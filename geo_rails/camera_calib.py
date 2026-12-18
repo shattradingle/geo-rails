@@ -94,35 +94,37 @@ def calibrate_from_vps(
 
 
 def _detect_oblique_segments(gray: np.ndarray) -> np.ndarray:
-    h, w = gray.shape[:2]
-    min_len = max(20.0, 0.05 * min(h, w))
-    lsd = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD)
-    raw, _, _, _ = lsd.detect(gray)
+    """Detect non-vertical line segments suitable for horizontal VP estimation."""
+    min_len = max(20.0, 0.05 * min(gray.shape[:2]))
+    raw, _, _, _ = cv2.createLineSegmentDetector(cv2.LSD_REFINE_STD).detect(gray)
     if raw is None or len(raw) == 0:
         return np.empty((0, 4), dtype=np.float64)
     segs = raw.reshape(-1, 4).astype(np.float64)
-    dx = segs[:, 2] - segs[:, 0]
-    dy = segs[:, 3] - segs[:, 1]
-    lengths = np.hypot(dx, dy)
-    ang = np.degrees(np.arctan2(np.abs(dy), np.maximum(np.abs(dx), 1e-6)))
-    # Exclude near-vertical lines (>65 deg from horizontal) and tiny noisy fragments.
-    keep = (lengths >= min_len) & (ang <= 65.0)
-    kept = segs[keep]
-    if len(kept) > 90:
-        kept = kept[np.argsort(-lengths[keep])[:90]]
-    return kept
+    deltas = segs[:, 2:4] - segs[:, 0:2]
+    lengths = np.hypot(deltas[:, 0], deltas[:, 1])
+    slope_deg = np.degrees(np.arctan2(np.abs(deltas[:, 1]), np.maximum(np.abs(deltas[:, 0]), 1e-6)))
+    mask = (lengths >= min_len) & (slope_deg <= 65.0)
+    kept, kept_len = segs[mask], lengths[mask]
+    return kept[np.argsort(-kept_len)[:90]] if len(kept) > 90 else kept
 
 
-def _vp_inlier_weight(vp: tuple[float, float], segs: np.ndarray, tol_deg: float = 2.5) -> float:
-    mx = 0.5 * (segs[:, 0] + segs[:, 2])
-    my = 0.5 * (segs[:, 1] + segs[:, 3])
-    sx = segs[:, 2] - segs[:, 0]
-    sy = segs[:, 3] - segs[:, 1]
-    slen = np.hypot(sx, sy)
-    rx, ry = vp[0] - mx, vp[1] - my
-    rlen = np.hypot(rx, ry)
-    cos_a = np.abs(sx * rx + sy * ry) / np.maximum(slen * rlen, 1e-6)
-    ang = np.degrees(np.arccos(np.clip(cos_a, -1.0, 1.0)))
+def _segment_vp_angles(
+    vp: tuple[float, float], segs: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return (angular_error_deg, segment_lengths) relative to candidate vp."""
+    mids = 0.5 * (segs[:, 0:2] + segs[:, 2:4])
+    dirs = segs[:, 2:4] - segs[:, 0:2]
+    slen = np.hypot(dirs[:, 0], dirs[:, 1])
+    rays = np.array(vp, dtype=np.float64) - mids
+    rlen = np.hypot(rays[:, 0], rays[:, 1])
+    cos_a = np.abs(np.sum(dirs * rays, axis=1)) / np.maximum(slen * rlen, 1e-6)
+    return np.degrees(np.arccos(np.clip(cos_a, -1.0, 1.0))), slen
+
+
+def _vp_inlier_weight(
+    vp: tuple[float, float], segs: np.ndarray, tol_deg: float = 2.5
+) -> float:
+    ang, slen = _segment_vp_angles(vp, segs)
     return float(np.sum(slen[ang <= tol_deg]))
 
 
@@ -130,20 +132,10 @@ def _refine_vp_lsq(
     vp: tuple[float, float], segs: np.ndarray, tol_deg: float = 2.5
 ) -> tuple[float, float]:
     """Length-weighted least-squares refit over all segments supporting vp."""
-    mx = 0.5 * (segs[:, 0] + segs[:, 2])
-    my = 0.5 * (segs[:, 1] + segs[:, 3])
-    sx = segs[:, 2] - segs[:, 0]
-    sy = segs[:, 3] - segs[:, 1]
-    slen = np.hypot(sx, sy)
-    rx, ry = vp[0] - mx, vp[1] - my
-    rlen = np.hypot(rx, ry)
-    cos_a = np.abs(sx * rx + sy * ry) / np.maximum(slen * rlen, 1e-6)
-    ang = np.degrees(np.arccos(np.clip(cos_a, -1.0, 1.0)))
-    inliers = segs[ang <= tol_deg]
-    weights = slen[ang <= tol_deg]
+    ang, slen = _segment_vp_angles(vp, segs)
+    inliers, weights = segs[ang <= tol_deg], slen[ang <= tol_deg]
     if len(inliers) < 2:
         return vp
-    # Normalized line equation: nx * x + ny * y = nx * x1 + ny * y1
     dx = inliers[:, 2] - inliers[:, 0]
     dy = inliers[:, 3] - inliers[:, 1]
     ln = np.maximum(np.hypot(dx, dy), 1e-6)

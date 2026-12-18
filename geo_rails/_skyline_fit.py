@@ -279,7 +279,6 @@ def rank_skyline_sites(
     roll_max_deg: float = 2.0,
     max_dist_km: float = 15.0,
     aspect_ratio: float = 4.0 / 3.0,
-    n_az: int = 360,
     top_k: int = 10,
     photo_is_deg: bool = False,
 ) -> list[dict[str, Any]]:
@@ -292,18 +291,12 @@ def rank_skyline_sites(
     for lat, lon in sites:
         geo_math._validate_latlon(lat, lon)
         try:
-            horizon = raycast_horizon(
-                dem_grid, lat, lon, n_az=n_az, max_dist_km=max_dist_km
-            )
+            horizon = raycast_horizon(dem_grid, lat, lon, n_az=360, max_dist_km=max_dist_km)
         except SkylineError:
             continue
         fit = match_skyline_roll(
-            photo_ridge,
-            horizon,
-            fov_candidates=fov_candidates,
-            roll_max_deg=roll_max_deg,
-            aspect_ratio=aspect_ratio,
-            photo_is_deg=photo_is_deg,
+            photo_ridge, horizon, fov_candidates=fov_candidates,
+            roll_max_deg=roll_max_deg, aspect_ratio=aspect_ratio, photo_is_deg=photo_is_deg,
         )
         ranked.append({"lat": float(lat), "lon": float(lon), **fit})
     ranked.sort(key=lambda row: (-row["score"], row["rms_deg"]))
@@ -320,14 +313,12 @@ def render_skyline_overlay(
     title: str = "",
 ) -> Path:
     """Draw the extracted photo ridge (cyan) and fitted DEM ridge (amber) on photo."""
-    src = Path(image_path)
-    with Image.open(src) as raw:
+    with Image.open(Path(image_path)) as raw:
         im = raw.convert("RGB")
     w, h = im.size
     aspect = w / max(1.0, float(h))
     photo = np.asarray(photo_ridge, dtype=np.float64).ravel()
     horizon = np.asarray(horizon_360, dtype=np.float64).ravel()
-
     fov = float(match_result["best_fov_deg"])
     heading = float(match_result["best_heading_deg"])
     roll = float(match_result.get("roll_deg", 0.0))
@@ -346,7 +337,6 @@ def render_skyline_overlay(
         (float(x), float(np.clip((1.0 - y) * (h - 1), 0.0, h - 1.0)))
         for x, y in zip(xs, pred_norm, strict=True)
     ]
-
     draw = ImageDraw.Draw(im)
     if len(photo_pts) >= 2:
         draw.line(photo_pts, fill=(0, 230, 255), width=2)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from . import geo_math
@@ -243,18 +244,20 @@ def _segment_turn(brgs: list[float], idx: int, travel_brg: float) -> float:
     return 0.0
 
 
-def _scan_one_way(
-    way: Mapping[str, Any],
-    target_bearing_deg: float,
-    bearing_tol_deg: float,
-    bidirectional: bool,
-    min_bend_deg: float,
-    max_bend_deg: float,
-    bend_direction: str,
-    nearby_features: Sequence[tuple[float, float]] | None,
-    feature_side: str,
-    feature_max_dist_m: float,
-) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class _RoadScanFilter:
+    target_bearing_deg: float
+    bearing_tol_deg: float
+    bidirectional: bool
+    min_bend_deg: float
+    max_bend_deg: float
+    bend_direction: str
+    nearby_features: Sequence[tuple[float, float]] | None
+    feature_side: str
+    feature_max_dist_m: float
+
+
+def _scan_one_way(way: Mapping[str, Any], flt: _RoadScanFilter) -> list[dict[str, Any]]:
     pts = _extract_coords(way)
     if len(pts) < 2:
         return []
@@ -263,16 +266,18 @@ def _scan_one_way(
     brgs = [geo_math.bearing_between(a[0], a[1], b[0], b[1]) for a, b in zip(pts, pts[1:], strict=False)]
     matched: list[dict[str, Any]] = []
     for i, seg_brg in enumerate(brgs):
-        ok, travel_brg = _bearing_matches(seg_brg, target_bearing_deg, bearing_tol_deg, bidirectional)
+        ok, travel_brg = _bearing_matches(
+            seg_brg, flt.target_bearing_deg, flt.bearing_tol_deg, flt.bidirectional
+        )
         if not ok:
             continue
         turn = _segment_turn(brgs, i, travel_brg)
-        if not _bend_ok(turn, min_bend_deg, max_bend_deg, bend_direction):
+        if not _bend_ok(turn, flt.min_bend_deg, flt.max_bend_deg, flt.bend_direction):
             continue
         mid_lat = 0.5 * (pts[i][0] + pts[i + 1][0])
         mid_lon = 0.5 * (pts[i][1] + pts[i + 1][1])
-        if nearby_features is not None and not _feature_side_ok(
-            mid_lat, mid_lon, travel_brg, nearby_features, feature_side, feature_max_dist_m
+        if flt.nearby_features is not None and not _feature_side_ok(
+            mid_lat, mid_lon, travel_brg, flt.nearby_features, flt.feature_side, flt.feature_max_dist_m
         ):
             continue
         matched.append(
@@ -307,15 +312,13 @@ def scan_road_geometry(
         raise ValueError("bend_direction must be any/left/right")
     if feature_side not in {"any", "left", "right"}:
         raise ValueError("feature_side must be any/left/right")
+    flt = _RoadScanFilter(
+        target_bearing_deg, bearing_tol_deg, bidirectional, min_bend_deg,
+        max_bend_deg, bend_direction, nearby_features, feature_side, feature_max_dist_m,
+    )
     hits: list[dict[str, Any]] = []
     for way in ways:
-        hits.extend(
-            _scan_one_way(
-                way, target_bearing_deg, bearing_tol_deg, bidirectional,
-                min_bend_deg, max_bend_deg, bend_direction,
-                nearby_features, feature_side, feature_max_dist_m,
-            )
-        )
+        hits.extend(_scan_one_way(way, flt))
         if len(hits) >= max_results:
             return hits[:max_results]
     return hits

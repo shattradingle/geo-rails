@@ -154,19 +154,22 @@ def parse_filename_metadata(path: str | Path) -> dict[str, Any]:
     return out
 
 
-def scan_provenance_markers(path: str | Path) -> dict[str, Any]:
-    """Scan file header/tail bytes for C2PA content credentials and AI-tool markers."""
-    raw = Path(path).read_bytes()
+def _scan_provenance_bytes(raw: bytes) -> dict[str, Any]:
     window = raw[:131_072] + (raw[-65_536:] if len(raw) > 131_072 else b"")
     low = window.lower()
     hits = [marker.decode("ascii") for marker in _AI_HINTS if marker.lower() in low]
-    has_c2pa = "c2pa" in [h.lower() for h in hits] or "jumb" in [h.lower() for h in hits]
+    has_c2pa = any(h.lower() in {"c2pa", "jumb"} for h in hits)
     ai_markers = [h for h in hits if h.lower() not in {"c2pa", "jumb"}]
     return {
         "has_c2pa_box": has_c2pa,
         "ai_markers": ai_markers,
         "likely_synthetic": bool(ai_markers),
     }
+
+
+def scan_provenance_markers(path: str | Path) -> dict[str, Any]:
+    """Scan file header/tail bytes for C2PA content credentials and AI-tool markers."""
+    return _scan_provenance_bytes(Path(path).read_bytes())
 
 
 def _dhash64_pil(im: Image.Image) -> np.ndarray:
@@ -272,5 +275,5 @@ def analyze_image_forensics(
         "camera": camera,
         "filename_clues": parse_filename_metadata(src),
         "embedded_thumbnail": thumb,
-        "provenance": scan_provenance_markers(src),
+        "provenance": _scan_provenance_bytes(raw_bytes),
     }

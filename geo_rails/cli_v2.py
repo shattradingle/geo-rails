@@ -324,11 +324,9 @@ def _add_board_solve_parsers(sub: argparse._SubParsersAction) -> None:
     solve.set_defaults(func=cmd_solve)
 def cmd_indoor(args: argparse.Namespace) -> int:
     from . import indoor, room_memory
-
     clues = indoor.analyze_indoor(args.media, out_dir=args.out_dir, allow_vision=not args.no_vision)
     fp = room_memory.match_or_register_scene(
-        args.store, args.subject, args.media,
-        scene_hint=str(clues.get("scene_type") or "room"),
+        args.store, args.subject, args.media, scene_hint=str(clues.get("scene_type") or "room"),
         clues={"country_hints": clues.get("country_hints"), "car_trim": clues.get("car_trim")},
     )
     print(json.dumps({"indoor": clues, "roomprint": fp}, indent=2))
@@ -349,5 +347,4 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     ind.add_argument("--no-vision", action="store_true")
     ind.set_defaults(func=cmd_indoor)
     from ._cli_v3 import add_v3_parsers
-
     add_v3_parsers(sub)

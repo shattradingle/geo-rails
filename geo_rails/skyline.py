@@ -16,6 +16,21 @@ import cv2
 import numpy as np
 import requests
 
+from ._skyline_fit import (
+    CorridorCluster,
+    match_skyline_roll,
+    rank_skyline_sites,
+    render_skyline_overlay,
+    scan_terrain_corridor,
+)
+
+__all__ = [
+    "CorridorCluster", "DEMGrid", "SkylineError", "decode_terrarium",
+    "extract_photo_ridge", "fetch_dem_mosaic", "match_skyline",
+    "match_skyline_roll", "rank_skyline_sites", "raycast_horizon",
+    "render_skyline_overlay", "scan_terrain_corridor",
+]
+
 TILE_URL = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"
 TILE_SIZE = 256
 R_EARTH_M = 6_371_008.8
@@ -67,14 +82,10 @@ class DEMGrid:
 def _validate(lat: float, lon: float, radius_km: float, zoom: int) -> None:
     if not math.isfinite(lat) or not math.isfinite(lon):
         raise ValueError("lat/lon must be finite")
-    if not -85.05112878 <= lat <= 85.05112878:
-        raise ValueError("lat outside Web-Mercator range")
-    if not -180.0 <= lon <= 180.0:
-        raise ValueError("lon out of range")
-    if not math.isfinite(radius_km) or radius_km <= 0:
-        raise ValueError("radius_km must be positive")
-    if not 0 <= zoom <= 20:
-        raise ValueError("zoom must be in 0..20")
+    if not -85.05112878 <= lat <= 85.05112878 or not -180.0 <= lon <= 180.0:
+        raise ValueError("lat/lon out of Web-Mercator range")
+    if not math.isfinite(radius_km) or radius_km <= 0 or not 0 <= zoom <= 20:
+        raise ValueError("radius_km must be positive and zoom in 0..20")
 
 def decode_terrarium(data: bytes | np.ndarray) -> np.ndarray:
     """Decode a Terrarium PNG/array to metres with the exact RGB formula."""
@@ -344,27 +355,3 @@ def match_skyline(
                     "score": score,
                 }
     return best
-
-
-from ._skyline_fit import (  # noqa: E402
-    CorridorCluster,
-    match_skyline_roll,
-    rank_skyline_sites,
-    render_skyline_overlay,
-    scan_terrain_corridor,
-)
-
-__all__ = [
-    "CorridorCluster",
-    "DEMGrid",
-    "SkylineError",
-    "decode_terrarium",
-    "extract_photo_ridge",
-    "fetch_dem_mosaic",
-    "match_skyline",
-    "match_skyline_roll",
-    "rank_skyline_sites",
-    "raycast_horizon",
-    "render_skyline_overlay",
-    "scan_terrain_corridor",
-]

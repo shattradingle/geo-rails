@@ -1,11 +1,4 @@
-"""Photogrammetry, China datum transforms, occlusion checks and pier-spacing resection.
-
-Provides deterministic geometry primitives adapted from top OSINT tooling:
-- WGS84 <-> GCJ-02 <-> BD-09 coordinate conversion (eliminates 300-700m China offset)
-- Pinhole size/distance photogrammetry and camera distance rings
-- Landmark frame projection and foreground occlusion detection
-- Camera resection from evenly spaced structures (viaduct piers, poles, masts)
-"""
+"""Photogrammetry, China datum transforms, occlusion checks and pier-spacing resection."""
 
 from __future__ import annotations
 
@@ -14,9 +7,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import numpy as np
-
 from . import geo_math
+from ._pier_spacing import solve_camera_from_spacing
 
 __all__ = [
     "FramePrediction",
@@ -40,8 +32,6 @@ _A_ELLIP = 6_378_245.0
 _EE = 0.00669342162296594323
 _BD_PI = math.pi * 3000.0 / 180.0
 _VALID_DATUMS = frozenset({"wgs84", "gcj02", "bd09"})
-_M_PER_DEG_LAT = math.radians(1.0) * geo_math.EARTH_RADIUS_M
-_M_PER_DEG_LON = math.radians(1.0) * geo_math.EARTH_RADIUS_M
 
 
 @dataclass(frozen=True)
@@ -177,11 +167,9 @@ def fov_from_equiv_focal(
     """Return (hfov_deg, vfov_deg) from 35mm-equivalent focal length and aspect."""
     f35 = _finite_pos(focal_35mm, "focal_35mm")
     aw, ah = _finite_pos(aspect[0], "aspect_w"), _finite_pos(aspect[1], "aspect_h")
-    diag_35 = math.hypot(36.0, 24.0)
-    scale = diag_35 / math.hypot(aw, ah)
-    sensor_w, sensor_h = aw * scale, ah * scale
-    hfov = math.degrees(2.0 * math.atan(sensor_w / (2.0 * f35)))
-    vfov = math.degrees(2.0 * math.atan(sensor_h / (2.0 * f35)))
+    scale = math.hypot(36.0, 24.0) / math.hypot(aw, ah)
+    hfov = math.degrees(2.0 * math.atan((aw * scale) / (2.0 * f35)))
+    vfov = math.degrees(2.0 * math.atan((ah * scale) / (2.0 * f35)))
     return round(hfov, 3), round(vfov, 3)
 
 
@@ -232,10 +220,8 @@ def distance_ring_points(
     """Sample a closed circle of possible camera positions around a known object."""
     geo_math._validate_latlon(obj_lat, obj_lon)
     dist = _finite_pos(distance_m, "distance_m")
-    if dist > 100_000.0:
-        raise ValueError("distance_m exceeds 100 km ring limit")
-    if n_points < 8:
-        raise ValueError("n_points must be >= 8")
+    if dist > 100_000.0 or n_points < 8:
+        raise ValueError("distance_m <= 100 km and n_points >= 8 required")
     return [
         geo_math.step_along_bearing(obj_lat, obj_lon, i * 360.0 / n_points, dist)
         for i in range(n_points)
@@ -273,8 +259,7 @@ def predict_landmarks_in_frame(
         drop = (1.0 - refraction_k) * (dist * dist) / (2.0 * geo_math.EARTH_RADIUS_M)
         elev_ang = math.degrees(math.atan2(elev - drop - cam_elev_m, dist))
         d_az = (brg - heading_deg + 180.0) % 360.0 - 180.0
-        in_front = abs(d_az) < 89.0
-        if in_front:
+        if abs(d_az) < 89.0:
             dx = f * math.tan(math.radians(d_az))
             dy = -f * math.tan(math.radians(elev_ang - pitch_deg)) / max(
                 math.cos(math.radians(d_az)), 1e-4
@@ -300,263 +285,3 @@ def predict_landmarks_in_frame(
             FramePrediction(name, px, py, brg, dist, elev_ang, in_frame, blocker)
         )
     return predictions
-
-
-def _enu_line(
-    line_latlon: Sequence[tuple[float, float]],
-) -> tuple[float, float, float, np.ndarray, np.ndarray]:
-    if len(line_latlon) < 2:
-        raise ValueError("line_latlon needs at least 2 (lat, lon) points")
-    lat0 = sum(p[0] for p in line_latlon) / len(line_latlon)
-    lon0 = sum(p[1] for p in line_latlon) / len(line_latlon)
-    kx = _M_PER_DEG_LON * math.cos(math.radians(lat0))
-    pts = np.array(
-        [((lon - lon0) * kx, (lat - lat0) * _M_PER_DEG_LAT) for lat, lon in line_latlon],
-        dtype=np.float64,
-    )
-    p0, p1 = pts[0], pts[-1]
-    vec = p1 - p0
-    length = float(np.linalg.norm(vec))
-    if length < 10.0:
-        raise ValueError("line endpoints must be at least 10m apart")
-    return lat0, lon0, kx, p0, vec / length
-
-
-def _spacing_score(
-    cam_xy: tuple[float, float],
-    p0: np.ndarray,
-    u_line: np.ndarray,
-    ray_angles: np.ndarray,
-    heading_rad: float,
-    spacing_m: float | None,
-    anchor_s: float | None = None,
-    anchor_idx: int = 0,
-) -> tuple[float, float, float]:
-    """Evaluate how evenly rays from cam_xy intersect the line along u_line."""
-    cx, cy = cam_xy
-    az = heading_rad + ray_angles
-    rx, ry = np.sin(az), np.cos(az)
-    dx, dy = p0[0] - cx, p0[1] - cy
-    ux, uy = float(u_line[0]), float(u_line[1])
-    det = rx * uy - ry * ux
-    if np.any(np.abs(det) < 1e-4):
-        return math.inf, 0.0, math.inf
-    t = (dx * uy - dy * ux) / det
-    if np.any(t <= 5.0):
-        return math.inf, 0.0, math.inf
-    s = (dx * ry - dy * rx) / det
-    diffs = np.diff(s)
-    if not (np.all(diffs > 0.5) or np.all(diffs < -0.5)):
-        return math.inf, 0.0, math.inf
-    steps = np.abs(diffs)
-    mean_s = float(np.mean(steps))
-    if mean_s < 1.0:
-        return math.inf, 0.0, math.inf
-    cv = float(np.std(steps) / mean_s)
-    cost = cv
-    if spacing_m is not None:
-        cost += 0.75 * abs(mean_s - spacing_m) / spacing_m
-    if anchor_s is not None:
-        cost += 0.5 * abs(float(s[anchor_idx]) - anchor_s) / max(mean_s, 10.0)
-    return cost, mean_s, cv
-
-
-def _best_heading_for_cam(
-    cam_xy: tuple[float, float],
-    p0: np.ndarray,
-    u_line: np.ndarray,
-    ray_angles: np.ndarray,
-    spacing_m: float | None,
-    anchor_s: float | None = None,
-    anchor_idx: int = 0,
-) -> tuple[float, float, float, float]:
-    """Find best viewing heading toward the line for a single camera candidate."""
-    cx, cy = cam_xy
-    if anchor_s is not None:
-        anchor_xy = p0 + anchor_s * u_line
-        bearing_to_anchor = math.atan2(float(anchor_xy[0]) - cx, float(anchor_xy[1]) - cy)
-        hdg = bearing_to_anchor - float(ray_angles[anchor_idx])
-        cost, mean_s, cv = _spacing_score(
-            cam_xy, p0, u_line, ray_angles, hdg, spacing_m, anchor_s, anchor_idx
-        )
-        return (cost, hdg, mean_s, cv)
-
-    dx, dy = p0[0] - cx, p0[1] - cy
-    proj = dx * float(u_line[0]) + dy * float(u_line[1])
-    foot_x = p0[0] - proj * float(u_line[0])
-    foot_y = p0[1] - proj * float(u_line[1])
-    base_az = math.atan2(foot_x - cx, foot_y - cy)
-
-    best = (math.inf, 0.0, 0.0, math.inf)
-    for delta_deg in np.linspace(-70.0, 70.0, 57):
-        hdg = base_az + math.radians(float(delta_deg))
-        cost, mean_s, cv = _spacing_score(
-            cam_xy, p0, u_line, ray_angles, hdg, spacing_m
-        )
-        if cost < best[0]:
-            best = (cost, hdg, mean_s, cv)
-    if not math.isfinite(best[0]):
-        return best
-    center_h = best[1]
-    for delta_deg in np.linspace(-2.5, 2.5, 21):
-        hdg = center_h + math.radians(float(delta_deg))
-        cost, mean_s, cv = _spacing_score(
-            cam_xy, p0, u_line, ray_angles, hdg, spacing_m
-        )
-        if cost < best[0]:
-            best = (cost, hdg, mean_s, cv)
-    return best
-
-
-def _eval_grid_topk(
-    alongs: np.ndarray,
-    perps: np.ndarray,
-    mid: np.ndarray,
-    u_line: np.ndarray,
-    n_perp: np.ndarray,
-    p0: np.ndarray,
-    ray_angles: np.ndarray,
-    spacing_m: float | None,
-    anchor_s: float | None,
-    anchor_idx: int,
-    min_perp: float,
-    top_k: int = 1,
-) -> list[tuple[float, float, float, float, float, float]]:
-    rows: list[tuple[float, float, float, float, float, float]] = []
-    for a in alongs:
-        for p_off in perps:
-            if abs(float(p_off)) < min_perp:
-                continue
-            xy = mid + float(a) * u_line + float(p_off) * n_perp
-            cost, hdg, mean_s, cv = _best_heading_for_cam(
-                (float(xy[0]), float(xy[1])),
-                p0, u_line, ray_angles, spacing_m, anchor_s, anchor_idx,
-            )
-            if math.isfinite(cost):
-                rows.append((cost, float(a), float(p_off), hdg, mean_s, cv))
-    rows.sort(key=lambda r: r[0])
-    return rows[:top_k]
-
-
-def _refine_spacing_fov(
-    fov: float,
-    cols: np.ndarray,
-    img_width_px: int,
-    alongs: np.ndarray,
-    perps: np.ndarray,
-    mid: np.ndarray,
-    u_line: np.ndarray,
-    n_perp: np.ndarray,
-    p0: np.ndarray,
-    spacing_m: float | None,
-    anchor_s: float | None,
-    anchor_index: int,
-    coarse_step_m: float,
-    refine_step_m: float,
-) -> tuple[float, float, float, float, float, float] | None:
-    f = focal_px(float(img_width_px), float(fov))
-    ray_angles = np.arctan2(cols - img_width_px * 0.5, f)
-    seeds = _eval_grid_topk(
-        alongs, perps, mid, u_line, n_perp, p0, ray_angles,
-        spacing_m, anchor_s, anchor_index, 10.0, top_k=6,
-    )
-    if not seeds:
-        return None
-    best = seeds[0]
-    min_step = max(0.5, refine_step_m * 0.25)
-    for seed in seeds:
-        cur = seed
-        step = max(coarse_step_m * 0.5, min_step)
-        while step >= min_step:
-            _, ba, bp, _, _, _ = cur
-            fa = (
-                np.arange(ba - 2.0 * step, ba + 2.0 * step + 1e-6, step)
-                if anchor_s is not None
-                else np.array([0.0])
-            )
-            fp = np.arange(bp - 2.0 * step, bp + 2.0 * step + 1e-6, step)
-            cand = _eval_grid_topk(
-                fa, fp, mid, u_line, n_perp, p0, ray_angles,
-                spacing_m, anchor_s, anchor_index, 5.0, top_k=1,
-            )
-            if cand and cand[0][0] < cur[0]:
-                cur = cand[0]
-            step *= 0.5
-        if cur[0] < best[0]:
-            best = cur
-    return best
-
-
-def solve_camera_from_spacing(
-    line_latlon: Sequence[tuple[float, float]],
-    pier_cols_px: Sequence[float],
-    img_width_px: int,
-    *,
-    hfov_candidates: Sequence[float] = (60.0,),
-    spacing_m: float | None = None,
-    anchor_latlon: tuple[float, float] | None = None,
-    anchor_index: int = 0,
-    along_range_m: tuple[float, float] = (-500.0, 500.0),
-    perp_range_m: tuple[float, float] = (-600.0, 600.0),
-    coarse_step_m: float = 40.0,
-    refine_step_m: float = 4.0,
-) -> dict[str, Any]:
-    """Solve camera (lat, lon, heading, hfov) from N>=4 evenly spaced piers on a line."""
-    cols = np.asarray(pier_cols_px, dtype=np.float64).ravel()
-    if cols.size < 4 or not np.all(np.isfinite(cols)):
-        raise ValueError("pier_cols_px needs at least 4 finite pixel columns")
-    if img_width_px <= 0:
-        raise ValueError("img_width_px must be positive")
-    if not 0 <= anchor_index < cols.size:
-        raise ValueError("anchor_index out of range")
-    if spacing_m is not None:
-        _finite_pos(spacing_m, "spacing_m")
-
-    lat0, lon0, kx, p0, u_line = _enu_line(line_latlon)
-    n_perp = np.array([-u_line[1], u_line[0]], dtype=np.float64)
-    end_xy = np.array(
-        [(line_latlon[-1][1] - lon0) * kx, (line_latlon[-1][0] - lat0) * _M_PER_DEG_LAT]
-    )
-    mid = 0.5 * (p0 + end_xy)
-    anchor_s: float | None = None
-    if anchor_latlon is not None:
-        geo_math._validate_latlon(*anchor_latlon)
-        axy = np.array(
-            [(anchor_latlon[1] - lon0) * kx, (anchor_latlon[0] - lat0) * _M_PER_DEG_LAT]
-        )
-        anchor_s = float(np.dot(axy - p0, u_line))
-
-    alongs = (
-        np.arange(along_range_m[0], along_range_m[1] + 1e-6, coarse_step_m)
-        if anchor_s is not None
-        else np.array([0.0])
-    )
-    perps = np.arange(perp_range_m[0], perp_range_m[1] + 1e-6, coarse_step_m)
-    best: dict[str, Any] | None = None
-
-    for fov in hfov_candidates:
-        found = _refine_spacing_fov(
-            float(fov), cols, img_width_px, alongs, perps, mid, u_line, n_perp, p0,
-            spacing_m, anchor_s, anchor_index, coarse_step_m, refine_step_m,
-        )
-        if found is None:
-            continue
-        cost, ba, bp, hdg, mean_s, cv = found
-        if best is None or cost < best["cost"]:
-            xy = mid + ba * u_line + bp * n_perp
-            best = {
-                "lat": round(float(lat0 + xy[1] / _M_PER_DEG_LAT), 7),
-                "lon": round(float(lon0 + xy[0] / kx), 7),
-                "heading_deg": round(math.degrees(hdg) % 360.0, 2),
-                "hfov_deg": float(fov),
-                "perp_distance_m": round(abs(bp), 2),
-                "estimated_spacing_m": round(mean_s, 3),
-                "spacing_cv": round(cv, 5),
-                "along_line_ambiguous": anchor_s is None,
-                "cost": round(cost, 6),
-                "pier_count": int(cols.size),
-            }
-
-    if best is None:
-        raise ValueError("no valid camera pose satisfies forward monotonic pier spacing")
-    return best

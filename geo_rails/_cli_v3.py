@@ -157,12 +157,7 @@ def cmd_trajectory(args: argparse.Namespace) -> int:
     return 0 if res["feasible"] else 1
 
 
-def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
-    doc = sub.add_parser("doctor", help="check dependencies, assets and optional network")
-    doc.add_argument("--network", action="store_true")
-    doc.add_argument("--timeout", type=float, default=5.0)
-    doc.set_defaults(func=cmd_doctor)
-
+def _add_physics_v3_parsers(sub: argparse._SubParsersAction) -> None:
     sh = sub.add_parser("shadow", help="global/regional ShadowFinder band solver")
     sh.add_argument("--date", required=True, help="YYYY-MM-DD")
     sh.add_argument("--time", required=True, help="HH:MM or HH:MM:SS")
@@ -179,6 +174,25 @@ def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     ry.add_argument("rays", help="JSON string or path to JSON ray list")
     ry.add_argument("--sigma-deg", type=float, default=0.5)
     ry.set_defaults(func=cmd_rays)
+
+    ce = sub.add_parser("celestial", help="lunar position/illumination, twilight phases & day-length latitude band")
+    ce.add_argument("--date", required=True, help="YYYY-MM-DD")
+    ce.add_argument("--time", default=None, help="UTC HH:MM")
+    ce.add_argument("--lat", type=float, default=None)
+    ce.add_argument("--lon", type=float, default=None)
+    ce.add_argument("--day-length", type=float, default=None)
+    ce.set_defaults(func=cmd_celestial)
+
+    cb = sub.add_parser("calib", help="Manhattan-world vanishing-point single-image camera calibration")
+    cb.add_argument("image")
+    cb.set_defaults(func=cmd_calib)
+
+
+def _add_intel_v3_parsers(sub: argparse._SubParsersAction) -> None:
+    doc = sub.add_parser("doctor", help="check dependencies, assets and optional network")
+    doc.add_argument("--network", action="store_true")
+    doc.add_argument("--timeout", type=float, default=5.0)
+    doc.set_defaults(func=cmd_doctor)
 
     st = sub.add_parser("standards", help="intersect offline country infrastructure standards")
     st.add_argument("--plug")
@@ -210,14 +224,6 @@ def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     fr.add_argument("--save-thumb", default=None)
     fr.set_defaults(func=cmd_forensics)
 
-    ce = sub.add_parser("celestial", help="lunar position/illumination, twilight phases & day-length latitude band")
-    ce.add_argument("--date", required=True, help="YYYY-MM-DD")
-    ce.add_argument("--time", default=None, help="UTC HH:MM")
-    ce.add_argument("--lat", type=float, default=None)
-    ce.add_argument("--lon", type=float, default=None)
-    ce.add_argument("--day-length", type=float, default=None)
-    ce.set_defaults(func=cmd_celestial)
-
     wb = sub.add_parser("wayback", help="fetch dated Esri Wayback historical satellite timeline & change map")
     wb.add_argument("--lat", type=float, required=True)
     wb.add_argument("--lon", type=float, required=True)
@@ -233,12 +239,13 @@ def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     rr.add_argument("--eps-m", type=float, default=500.0)
     rr.set_defaults(func=cmd_rerank)
 
-    cb = sub.add_parser("calib", help="Manhattan-world vanishing-point single-image camera calibration")
-    cb.add_argument("image")
-    cb.set_defaults(func=cmd_calib)
-
     tr = sub.add_parser("trajectory", help="Viterbi kinematic trajectory solver for multi-frame sequences")
     tr.add_argument("frames_json")
     tr.add_argument("--max-speed", type=float, default=25.0)
     tr.add_argument("--max-jump-km", type=float, default=5.0)
     tr.set_defaults(func=cmd_trajectory)
+
+
+def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
+    _add_physics_v3_parsers(sub)
+    _add_intel_v3_parsers(sub)

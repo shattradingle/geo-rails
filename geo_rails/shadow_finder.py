@@ -108,6 +108,43 @@ def _ang_diff_vec(a: np.ndarray, b: float) -> np.ndarray:
     return np.abs((a - b + 180.0) % 360.0 - 180.0)
 
 
+def _extract_matching_cells(
+    lat_g: np.ndarray,
+    lon_g: np.ndarray,
+    alt_g: np.ndarray,
+    az_g: np.ndarray,
+    target_alt: float,
+    target_sun_az: float | None,
+    alt_tol_deg: float,
+    az_tol_deg: float,
+) -> list[dict[str, float]]:
+    alt_err = np.abs(alt_g - target_alt)
+    mask = (alt_g > 0.0) & (alt_err <= alt_tol_deg)
+    if target_sun_az is not None:
+        az_err = _ang_diff_vec(az_g, target_sun_az)
+        mask &= az_err <= az_tol_deg
+        score_err = alt_err + 0.25 * az_err
+    else:
+        az_err = np.zeros_like(alt_err)
+        score_err = alt_err
+    ys, xs = np.nonzero(mask)
+    denom = max(alt_tol_deg, 1.0)
+    cells = [
+        {
+            "lat": round(float(lat_g[y, x]), 3),
+            "lon": round(float(lon_g[y, x]), 3),
+            "sun_alt_deg": round(float(alt_g[y, x]), 2),
+            "sun_az_deg": round(float(az_g[y, x]), 2),
+            "alt_err_deg": round(float(alt_err[y, x]), 3),
+            "az_err_deg": round(float(az_err[y, x]), 3),
+            "score": round(float(math.exp(-score_err[y, x] / denom)), 4),
+        }
+        for y, x in zip(ys, xs, strict=True)
+    ]
+    cells.sort(key=lambda c: (c["alt_err_deg"] + 0.25 * c["az_err_deg"], abs(c["lat"])))
+    return cells
+
+
 def find_shadow_bands(
     date_iso: str,
     time_hhmm: str,
@@ -128,8 +165,8 @@ def find_shadow_bands(
     target_alt = _resolve_target_altitude(object_height, shadow_length, sun_altitude_deg)
     if not math.isfinite(step_deg) or not 0.1 <= step_deg <= 15.0:
         raise ValueError("step_deg must be in [0.1, 15.0]")
-    if not math.isfinite(alt_tol_deg) or alt_tol_deg <= 0.0:
-        raise ValueError("alt_tol_deg must be positive")
+    if not math.isfinite(alt_tol_deg) or alt_tol_deg <= 0.0 or max_cells < 1:
+        raise ValueError("alt_tol_deg must be positive and max_cells >= 1")
     if shadow_bearing_deg is not None and not math.isfinite(shadow_bearing_deg):
         raise ValueError("shadow_bearing_deg must be finite")
     if lat_range[0] >= lat_range[1] or lon_range[0] >= lon_range[1]:
@@ -140,34 +177,10 @@ def find_shadow_bands(
     lon_vec = np.arange(lon_range[0], lon_range[1] + 1e-9, step_deg, dtype=np.float64)
     lon_g, lat_g = np.meshgrid(lon_vec, lat_vec)
     az_g, alt_g = solar_grid(lat_g, lon_g, dt_utc, time_mode=time_mode)
-
-    alt_err = np.abs(alt_g - target_alt)
-    mask = (alt_g > 0.0) & (alt_err <= alt_tol_deg)
-    target_sun_az: float | None = None
-    if shadow_bearing_deg is not None:
-        target_sun_az = (float(shadow_bearing_deg) + 180.0) % 360.0
-        az_err = _ang_diff_vec(az_g, target_sun_az)
-        mask &= az_err <= az_tol_deg
-        score_err = alt_err + 0.25 * az_err
-    else:
-        az_err = np.zeros_like(alt_err)
-        score_err = alt_err
-
-    ys, xs = np.nonzero(mask)
-    cells: list[dict[str, float]] = []
-    for y, x in zip(ys, xs, strict=True):
-        cells.append(
-            {
-                "lat": round(float(lat_g[y, x]), 3),
-                "lon": round(float(lon_g[y, x]), 3),
-                "sun_alt_deg": round(float(alt_g[y, x]), 2),
-                "sun_az_deg": round(float(az_g[y, x]), 2),
-                "alt_err_deg": round(float(alt_err[y, x]), 3),
-                "az_err_deg": round(float(az_err[y, x]), 3),
-                "score": round(float(math.exp(-score_err[y, x] / max(alt_tol_deg, 1.0))), 4),
-            }
-        )
-    cells.sort(key=lambda c: (c["alt_err_deg"] + 0.25 * c["az_err_deg"], abs(c["lat"])))
+    target_sun_az = None if shadow_bearing_deg is None else (float(shadow_bearing_deg) + 180.0) % 360.0
+    cells = _extract_matching_cells(
+        lat_g, lon_g, alt_g, az_g, target_alt, target_sun_az, alt_tol_deg, az_tol_deg
+    )
     half = step_deg * 0.5
     lat_band = (
         [

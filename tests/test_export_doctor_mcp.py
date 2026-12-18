@@ -100,6 +100,12 @@ def test_mcp_server_protocol_and_tools():
     })
     assert err_call["result"]["isError"] is True
 
+    # Non-object JSON-RPC payloads must return -32600 instead of raising AttributeError.
+    bad_req = mcp_server.handle_request(["not", "an", "object"])
+    assert bad_req["error"]["code"] == -32600
+    bad_params = mcp_server.handle_request({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": "bad"})
+    assert bad_params["error"]["code"] == -32602
+
 
 def test_cli_v3_and_top_level_sdk_exports(capsys):
     assert hasattr(geo_rails, "find_shadow_bands")
