@@ -1,6 +1,6 @@
 [project]
 name = "geo-rails"
-version = "0.14.0"
+version = "0.16.0"
 description = "Autonomous visual geolocation engine with deterministic geometric verification."
 readme = "README.md"
 requires-python = ">=3.12"

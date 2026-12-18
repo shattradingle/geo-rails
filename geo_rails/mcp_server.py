@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from . import (
+    camera_calib,
     celestial,
     doctor,
     export,
@@ -25,6 +26,7 @@ from . import (
     ray_intersect,
     shadow_finder,
     skyline,
+    trajectory,
 )
 
 __all__ = ["TOOL_SPECS", "call_tool", "handle_request", "serve_stdio"]
@@ -207,6 +209,33 @@ TOOL_SPECS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "geo_camera_calib",
+        "description": "Estimate focal length, HFOV, roll and pitch from orthogonal vanishing points or automatically from an image.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_path": {"type": "string"},
+                "vp1": {"type": "array", "items": {"type": "number"}},
+                "vp2": {"type": "array", "items": {"type": "number"}},
+                "width_px": {"type": "integer"},
+                "height_px": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": "geo_trajectory",
+        "description": "Solve maximum-likelihood kinematically feasible trajectory across ordered/timestamped multi-frame candidates.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["frames"],
+            "properties": {
+                "frames": {"type": "array", "items": {"type": "object"}},
+                "max_speed_mps": {"type": "number"},
+                "max_jump_km": {"type": "number"},
+            },
+        },
+    },
 ]
 
 
@@ -278,6 +307,17 @@ def _tool_osm_corridor(args: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"unknown osm_corridor mode: {mode!r}")
 
 
+def _tool_camera_calib(args: dict[str, Any]) -> dict[str, Any]:
+    if args.get("image_path"):
+        return camera_calib.calibrate_from_image(str(args["image_path"]))
+    return camera_calib.calibrate_from_vps(
+        (float(args["vp1"][0]), float(args["vp1"][1])),
+        (float(args["vp2"][0]), float(args["vp2"][1])),
+        int(args["width_px"]),
+        int(args["height_px"]),
+    )
+
+
 _DISPATCH: dict[str, Callable[[dict[str, Any]], Any]] = {
     "geo_doctor": lambda a: doctor.run_doctor(check_network=bool(a.get("check_network", False))),
     "geo_shadow_finder": lambda a: shadow_finder.find_shadow_bands(**a),
@@ -297,6 +337,12 @@ _DISPATCH: dict[str, Callable[[dict[str, Any]], Any]] = {
         "clusters": geo_ranker.geodesic_dbscan(a["candidates"], eps_m=float(a.get("eps_m", 500.0))),
     },
     "geo_osm_corridor": _tool_osm_corridor,
+    "geo_camera_calib": _tool_camera_calib,
+    "geo_trajectory": lambda a: trajectory.solve_trajectory(
+        a["frames"],
+        max_speed_mps=float(a.get("max_speed_mps", 25.0)),
+        max_jump_km=float(a.get("max_jump_km", 5.0)),
+    ),
 }
 
 

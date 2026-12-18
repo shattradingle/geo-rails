@@ -6,17 +6,24 @@ Vision models are good at spotting clues (signage, road markings, bollards, plat
 
 ## How it works
 
-1. **Initial pass (`_detective_intake.py`)** runs in parallel before the first LLM turn:
-   - OCR with overlay/UI text filtering
-   - Street-furniture clue probes (`cues_auto`)
-   - PLONK + GeoCLIP global priors
-   - 26-country hierarchical StreetCLIP (`meta.py` / `furniture_meta.json`) in a warm Unix-socket PyTorch worker (`_aidet_worker.py`, ~2.4s warm)
-   - Foreground person masking (`_match_mask.py`) so people in frame don't throw off visual matching
+1. **Initial pass (`_detective_intake.py` + `forensics.py`)** runs in parallel before the first LLM turn:
+   - Zero-network EXIF/GPS/35mm-FOV, UTC-offset longitude band, embedded-thumbnail crop/edit mismatch, filename timestamp, and C2PA/AI provenance checks (`forensics.py`)
+   - OCR with overlay/UI text filtering + QR/barcode/EMV/SEPA/Swiss-QR/UPI/GS1/Wi-Fi payload decoders (`indoor_clues.py`)
+   - Offline 50+ country fixed-standards intersection (plugs, voltage, frequency, driving side, currency, emergency numbers)
+   - Street-furniture clue probes (`cues_auto`), PLONK + GeoCLIP global priors, and 26-country hierarchical StreetCLIP (`meta.py` / `furniture_meta.json`) in a warm Unix-socket PyTorch worker (`_aidet_worker.py`, ~2.4s warm)
+   - Foreground person masking (`_match_mask.py`) and COPY vs SAME_SCENE vs PARTIAL reverse-image provenance gating
    - Optional Google Lens reverse lookup (`_reverse_serpapi.py`) when OCR finds little or no text, keeping only exact/KG hits and caching results
-2. **Search loop (`detective.py`)**: the vision model queries 20+ tools (`crop`, `ocr`, `nominatim`, `web_search`, `meta_lookup`, `reverse`, `overpass_ring`, `overpass_intersect`, `sat_grid`, `sat_scan`, `skyline`, `sun`, `street`, `street_walk`, `match`, `pose`, `triangulate`, `exclude`).
+2. **Search loop (`detective.py`)**: the vision model queries 30+ deterministic tools across 14 street-view networks (Google Street View, Mapillary Graph API v4 auto-tiled, Panoramax, KartaView, Apple Look Around, Streetside, Yandex, Baidu, Naver, Kakao, Mapy, Geograph, Wikimedia Commons, Já), Esri Wayback historical satellite timelines + change detection (`wayback.py`), roll-aware DEM skylines + terrain corridor scans (`skyline.py`), global ShadowFinder bands (`shadow_finder.py`), lunar/twilight celestial math (`celestial.py`), 2–12 vertical-alignment ray intersections with 80%/95% error ellipses (`ray_intersect.py`), evenly-spaced pier/pole camera resection + China WGS84/GCJ-02/BD-09 datum conversion (`photogrammetry.py`), Manhattan-world vanishing-point camera calibration (`camera_calib.py`), OSM road-bend/corridor matching (`osm_corridor.py`), GeoRanker distance-aware reranking + geodesic DBSCAN (`geo_ranker.py`), and Viterbi multi-frame trajectory solving (`trajectory.py`).
    - Supports mid-run escalation (`--escalate-role vision-high --escalate-step 6`): a cheap fast model handles easy street scenes in 3-9 steps (~$0.004/pin), and hard/rural scenes escalate to a stronger vision model.
-3. **Close-in street snap (`_spot_snap.py`)**: if the loop ends on a neighborhood `RING` candidate, it checks a 5-point 110m cross of street imagery (Google Street View, Panoramax, KartaView) plus a +/-45m step along the best heading, snapping only on geometric/VPR agreement.
-4. **Proof gate (`_detective_gate.py`)**: checks the final trace before outputting `CONFIRMED`, `RING`, or `ABSTAIN`, and writes a side-by-side `proof.png`.
+3. **Close-in street snap (`_spot_snap.py`)**: if the loop ends on a neighborhood `RING` candidate, it checks a 5-point 110m cross of street imagery plus a +/-45m step along the best heading, snapping only on geometric/VPR spatial consensus (`_snap_consensus.py`).
+4. **Proof gate & export (`_detective_gate.py`, `evidence_bayes.py`, `export.py`)**: enforces geometric confirmation plus status-capped Bayesian likelihood ratios, independent-lineage checks, and rival-control gating; writes `proof.png` and exports RFC 7946 GeoJSON, Google Earth KML, and standalone offline HTML reports.
+
+## Agent Skill & Native MCP Server
+
+- **Health check:** `geo-rails doctor [--network]`
+- **Native stdio MCP server (15 deterministic OSINT/physics tools):** `geo-rails mcp` (zero extra MCP dependencies; works with Claude Code, Cursor, Codex, Gemini CLI, OpenCode, and Antigravity)
+- **Standard Agent Skill:** [`skills/geo-rails/SKILL.md`](skills/geo-rails/SKILL.md)
+- **Standalone CLI rails:** `forensics`, `standards`, `codes`, `shadow`, `celestial`, `rays`, `calib`, `wayback`, `rerank`, `trajectory`, `export`, `skyline`, `pose`, `street`, `investigate`
 
 ## Benchmarks
 

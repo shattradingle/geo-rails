@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from . import (
+    camera_calib,
     celestial,
     doctor,
     export,
@@ -17,6 +18,7 @@ from . import (
     mcp_server,
     ray_intersect,
     shadow_finder,
+    trajectory,
     wayback,
 )
 
@@ -140,6 +142,21 @@ def cmd_rerank(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_calib(args: argparse.Namespace) -> int:
+    res = camera_calib.calibrate_from_image(args.image)
+    _print(res)
+    return 0 if res.get("ok") else 1
+
+
+def cmd_trajectory(args: argparse.Namespace) -> int:
+    frames = json.loads(Path(args.frames_json).read_text(encoding="utf-8"))
+    res = trajectory.solve_trajectory(
+        frames, max_speed_mps=args.max_speed, max_jump_km=args.max_jump_km
+    )
+    _print(res)
+    return 0 if res["feasible"] else 1
+
+
 def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     doc = sub.add_parser("doctor", help="check dependencies, assets and optional network")
     doc.add_argument("--network", action="store_true")
@@ -215,3 +232,13 @@ def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     rr.add_argument("--sigma-km", type=float, default=25.0)
     rr.add_argument("--eps-m", type=float, default=500.0)
     rr.set_defaults(func=cmd_rerank)
+
+    cb = sub.add_parser("calib", help="Manhattan-world vanishing-point single-image camera calibration")
+    cb.add_argument("image")
+    cb.set_defaults(func=cmd_calib)
+
+    tr = sub.add_parser("trajectory", help="Viterbi kinematic trajectory solver for multi-frame sequences")
+    tr.add_argument("frames_json")
+    tr.add_argument("--max-speed", type=float, default=25.0)
+    tr.add_argument("--max-jump-km", type=float, default=5.0)
+    tr.set_defaults(func=cmd_trajectory)
