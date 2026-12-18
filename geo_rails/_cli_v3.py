@@ -4,9 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
-from . import doctor, export, indoor_clues, mcp_server, ray_intersect, shadow_finder
+from . import (
+    celestial,
+    doctor,
+    export,
+    forensics,
+    geo_ranker,
+    indoor_clues,
+    mcp_server,
+    ray_intersect,
+    shadow_finder,
+    wayback,
+)
 
 
 def _print(payload: object) -> None:
@@ -90,6 +102,44 @@ def cmd_mcp(_args: argparse.Namespace) -> int:
     return mcp_server.serve_stdio()
 
 
+def cmd_forensics(args: argparse.Namespace) -> int:
+    rep = forensics.analyze_image_forensics(args.image, save_thumbnail_to=args.save_thumb)
+    _print(rep)
+    return 0
+
+
+def cmd_celestial(args: argparse.Namespace) -> int:
+    if args.day_length is not None:
+        _print(celestial.solve_lat_from_day_length(args.date, args.day_length))
+        return 0
+    if args.lat is None or args.lon is None:
+        raise ValueError("provide --lat and --lon (or --day-length)")
+    out: dict[str, object] = {"twilight": celestial.solar_twilight_times(args.lat, args.lon, args.date)}
+    if args.time:
+        t = args.time if len(args.time) > 5 else f"{args.time}:00"
+        dt = datetime.fromisoformat(f"{args.date}T{t}").replace(tzinfo=UTC)
+        out["moon_position"] = celestial.moon_position(args.lat, args.lon, dt)
+        out["moon_illumination"] = celestial.moon_illumination(dt)
+    _print(out)
+    return 0
+
+
+def cmd_wayback(args: argparse.Namespace) -> int:
+    res = wayback.fetch_wayback_timeline(
+        args.lat, args.lon, args.out_dir, zoom=args.zoom, count=args.count, target_date=args.target_date
+    )
+    _print(res)
+    return 0 if res["count"] > 0 else 1
+
+
+def cmd_rerank(args: argparse.Namespace) -> int:
+    raw = json.loads(Path(args.candidates_json).read_text(encoding="utf-8"))
+    ranked = geo_ranker.distance_aware_rerank(raw, sigma_km=args.sigma_km)
+    clusters = geo_ranker.geodesic_dbscan(raw, eps_m=args.eps_m)
+    _print({"reranked": ranked, "clusters": clusters})
+    return 0
+
+
 def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
     doc = sub.add_parser("doctor", help="check dependencies, assets and optional network")
     doc.add_argument("--network", action="store_true")
@@ -137,3 +187,31 @@ def add_v3_parsers(sub: argparse._SubParsersAction) -> None:
 
     mc = sub.add_parser("mcp", help="run stdio JSON-RPC 2.0 MCP server for AI agents")
     mc.set_defaults(func=cmd_mcp)
+
+    fr = sub.add_parser("forensics", help="extract EXIF, GPS, 35mm FOV, thumbnail crop mismatch & C2PA markers")
+    fr.add_argument("image")
+    fr.add_argument("--save-thumb", default=None)
+    fr.set_defaults(func=cmd_forensics)
+
+    ce = sub.add_parser("celestial", help="lunar position/illumination, twilight phases & day-length latitude band")
+    ce.add_argument("--date", required=True, help="YYYY-MM-DD")
+    ce.add_argument("--time", default=None, help="UTC HH:MM")
+    ce.add_argument("--lat", type=float, default=None)
+    ce.add_argument("--lon", type=float, default=None)
+    ce.add_argument("--day-length", type=float, default=None)
+    ce.set_defaults(func=cmd_celestial)
+
+    wb = sub.add_parser("wayback", help="fetch dated Esri Wayback historical satellite timeline & change map")
+    wb.add_argument("--lat", type=float, required=True)
+    wb.add_argument("--lon", type=float, required=True)
+    wb.add_argument("--out-dir", required=True)
+    wb.add_argument("--zoom", type=int, default=17)
+    wb.add_argument("--count", type=int, default=4)
+    wb.add_argument("--target-date", default=None)
+    wb.set_defaults(func=cmd_wayback)
+
+    rr = sub.add_parser("rerank", help="distance-aware multi-source candidate reranker & geodesic DBSCAN")
+    rr.add_argument("candidates_json")
+    rr.add_argument("--sigma-km", type=float, default=25.0)
+    rr.add_argument("--eps-m", type=float, default=500.0)
+    rr.set_defaults(func=cmd_rerank)

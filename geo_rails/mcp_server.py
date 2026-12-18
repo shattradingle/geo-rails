@@ -10,12 +10,17 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
+    celestial,
     doctor,
     export,
+    forensics,
+    geo_ranker,
     indoor_clues,
+    osm_corridor,
     photogrammetry,
     ray_intersect,
     shadow_finder,
@@ -25,7 +30,7 @@ from . import (
 __all__ = ["TOOL_SPECS", "call_tool", "handle_request", "serve_stdio"]
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "geo-rails", "version": "0.15.0"}
+SERVER_INFO = {"name": "geo-rails", "version": "0.16.0"}
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
@@ -149,6 +154,59 @@ TOOL_SPECS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "geo_forensics",
+        "description": "Extract EXIF GPS, 35mm FOV, UTC offset longitude band, embedded-thumbnail crop mismatch, filename timestamp and C2PA/AI markers.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["image_path"],
+            "properties": {"image_path": {"type": "string"}},
+        },
+    },
+    {
+        "name": "geo_celestial",
+        "description": "Compute lunar azimuth/altitude/illumination, solar twilight times, or latitude band from day length.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["date_iso"],
+            "properties": {
+                "date_iso": {"type": "string"},
+                "time_utc": {"type": "string"},
+                "lat": {"type": "number"},
+                "lon": {"type": "number"},
+                "day_length_hours": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "geo_rerank",
+        "description": "Distance-aware cross-source candidate reranking (GeoRanker) plus geodesic DBSCAN clustering.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["candidates"],
+            "properties": {
+                "candidates": {"type": "array", "items": {"type": "object"}},
+                "sigma_km": {"type": "number"},
+                "eps_m": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "geo_osm_corridor",
+        "description": "Scan OSM polylines by compass bearing, road bend angle and side-of-road features, or intersect two linear classes.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["mode"],
+            "properties": {
+                "mode": {"type": "string", "enum": ["scan_road", "intersect_lines", "sample"]},
+                "ways": {"type": "array", "items": {"type": "object"}},
+                "ways_a": {"type": "array", "items": {"type": "object"}},
+                "ways_b": {"type": "array", "items": {"type": "object"}},
+                "target_bearing_deg": {"type": "number"},
+                "step_m": {"type": "number"},
+            },
+        },
+    },
 ]
 
 
@@ -190,6 +248,36 @@ def _tool_export(args: dict[str, Any]) -> dict[str, Any]:
     raise ValueError(f"unsupported export format: {fmt!r}")
 
 
+def _tool_celestial(args: dict[str, Any]) -> dict[str, Any]:
+    d = str(args["date_iso"])
+    if args.get("day_length_hours") is not None:
+        return celestial.solve_lat_from_day_length(d, float(args["day_length_hours"]))
+    lat, lon = float(args["lat"]), float(args["lon"])
+    out: dict[str, Any] = {"twilight": celestial.solar_twilight_times(lat, lon, d)}
+    if args.get("time_utc"):
+        t = str(args["time_utc"])
+        dt = datetime.fromisoformat(f"{d}T{t if len(t) > 5 else t + ':00'}").replace(tzinfo=UTC)
+        out["moon_position"] = celestial.moon_position(lat, lon, dt)
+        out["moon_illumination"] = celestial.moon_illumination(dt)
+    return out
+
+
+def _tool_osm_corridor(args: dict[str, Any]) -> dict[str, Any]:
+    mode = str(args.get("mode") or "")
+    if mode == "sample":
+        pts = osm_corridor.sample_corridor_points(args["ways"], step_m=float(args.get("step_m", 400.0)))
+        return {"count": len(pts), "points": pts[:200]}
+    if mode == "intersect_lines":
+        hits = osm_corridor.find_line_intersections(args["ways_a"], args["ways_b"])
+        return {"count": len(hits), "hits": hits}
+    if mode == "scan_road":
+        hits = osm_corridor.scan_road_geometry(
+            args["ways"], target_bearing_deg=float(args["target_bearing_deg"])
+        )
+        return {"count": len(hits), "hits": hits}
+    raise ValueError(f"unknown osm_corridor mode: {mode!r}")
+
+
 _DISPATCH: dict[str, Callable[[dict[str, Any]], Any]] = {
     "geo_doctor": lambda a: doctor.run_doctor(check_network=bool(a.get("check_network", False))),
     "geo_shadow_finder": lambda a: shadow_finder.find_shadow_bands(**a),
@@ -202,6 +290,13 @@ _DISPATCH: dict[str, Callable[[dict[str, Any]], Any]] = {
         a["photo_ridge"], a["horizon_360"], roll_max_deg=float(a.get("roll_max_deg", 2.0))
     ),
     "geo_export_case": _tool_export,
+    "geo_forensics": lambda a: forensics.analyze_image_forensics(a["image_path"]),
+    "geo_celestial": _tool_celestial,
+    "geo_rerank": lambda a: {
+        "reranked": geo_ranker.distance_aware_rerank(a["candidates"], sigma_km=float(a.get("sigma_km", 25.0))),
+        "clusters": geo_ranker.geodesic_dbscan(a["candidates"], eps_m=float(a.get("eps_m", 500.0))),
+    },
+    "geo_osm_corridor": _tool_osm_corridor,
 }
 
 
