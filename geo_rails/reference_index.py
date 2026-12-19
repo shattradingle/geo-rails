@@ -129,3 +129,7 @@ def main() -> None:
     parser.add_argument("index", type=Path)
     args = parser.parse_args()
     print(json.dumps({"indexed": build(args.manifest, args.index)}))
+
+
+if __name__ == "__main__":
+    main()
