@@ -114,18 +114,24 @@ def load_manifest(path: str | Path) -> list[ManifestRow]:
         raise ValueError(f"{target}: duplicate manifest ids")
     return rows
 
-def validate_strata(rows: list[ManifestRow]) -> None:
-    if len(rows) != 50:
-        raise ValueError(f"blind manifest must have 50 rows, got {len(rows)}")
+def validate_strata(
+    rows: list[ManifestRow],
+    *,
+    expected_rows: int | None = 50,
+    per_stratum: int | None = 10,
+) -> None:
+    if expected_rows is not None and len(rows) != expected_rows:
+        raise ValueError(f"blind manifest must have {expected_rows} rows, got {len(rows)}")
     counts = {name: 0 for name in STRATA}
     for row in rows:
         hits = [name for name in STRATA if name in row.tags]
         if len(hits) != 1:
             raise ValueError(f"{row.id}: expected exactly one stratum tag, got {hits}")
         counts[hits[0]] += 1
-    bad = {name: count for name, count in counts.items() if count != 10}
-    if bad:
-        raise ValueError(f"strata must have 10 rows each: {bad}")
+    if per_stratum is not None:
+        bad = {name: count for name, count in counts.items() if count != per_stratum}
+        if bad:
+            raise ValueError(f"strata must have {per_stratum} rows each: {bad}")
 
 def _pct(count: int, total: int) -> float:
     return round(100.0 * count / total, 2) if total else 0.0
@@ -472,10 +478,9 @@ def _sample_predictions(rows: list[ManifestRow]) -> list[Prediction]:
 
 def dry_run(path: str | Path) -> dict:
     rows = load_manifest(path)
-    if len(rows) == 50:
-        validate_strata(rows)
+    validate_strata(rows, expected_rows=None, per_stratum=None)
     checks, fixture = _fixture_checks()
-    checks.append({"name": "manifest:rows", "ok": len(rows) == 50})
+    checks.append({"name": "manifest:rows", "ok": len(rows) > 0})
     return {"ok": all(c["ok"] for c in checks), "manifest": str(path), "rows": len(rows), "checks": checks, "fixture_metrics": fixture, "sample_metrics": evaluate(rows, _sample_predictions(rows))}
 
 def build_manifest(seed: str | Path, out: str | Path) -> dict:

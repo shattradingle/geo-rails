@@ -247,3 +247,48 @@ def test_offline_rescore_cli_and_unknown_id_validation(
     bad_report.write_text(json.dumps({"predictions": [{"id": "missing_99", "lat": 0.0, "lon": 0.0, "tier": "RING"}]}), encoding="utf-8")
     with pytest.raises(ValueError, match="missing_99"):
         eval_blind.rescore_report(manifest, bad_report)
+
+
+def test_validate_strata_supports_noncanonical_manifest_shapes() -> None:
+    rows = [
+        _row(f"f{index:03d}", ("rural_baltic" if index < 40 else "americas", "independent_capture"))
+        for index in range(80)
+    ]
+    eval_blind.validate_strata(rows, expected_rows=None, per_stratum=None)
+
+    with pytest.raises(ValueError, match="exactly one stratum"):
+        eval_blind.validate_strata(
+            rows[:2] + [_row("bad", ("americas", "rural_baltic"))],
+            expected_rows=None,
+            per_stratum=None,
+        )
+    with pytest.raises(ValueError, match="blind manifest must have 50 rows"):
+        eval_blind.validate_strata(rows)
+    with pytest.raises(ValueError, match="10 rows each"):
+        eval_blind.validate_strata(
+            [_row(f"c{index:03d}", ("urban_eu",)) for index in range(50)]
+        )
+
+
+def test_dry_run_accepts_eighty_row_four_stratum_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "manifest.jsonl"
+    tags_cycle = ("urban_eu", "rural_baltic", "americas", "asia_oceania")
+    labels = ("independent_capture", "same_provider")
+    manifest.write_text(
+        "\n".join(
+            json.dumps({
+                "id": f"f{index:03d}",
+                "image": f"f{index:03d}.jpg",
+                "gt_lat": 51.5,
+                "gt_lon": -0.1,
+                "tags": [tags_cycle[index % 4], "gb", labels[index % 2]],
+            })
+            for index in range(80)
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    result = eval_blind.dry_run(manifest)
+    assert result["ok"] is True
+    assert result["rows"] == 80
+    assert result["sample_metrics"]["n"] == 80
