@@ -30,13 +30,37 @@ def test_catalog_retrieval(tmp_path, monkeypatch):
         index.build(catalog, db)
     paths[3].write_bytes(paths[5].read_bytes())
     monkeypatch.setenv("GEO_RAILS_REFERENCE_INDEX", str(db))
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.2")
     ctx = ToolContext(paths[0], tmp_path, Board(tmp_path / "b.json"))
     result = index.retrieve(ctx)
+    assert result["min_similarity"] == 0.2
     assert [h["lat"] for h in result["hits"]] == [2, 4]
     index.register(ctx, result)
     assert ctx.candidate_views["p01"] == [str(paths[1])]
     assert ctx.view_coords[str(paths[1])] == (2, 1)
+    assert "sim=" in ctx.board.candidates["p01"].label
+    assert "sim=" in ctx.board.candidates["p01"].evidence[0]["note"]
     assert enforce_proof_gate(ctx.board, [], "p01", "CONFIRMED")["tier"] == "ABSTAIN"
+
+    # String paths work and default threshold filters weak hits (<0.25)
+    monkeypatch.delenv("GEO_RAILS_REFERENCE_MIN_SIM", raising=False)
+    filtered = index.search(str(db), str(paths[0]))
+    assert [h["lat"] for h in filtered] == [2]
+    assert index.search(db, paths[0], min_similarity=0.8) == []
+    with pytest.raises(ValueError, match="min_similarity"):
+        index.search(db, paths[0], min_similarity=1.5)
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "bad")
+    with pytest.raises(ValueError, match="GEO_RAILS_REFERENCE_MIN_SIM"):
+        index.retrieve(ctx)
+
+    # register() also skips hits below min_similarity if passed directly
+    ctx2 = ToolContext(paths[0], tmp_path, Board(tmp_path / "b2.json"))
+    index.register(ctx2, {
+        "ok": True,
+        "min_similarity": 0.25,
+        "hits": [{"path": str(paths[1]), "lat": 2, "lon": 1, "source": "s", "similarity": 0.12}],
+    })
+    assert ctx2.board.candidates == {}
 
 
 def test_invalid_catalog_never_published(tmp_path):

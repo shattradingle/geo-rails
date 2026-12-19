@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import sqlite3
 from contextlib import closing
@@ -18,6 +19,27 @@ from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._img_dup import detect_same_image
 from .embed_vpr import embed_vpr
 from .geo_math import distance_m
+
+DEFAULT_MIN_SIMILARITY = 0.25
+
+
+def _min_similarity(raw: float | str | None = None) -> float:
+    source = "min_similarity"
+    if raw is None:
+        env = os.environ.get("GEO_RAILS_REFERENCE_MIN_SIM")
+        if env is None or not env.strip():
+            return DEFAULT_MIN_SIMILARITY
+        raw = env.strip()
+        source = "GEO_RAILS_REFERENCE_MIN_SIM"
+    if isinstance(raw, bool):
+        raise TypeError(f"{source} must be a finite number in [-1, 1]")
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{source} must be a finite number in [-1, 1]") from exc
+    if not math.isfinite(value) or not -1.0 <= value <= 1.0:
+        raise ValueError(f"{source} must be a finite number in [-1, 1]")
+    return value
 
 
 def _digest(path: Path) -> str:
@@ -87,17 +109,28 @@ def _rank(index: Path, vector: np.ndarray):
             ).fetchone()
 
 
-def search(index: Path, query: Path, limit: int = 5) -> list[dict]:
-    digest = _digest(query)
+def search(
+    index: Path | str,
+    query: Path | str,
+    limit: int = 5,
+    *,
+    min_similarity: float | None = None,
+) -> list[dict]:
+    index_path = Path(index)
+    query_path = Path(query)
+    threshold = _min_similarity(min_similarity)
+    digest = _digest(query_path)
     hits = []
     try:
-        with closing(_rank(index, _encode([str(query)])[0])) as ranked:
+        with closing(_rank(index_path, _encode([str(query_path)])[0])) as ranked:
             for score, (path, lat, lon, source, sha) in ranked:
+                if score < threshold:
+                    break
                 if sha == digest or not Path(path).is_file() or _digest(Path(path)) != sha:
                     continue
                 if any(distance_m(lat, lon, h["lat"], h["lon"]) < 30 for h in hits):
                     continue
-                if detect_same_image(query, path)["same_image_match"]:
+                if detect_same_image(query_path, path)["same_image_match"]:
                     continue
                 hits.append(dict(path=path, lat=lat, lon=lon, source=source, similarity=round(score, 5)))
                 if len(hits) >= limit:
@@ -109,14 +142,25 @@ def search(index: Path, query: Path, limit: int = 5) -> list[dict]:
 
 def retrieve(ctx: ToolContext) -> dict:
     index = Path(os.environ["GEO_RAILS_REFERENCE_INDEX"]).expanduser()
-    return {"ok": True, "hits": search(index, ctx.query_image)}
+    threshold = _min_similarity()
+    return {"ok": True, "min_similarity": threshold, "hits": search(index, ctx.query_image, min_similarity=threshold)}
 
 
 def register(ctx: ToolContext, result: dict) -> None:
+    threshold = _min_similarity(result.get("min_similarity"))
     for hit in result.get("hits", []):
+        sim = float(hit.get("similarity", 0.0))
+        if not math.isfinite(sim) or sim < threshold:
+            continue
         lat, lon = hit["lat"], hit["lon"]
-        cid = upsert_candidate(ctx.board, "Local visual prior", lat, lon,
-                               "turn0 local visual prior", next_id(ctx.board, "p"))
+        cid = upsert_candidate(
+            ctx.board,
+            f"Local visual prior (sim={sim:.2f})",
+            lat,
+            lon,
+            f"turn0 local visual prior sim={sim:.3f}",
+            next_id(ctx.board, "p"),
+        )
         hit["candidate_id"] = cid
         path = hit.pop("path")
         ctx.candidate_views.setdefault(cid, []).append(path)

@@ -201,7 +201,8 @@ def test_stage2_default_fetch_uses_free_sources_and_strict_bounds(
     with pytest.raises(ValueError):
         stage2.default_fetch(51.5, -0.1, tmp_path / "x", (0.0,), 300.0, 1)
 
-    assert stage2.bounded_timeout(20.0) == 12.0
+    assert stage2.bounded_timeout(20.0) == 20.0
+    assert stage2.bounded_timeout(45.0) == 30.0
     for bad_timeout in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             stage2.bounded_timeout(bad_timeout)
