@@ -13,7 +13,7 @@ from .board import Board
 
 CLUSTER_SCALE_KM = 250.0
 DEDUPE_M = 25_000.0
-MAX_PRIORS = 6
+MAX_PRIORS = 10
 SOURCE_WEIGHT = {"plonk": 1.25, "geoclip": 1.0}
 
 
@@ -43,7 +43,7 @@ def _collect_spots(
         rows = payload.get("hotspots")
         if not isinstance(rows, list):
             continue
-        for idx, row in enumerate(rows[:5]):
+        for idx, row in enumerate(rows[:MAX_PRIORS]):
             if not isinstance(row, dict):
                 continue
             lat, lon = _finite(row.get("lat")), _finite(row.get("lon"))
@@ -88,18 +88,17 @@ def rank_consensus_spots(
     meta_scores = _meta_country_scores(meta_res)
     eliminated = _eliminated_countries(cues_res)
     scored: list[PriorSpot] = []
-    for idx, (src, lat, lon, prob) in enumerate(raw):
+    for src, lat, lon, prob in raw:
         base = prob * SOURCE_WEIGHT.get(src, 1.0)
         cross = 0.0
-        for jdx, (other_src, olat, olon, oprob) in enumerate(raw):
-            if idx == jdx:
+        for other_src, olat, olon, oprob in raw:
+            if other_src == src:
                 continue
             dist_km = geo_math.distance_m(lat, lon, olat, olon) / 1000.0
             if not math.isfinite(dist_km):
                 continue
             kernel = math.exp(-dist_km / CLUSTER_SCALE_KM)
-            mult = 0.75 if other_src != src else 0.25
-            cross += mult * oprob * SOURCE_WEIGHT.get(other_src, 1.0) * kernel
+            cross = max(cross, 0.75 * oprob * SOURCE_WEIGHT.get(other_src, 1.0) * kernel)
         weight = 1.0 + 0.8 * country_plausibility(lat, lon, meta_scores)
         if eliminated_country_at(lat, lon, eliminated) is not None:
             weight *= 0.25
@@ -108,21 +107,31 @@ def rank_consensus_spots(
     return scored
 
 
+def _diverse(ranked: list[PriorSpot]) -> list[PriorSpot]:
+    """Reserve broad coverage before revisiting distinct local alternatives."""
+    selected: list[PriorSpot] = []
+    for radius, cap in ((DEDUPE_M, 8), (250.0, MAX_PRIORS)):
+        for spot in ranked:
+            if any(geo_math.distance_m(spot.lat, spot.lon, s.lat, s.lon) < radius for s in selected):
+                continue
+            selected.append(spot)
+            if len(selected) >= cap:
+                break
+    return selected
+
+
 def register_consensus_priors(
     board: Board, plonk_res: dict[str, Any], geoclip_res: dict[str, Any],
     *, meta_res: dict[str, Any] | None = None, cues_res: dict[str, Any] | None = None,
 ) -> list[str]:
-    """Deterministically insert up to 6 deduplicated Turn-0 priors by consensus rank."""
+    """Deterministically insert up to 10 deduplicated Turn-0 priors by consensus rank."""
     ranked = rank_consensus_spots(plonk_res, geoclip_res, meta_res=meta_res, cues_res=cues_res)
     if not ranked:
         return []
     ids: list[str] = []
     by_source: dict[str, list[str]] = {"plonk": [], "geoclip": []}
-    chosen: list[tuple[float, float]] = []
     with board.lock:
-        for spot in ranked:
-            if any(geo_math.distance_m(spot.lat, spot.lon, a, b) < DEDUPE_M for a, b in chosen):
-                continue
+        for spot in _diverse(ranked):
             label = f"{spot.source} hotspot {spot.lat:.4f},{spot.lon:.4f}"
             cid = upsert_candidate(
                 board, label, spot.lat, spot.lon, f"turn0 {spot.source} prior",
@@ -131,9 +140,7 @@ def register_consensus_priors(
                 board.candidates[cid].probability_share = round(spot.score, 6)
             ids.append(cid)
             by_source.setdefault(spot.source, []).append(cid)
-            chosen.append((spot.lat, spot.lon))
-            if len(chosen) >= MAX_PRIORS:
-                break
+        board.save()
     for src, payload in (("plonk", plonk_res), ("geoclip", geoclip_res)):
         if isinstance(payload, dict) and payload.get("ok"):
             payload["registered"] = by_source.get(src, [])

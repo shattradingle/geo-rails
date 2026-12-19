@@ -202,7 +202,7 @@ def test_replay_lab_evaluates_saved_runs_at_zero_cost(tmp_path: Path) -> None:
         "final": {"candidate_id": "p99", "lat": 40.0, "lon": 10.0},
         "steps": 5,
         "est_cost_usd": 0.05,
-        "trace": [{"step": 0, "action": "nominatim", "ok": True, "result": {"candidates": [{"candidate_id": "h01"}]}}],
+        "trace": [{"step": 0, "action": "nominatim", "ok": True, "result": {"candidates": [{"candidate_id": "h01", "lat": 51.5, "lon": -0.1}]}}],
     }))
     out = replay_lab.replay_runs(manifest, tmp_path / "runs", live_snap=False)
     assert out["ok"] is True

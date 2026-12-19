@@ -149,6 +149,15 @@ def _pick(
     return max(active, key=lambda c: _pick_key(c, priors, g3_scores))
 
 
+def _bound_match(result: dict, cand: Candidate) -> bool:
+    if result.get("candidate_id", cand.id) != cand.id:
+        return False
+    if "view_lat" not in result and "view_lon" not in result:
+        return True
+    return _near_hit({"candidate_id": cand.id, "lat": result.get("view_lat"),
+                      "lon": result.get("view_lon")}, cand)
+
+
 def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str | None]:
     for entry in trace:
         if entry.get("action") != "match" or not entry.get("ok"):
@@ -156,7 +165,7 @@ def _match_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, st
         args, result = entry.get("args"), entry.get("result")
         if not isinstance(args, dict) or not isinstance(result, dict):
             continue
-        if args.get("candidate_id") != cand.id:
+        if args.get("candidate_id") != cand.id or not _bound_match(result, cand):
             continue
         if result.get("same_image_match") is True:
             continue
@@ -215,75 +224,38 @@ def _pose_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str
     return False, None
 
 
-def _nominatim_proof(trace: list[dict[str, Any]], cand: Candidate) -> tuple[bool, str | None]:
-    for entry in trace:
-        if entry.get("action") != "nominatim" or not entry.get("ok"):
-            continue
-        result = entry.get("result")
-        if not isinstance(result, dict):
-            continue
-        rows = result.get("candidates")
-        if not isinstance(rows, list):
-            continue
-        exact = any(
-            isinstance(row, dict) and row.get("candidate_id") == cand.id
-            for row in rows
-        )
-        if not exact:
-            continue
-        if _has_confirming_visual(trace, cand):
-            return True, None
-    return False, None
-
-
-def _has_confirming_visual(trace: list[dict[str, Any]], cand: Candidate) -> bool:
-    """Require a passing geometric match; mere street-view existence is never proof."""
-    for entry in trace:
-        if entry.get("action") != "match" or not entry.get("ok"):
-            continue
-        args, result = entry.get("args"), entry.get("result")
-        if not isinstance(args, dict) or not isinstance(result, dict):
-            continue
-        if args.get("candidate_id") != cand.id:
-            continue
-        if result.get("same_image_match") is True:
-            continue
-        inliers = _finite_num(result.get("inliers"))
-        if inliers is None:
-            continue
-        decision = str(result.get("decision") or "ABSTAIN")
-        if visual_lock_ok(inliers, decision, _result_vpr_sim(result)):
-            return True
-    return False
-
-
-def _is_bare_turn0_prior(cand: Candidate) -> bool:
-    if not cand.id.startswith("p"):
+def _near_hit(row: dict, cand: Candidate) -> bool:
+    if row.get("candidate_id") != cand.id:
         return False
-    return all(
-        any(tok in str(ev).lower() for tok in ("turn0", "prior"))
-        for ev in (cand.evidence or ())
-    )
+    lat, lon = _finite_num(row.get("lat")), _finite_num(row.get("lon"))
+    return (lat is not None and lon is not None and abs(lat) <= 90 and abs(lon) <= 180
+            and geo_math.distance_m(lat, lon, cand.lat, cand.lon) <= NEAR_M)
 
 
-def _has_non_prior_evidence(cand: Candidate) -> bool:
-    return any(
-        "turn0" not in str(ev).lower() and "prior" not in str(ev).lower()
-        for ev in cand.evidence
-    )
+def _locations(res: dict) -> list:
+    if isinstance(res.get("candidates"), list):
+        return res["candidates"]
+    return [dict(hit, candidate_id=cid) for hit, cid in
+            zip(res.get("hits") or [], res.get("registered") or [], strict=False)
+            if isinstance(hit, dict)]
 
 
-def _ring_support(trace: list[dict[str, Any]], board: Board) -> list[str]:
-    reasons: list[str] = []
+def _ring_support(trace: list[dict[str, Any]], cand: Candidate) -> list[str]:
+    reasons = []
     for entry in trace:
+        res = entry.get("result")
+        if not entry.get("ok") or not isinstance(res, dict):
+            continue
         action = entry.get("action")
-        if action in RING_TOOLS and entry.get("ok"):
-            reasons.append(f"{action} narrowed the search")
-    investigated = [c for c in _active(board) if not _is_bare_turn0_prior(c)]
-    if len(investigated) >= 2:
-        reasons.append("multiple converging hypotheses")
-    if any(_has_non_prior_evidence(c) for c in _active(board)):
-        reasons.append("active candidate carries evidence")
+        if action == "match" and (entry.get("args") or {}).get("candidate_id") == cand.id:
+            if _bound_match(res, cand) and not res.get("same_image_match") and res.get("decision") in {
+                "PLAUSIBLE", "STRONG", "LOCK", "CONFIRMED",
+            } and (_finite_num(res.get("inliers")) or 0) >= 8:
+                reasons.append("candidate has visual correspondence")
+        elif action in {"nominatim", "overpass_intersect", "overpass_ring", "sat_scan"}:
+            rows = _locations(res)
+            if any(isinstance(r, dict) and _near_hit(r, cand) for r in rows):
+                reasons.append(f"{action} returned this location")
     return list(dict.fromkeys(reasons))
 
 
@@ -314,80 +286,89 @@ def _record_match_ledger(
             features=("inliers", "vpr_sim", "ransac_decision"),
             note=f"match {dec} {int(inl)} inliers",
         )
-    else:
-        ledger.add_evidence(
-            cand_id, 2.0, "observation", "image",
-            note=f"match {dec} {int(inl)} inliers (below lock)",
-        )
     return False
 
 
-def _record_other_ledger(
-    ledger: BayesianLedger, cand_id: str, act: Any,
-    args: dict[str, Any], res: dict[str, Any],
-) -> None:
-    if act == "pose" and isinstance(res.get("solved"), dict):
-        err = _finite_num(res["solved"].get("error_radius_m"))
-        if err is not None and 0.0 <= err <= 50.0 and _distinct_landmarks(args.get("landmarks") or []):
-            ledger.add_evidence(
-                cand_id, 40.0, "computed", "geometry",
-                note=f"pose resection err={err:.1f}m",
-            )
-    elif act == "nominatim":
-        rows = res.get("candidates")
-        if isinstance(rows, list) and any(isinstance(r, dict) and r.get("candidate_id") == cand_id for r in rows):
-            ledger.add_evidence(cand_id, 12.0, "zoomed_ocr", "text", note="exact nominatim hit")
-    elif act in {"street", "offstreet", "planning_photos", "gsv_history", "doc_exhaust"}:
-        if res.get("candidate_id") == cand_id and int(res.get("count") or 0) > 0:
-            ledger.add_evidence(cand_id, 2.5, "observation", "reference", note=f"{act} views available")
+def with_intake_ocr(trace: list[dict], intake: dict | None) -> list[dict]:
+    ocr = (intake or {}).get("ocr") or {}
+    return [{"action": "ocr", "ok": ocr.get("ok"), "result": ocr}, *trace] if ocr else trace
 
 
-def _record_trace_ledger(
-    ledger: BayesianLedger, cand_id: str, trace: list[dict[str, Any]],
-) -> bool:
-    same_copy = False
+def _ocr_text(res: dict) -> set[str]:
+    texts = set()
+    for line in res.get("lines") or []:
+        if isinstance(line, dict) and (_finite_num(line.get("confidence")) or 0) >= 0.85:
+            text = str(line.get("text") or "").strip().casefold()
+            if sum(c.isalnum() for c in text) >= 6:
+                texts.add(text)
+    return texts
+
+
+def _text_anchor(trace: list[dict], cand: Candidate) -> bool:
+    """Require query OCR to agree with a mapped feature at the proposed location."""
+    seen = set()
     for entry in trace:
-        if not isinstance(entry, dict):
+        res = entry.get("result")
+        if not entry.get("ok") or not isinstance(res, dict):
             continue
-        act = entry.get("action")
-        args = entry.get("args") if isinstance(entry.get("args"), dict) else {}
-        res = entry.get("result") if isinstance(entry.get("result"), dict) else {}
-        if act == "match" and args.get("candidate_id") == cand_id:
-            same_copy = _record_match_ledger(ledger, cand_id, entry, res) or same_copy
-        elif entry.get("ok"):
-            _record_other_ledger(ledger, cand_id, act, args, res)
+        if entry.get("action") == "ocr" and (entry.get("args") or {}).get("image", "query") == "query":
+            seen.update(_ocr_text(res))
+        elif entry.get("action") == "nominatim":
+            for row in res.get("candidates") or []:
+                if isinstance(row, dict) and _near_hit(row, cand):
+                    names = {part.strip().casefold() for part in str(row.get("display_name") or "").split(",")}
+                    if seen & names:
+                        return True
+    return False
+
+
+def _record_trace_ledger(ledger: BayesianLedger, cand: Candidate, trace: list[dict]) -> bool:
+    same_copy = False
+    if _pose_proof(trace, cand)[0]:
+        ledger.add_evidence(cand.id, 40.0, "computed", "geometry", note="landmark resection")
+    if _text_anchor(trace, cand):
+        ledger.add_evidence(cand.id, 12.0, "zoomed_ocr", "text", note="OCR agrees with mapped name")
+    for entry in trace:
+        if entry.get("action") != "match":
+            continue
+        args, res = entry.get("args"), entry.get("result")
+        if not isinstance(args, dict) or not isinstance(res, dict) or res.get("error"):
+            continue
+        cid = args.get("candidate_id")
+        if cid == cand.id and _bound_match(res, cand):
+            same_copy = _record_match_ledger(ledger, cid, entry, res) or same_copy
+        elif isinstance(cid, str) and cid != cand.id and cid in ledger.priors and res.get("ranking") and not res.get("same_image_match"):
+            ledger.record_rival_test(cand.id, cid)
+            _record_match_ledger(ledger, cid, entry, res)
     return same_copy
 
 
 def build_evidence_ledger(
     board: Board, trace: list[dict[str, Any]], target_id: str,
 ) -> dict[str, Any]:
-    """Compute a calibrated open-world Bayesian verdict for ``target_id``."""
+    """Compute a heuristic open-world Bayesian verdict for ``target_id``."""
     active = _active(board)
     ledger = BayesianLedger(unlisted_prior=0.25)
     for c in active:
         weight = max(0.05, float(c.probability_share or 0.1))
         ledger.add_candidate(c.id, prior_weight=weight)
-    same_copy = _record_trace_ledger(ledger, target_id, trace)
-    for other in active:
-        if other.id != target_id and (
-            other.status == "excluded" or other.inliers > 0 or _has_non_prior_evidence(other)
-        ):
-            ledger.record_rival_test(target_id, other.id)
-    for excl in board.candidates.values():
-        if excl.status == "excluded" and excl.id != target_id:
-            if excl.id not in ledger.priors:
-                ledger.add_candidate(excl.id, prior_weight=0.05)
-            ledger.record_rival_test(target_id, excl.id)
+    same_copy = _record_trace_ledger(ledger, board.candidates[target_id], trace)
     verdict = ledger.confidence_verdict(target_id)
+    target = board.candidates[target_id]
+    if any(c.id != target_id and geo_math.distance_m(c.lat, c.lon, target.lat, target.lon) > NEAR_M
+           and _match_proof(trace, c)[0] for c in active):
+        verdict["blockers"].append("competing_visual_lock")
+    verdict["calibrated"] = False
     verdict["same_image_match"] = same_copy
     if same_copy and "same_image_copy_ref" not in verdict["blockers"]:
         verdict["blockers"].append("same_image_copy_ref")
+    if verdict["blockers"] and verdict["confidence"] == "HIGH":
+        verdict["confidence"] = "MEDIUM"
     return verdict
 
 
 def _proof_for(cand: Candidate, trace: list[dict[str, Any]]) -> tuple[bool, str | None]:
-    checks = (_match_proof, _pose_proof, _nominatim_proof)
+    checks = (_match_proof, _pose_proof)
     for check in checks:
         ok, artifact = check(trace, cand)
         if ok:
@@ -412,11 +393,13 @@ def enforce_proof_gate(
             "evidence_ledger": build_evidence_ledger(board, trace, cand.id)}
     same_copy = bool(base["evidence_ledger"].get("same_image_match"))
     verified, artifact = _proof_for(cand, trace)
-    if proposed_tier == CONFIRMED and verified:
+    verdict = base["evidence_ledger"]
+    eligible = verdict["confidence"] == "HIGH" and not verdict["blockers"]
+    if proposed_tier == CONFIRMED and verified and eligible:
         return {**base, "tier": CONFIRMED, "downgraded": False,
                 "reasons": ["real geometric/visual proof passed"],
                 "proof_artifact": artifact}
-    ring = _ring_support(trace, board)
+    ring = ["geometric evidence"] if verified else _ring_support(trace, cand)
     if proposed_tier == ABSTAIN:
         return {**base, "tier": ABSTAIN, "downgraded": False,
                 "reasons": ["model abstained"], "proof_artifact": None}
@@ -424,8 +407,9 @@ def enforce_proof_gate(
         tier = RING if ring else ABSTAIN
         why = (
             ["CONFIRMED refused: matched reference is an exact/near-duplicate copy of query image"]
-            if same_copy and not verified
-            else ["CONFIRMED refused: no LOCK/pose/Nominatim+visual proof"]
+            if same_copy
+            else ["CONFIRMED refused: no geometric proof"] if not verified
+            else ["CONFIRMED refused: " + ", ".join(verdict["blockers"] or ["low posterior"])]
         )
         return {**base, "tier": tier, "downgraded": True,
                 "reasons": [*why, *ring], "proof_artifact": artifact}

@@ -87,7 +87,7 @@ def test_four_rollouts_diversify_and_judge_selects_winner(tmp_path: Path) -> Non
     assert result["winning_rollout"] == 3
     assert result["judge"]["pick"] == 3
     assert result["final"]["candidate_id"] == "h03"
-    assert result["tier"] == "RING"
+    assert result["tier"] == "ABSTAIN"  # A street lookup alone cannot locate the query.
     assert len(result["rollouts"]) == 4
     assert (tmp_path / "multi" / "multi_rollout.json").is_file()
     assert (tmp_path / "multi" / "board.json").is_file()
@@ -116,9 +116,16 @@ def test_judge_cannot_mint_confirmed_without_geometric_proof(tmp_path: Path) -> 
     assert result["final"]["candidate_id"] == "h00"
 
 
-def test_proof_gate_keeps_confirmed_when_rollout_has_a_lock(tmp_path: Path) -> None:
+def test_proof_gate_keeps_confirmed_when_rollout_has_corroborated_lock(tmp_path: Path) -> None:
     fake, _calls = _writer(tiers=["CONFIRMED", "RING"],
-                           traces=[_match_trace("h00"), []])
+                           traces=[[
+                               {"action": "ocr", "ok": True, "result": {"lines": [
+                                   {"text": "Oxford Street", "confidence": 0.96}]}},
+                               {"action": "nominatim", "ok": True, "result": {"candidates": [
+                                   {"candidate_id": "h00", "lat": 51.5, "lon": -0.12,
+                                    "display_name": "Oxford Street, London"}]}},
+                               *_match_trace("h00"),
+                           ], []])
     result = run_multi_rollout(
         "x.png", out_dir=tmp_path / "lock", rollouts=2, investigate_fn=fake,
         judge_fn=_judge({"pick": 0, "tier": "CONFIRMED", "reason": "locked"}))

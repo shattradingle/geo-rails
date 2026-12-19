@@ -158,7 +158,7 @@ def _match_staged_views(
             continue
         _append_trace(trace, "match", args, "auto-verify staged street views", res)
         changed = True
-        if cand.inliers >= 12:
+        if _match_proof(trace[-1:], cand)[0]:
             return changed, True
     return changed, False
 

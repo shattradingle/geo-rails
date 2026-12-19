@@ -31,7 +31,7 @@ def _saved_case(root: Path, rid: str = "p01") -> Path:
             "steps": 5,
             "est_cost_usd": 0.05,
             "trace": [{"step": 0, "action": "nominatim", "ok": True,
-                       "result": {"candidates": [{"candidate_id": "h01"}]}}],
+                       "result": {"candidates": [{"candidate_id": "h01", "lat": 51.5, "lon": -0.1}]}}],
         }),
         encoding="utf-8",
     )

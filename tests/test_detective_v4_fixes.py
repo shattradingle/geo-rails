@@ -234,7 +234,8 @@ def test_match_escalation_upgrades_lock_for_proof(
     trace = [{"action": "match", "ok": True,
               "args": {"candidate_id": "h01"}, "result": payload}]
     gate = enforce_proof_gate(ctx.board, trace, "h01", "CONFIRMED")
-    assert gate["tier"] == "CONFIRMED"
+    assert gate["tier"] == "RING"
+    assert "single_lineage_only" in gate["evidence_ledger"]["blockers"]
 
 
 def test_match_escalation_abstain_suggests_street_walk(

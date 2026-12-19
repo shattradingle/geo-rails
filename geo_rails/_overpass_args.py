@@ -38,6 +38,11 @@ def _exclusions(raw: dict[str, Any]) -> tuple[str, ...]:
 
 
 def parse_intersect(raw: dict[str, Any]) -> IntersectArgs:
+    value = raw.get("features")
+    if isinstance(value, dict) and all(isinstance(v, str) for v in value.values()):
+        raw = {**raw, "features": [f"{k}={v}" for k, v in value.items()]}
+    elif isinstance(value, str) and "," in value:
+        raw = {**raw, "features": [v.strip() for v in value.split(",")]}
     features = tuple(_str_list(raw, "features"))
     if not 2 <= len(features) <= 3:
         raise ValueError(

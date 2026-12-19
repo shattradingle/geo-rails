@@ -8,7 +8,7 @@ import argparse
 import json
 import math
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +52,9 @@ class Prediction:
     steps: int = 0
     cost_usd: float = 0.0
     error: str = ""
+    proposed_tier: str = "ABSTAIN"
+    proposed_lat: float | None = None
+    proposed_lon: float | None = None
 
 @dataclass(frozen=True)
 class BenchResult:
@@ -154,6 +157,7 @@ def _has_coords(pred: Prediction | None) -> bool:
         and pred.lon is not None
         and math.isfinite(pred.lat)
         and math.isfinite(pred.lon)
+        and abs(pred.lat) <= 90 and abs(pred.lon) <= 180
     )
 
 def _is_usable(pred: Prediction | None) -> bool:
@@ -337,8 +341,9 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
     """Audit saved investigate.json traces for Lens usage, self-matches, timeouts & gate drift."""
     from collections import Counter
 
-    from geo_rails._detective_gate import enforce_proof_gate
+    from geo_rails._detective_gate import enforce_proof_gate, with_intake_ocr
     from geo_rails.board import Board
+    from geo_rails.geo_math import distance_m
 
     by_id = {row.id: row for row in load_manifest(manifest_path)}
     rd = Path(runs_dir).expanduser()
@@ -349,6 +354,11 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
     tool_fails: Counter[str] = Counter()
     match_abstain = match_self_err = no_finish = 0
     lens_used = lens_ok = conf_lens_ok = conf_total = conf_no_match = same_img_conf = seen = 0
+    radii = (100, 1000, 25000, 200000)
+    candidates = dict.fromkeys(radii, 0)
+    usable = dict.fromkeys(radii, 0)
+    boards = 0
+    attempts: Counter[str] = Counter()
     gate_drift: list[dict[str, Any]] = []
     for child in sorted(rd.iterdir()):
         inv_p = child / "investigate.json"
@@ -363,6 +373,13 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
         lens_used += int(rev_used)
         lens_ok += int(rev_ok)
         trace = inv.get("trace") or []
+        attempts.update(str(t.get("action")) for t in trace if isinstance(t, dict))
+        truth = by_id[child.name]
+        pred = _prediction(truth, inv)
+        if _is_usable(pred):
+            error = _distance_m(truth, pred)
+            for radius in radii:
+                usable[radius] += int(error <= radius)
         ma, ms, nf = _audit_trace_failures(trace, tool_fails)
         match_abstain += ma
         match_self_err += ms
@@ -377,7 +394,13 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
             same_img_conf += int(si)
         board_p = child / "board.json"
         if board_p.is_file():
-            replayed = enforce_proof_gate(Board(board_p), trace, fcid, str(inv.get("proposed_tier") or "ABSTAIN"))
+            board = Board(board_p)
+            boards += 1
+            nearest = min((distance_m(truth.gt_lat, truth.gt_lon, c.lat, c.lon)
+                           for c in board.candidates.values()), default=float("inf"))
+            for radius in radii:
+                candidates[radius] += int(nearest <= radius)
+            replayed = enforce_proof_gate(board, with_intake_ocr(trace, inv.get("intake")), fcid, str(inv.get("proposed_tier") or "ABSTAIN"))
             if replayed["tier"] != tier:
                 gate_drift.append({"id": child.name, "saved_tier": tier, "current_gate_tier": replayed["tier"], "reason": replayed["reasons"][0]})
     return {
@@ -385,6 +408,11 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
         "manifest": str(Path(manifest_path).expanduser()),
         "runs_dir": str(rd),
         "cases_audited": seen,
+        "missing_cases": len(by_id) - seen,
+        "missing_boards": seen - boards,
+        "candidate_within_m": candidates,
+        "saved_usable_within_m": usable,
+        "tool_attempt_counts": dict(attempts),
         "models_used": dict(models),
         "lens_used_count": lens_used,
         "lens_ok_count": lens_ok,
@@ -559,6 +587,8 @@ def load_report_predictions(path: str | Path) -> list[Prediction]:
             int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
             _num(item.get("cost_usd")) or 0.0,
             str(item.get("error") or ""),
+            str(item.get("proposed_tier") or "ABSTAIN"),
+            _num(item.get("proposed_lat")), _num(item.get("proposed_lon")),
         ))
     return preds
 
@@ -570,6 +600,8 @@ def rescore_report(manifest_path: str | Path, report_path: str | Path) -> dict:
     pred_ids = list(dict.fromkeys(pred.id for pred in preds))
     if missing := [pid for pid in pred_ids if pid not in by_id]:
         raise ValueError(f"report predictions missing from manifest: {', '.join(missing)}")
+    if len(pred_ids) != len(preds):
+        raise ValueError("duplicate prediction IDs")
     selected = [by_id[pid] for pid in pred_ids]
     return {
         "ok": True,
@@ -577,6 +609,10 @@ def rescore_report(manifest_path: str | Path, report_path: str | Path) -> dict:
         "report": str(Path(report_path).expanduser()),
         "scored_rows": len(selected),
         "metrics": evaluate(selected, preds),
+        "proposal_metrics": evaluate(selected, [
+            replace(p, lat=p.proposed_lat, lon=p.proposed_lon, tier="RING" if not p.error and p.proposed_tier in {"RING", "CONFIRMED"} else "ABSTAIN")
+            for p in preds
+        ]),
     }
 
 

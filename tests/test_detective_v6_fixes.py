@@ -91,7 +91,7 @@ def test_classify_promotes_geometry_despite_weak_semantics() -> None:
     assert below["decision"] == "ABSTAIN"
 
 
-def test_run_match_marks_nominatim_candidate_confirm_ready(
+def test_plausible_match_does_not_authorize_confirmation(
         ctx: ToolContext, monkeypatch: pytest.MonkeyPatch) -> None:
     ctx.board.add_candidate("h01", "Test Street", 51.52, -0.071, 1.0)
     ctx.board.record_evidence("h01", "agent", 1.0, "nominatim:Test Street",
@@ -109,9 +109,12 @@ def test_run_match_marks_nominatim_candidate_confirm_ready(
         "query_image": "query", "candidate_images": [str(candidate)],
         "candidate_id": "h01"}, ctx)
     payload = result.payload
-    assert payload["confirm_ready"] is True
-    assert payload["proposed_tier"] == "CONFIRMED"
-    assert "finish" in payload["next_hint"] and "h01" in payload["next_hint"]
+    assert "confirm_ready" not in payload and "proposed_tier" not in payload
+    ctx.view_coords[str(candidate.resolve())] = (20.0, 5.0)
+    rejected = dispatch("match", {
+        "query_image": "query", "candidate_images": [str(candidate)],
+        "candidate_id": "h01"}, ctx)
+    assert not rejected.ok and "too far" in rejected.error
 
 
 def test_run_match_without_nominatim_hit_is_not_confirm_ready(

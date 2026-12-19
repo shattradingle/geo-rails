@@ -234,7 +234,8 @@ def test_c0_to_c3_switches_hit_owning_paths_and_isolate_model_inputs(
         rescored = eval_blind.rescore_report(manifest, pred_path)
         assert rescored["ok"] is True
         assert rescored["scored_rows"] == 2
-        assert rescored["metrics"]["usable_count"] == 2
+        assert rescored["metrics"]["usable_count"] == 0
+        assert rescored["proposal_metrics"]["usable_count"] == 2
 
 
 def test_call_budget_stops_early_and_records_honest_failure(
@@ -385,3 +386,20 @@ def test_partial_budget_run_is_marked_incomplete_and_resume_recovers(
             blind, out_dir, bad_configs,
             max_provider_calls=4, resume=True, settings=_fake_settings(), llm_factory=_finish_in_two,
         )
+
+
+def test_disjoint_batches_and_drift(tmp_path):
+    blind, manifest = _make_dev_fixture(tmp_path)
+    out = tmp_path / "batches"
+    configs = run_ablation.build_configs(selected=("C0",))
+    def batch(rid):
+        run_ablation.run_ablation(blind, out, configs, ids=rid, resume=True,
+                                  dry_run=True, max_provider_calls=10)
+        return json.loads((out / "C0/predictions.json").read_text())
+    assert not batch("d02")["complete"]
+    report = batch("d01")
+    assert report["complete"] and report["selected_ids"] == ["d01", "d02"]
+    assert eval_blind.rescore_report(manifest, out / "C0/predictions.json")["metrics"]["n"] == 2
+    (tmp_path / "images/d02.jpg").write_bytes(b"drift")
+    with pytest.raises(ValueError, match="identity mismatch"):
+        batch("d01")

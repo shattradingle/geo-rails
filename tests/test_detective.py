@@ -215,10 +215,12 @@ def test_street_contact_sheet(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch)
 def _fake_dispatch(action_name: str, raw: dict, ctx: ToolContext) -> ToolResult:
     if action_name == "crop":
         return ToolResult("crop", True, {"image": "c"}, (str(ctx.query_image),))
+    if action_name == "ocr":
+        return ToolResult("ocr", True, {"lines": [{"text": "Princelet Street", "confidence": 0.99}]})
     if action_name == "nominatim":
         ctx.board.add_candidate("h01", "Princelet Street", 51.52, -0.071, 1.0)
         return ToolResult("nominatim", True, {"candidates": [
-            {"candidate_id": "h01", "lat": 51.52, "lon": -0.071}], "count": 1})
+            {"candidate_id": "h01", "lat": 51.52, "lon": -0.071, "display_name": "Princelet Street, London"}], "count": 1})
     if action_name == "street":
         ctx.board.record_evidence("h01", "street_views", 4.0, "sheet.png", "views")
         return ToolResult("street", True, {"candidate_id": "h01", "count": 4},
@@ -238,6 +240,7 @@ def _fake_dispatch(action_name: str, raw: dict, ctx: ToolContext) -> ToolResult:
 def test_end_to_end_confirmed(tmp_path: Path, photo: Path, settings: LlmSettings,
                               monkeypatch: pytest.MonkeyPatch) -> None:
     steps = iter([action("crop", box=[0.1, 0.1, 0.3, 0.3], label="sign"),
+                  action("ocr", image="query"),
                   action("nominatim", query="Princelet Street"),
                   action("street", lat=51.52, lon=-0.071, candidate_id="h01"),
                   action("match", query_image="query", candidate_images=["a"],
@@ -250,7 +253,7 @@ def test_end_to_end_confirmed(tmp_path: Path, photo: Path, settings: LlmSettings
                                     settings=settings, max_steps=6)
     assert payload["tier"] == "CONFIRMED"
     assert payload["final"]["candidate_id"] == "h01"
-    assert payload["steps"] == 5
+    assert payload["steps"] == 6
     for name in ("investigate.json", "board.json", "proof.png"):
         assert (out / name).is_file()
 

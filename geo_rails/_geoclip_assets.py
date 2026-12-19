@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,8 @@ ASSETS = {
 GALLERY_CACHE = "gallery_location_features_v1.npy"
 LOGIT_SCALE_CACHE = "logit_scale_v1.npy"
 CLIP_MODEL = "openai/clip-vit-large-patch14"
-AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
+_worker = Path.home() / ".venvs/aidet/bin/python"
+AIDET_PYTHON = Path(os.getenv("GEO_RAILS_WORKER_PYTHON") or (_worker if _worker.is_file() else sys.executable))
 GALLERY_SIZE = 512
 
 

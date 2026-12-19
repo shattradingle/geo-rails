@@ -50,13 +50,13 @@ def test_expanded_meta_covers_baltics_nordics_and_south_america() -> None:
     )
 
 
-def test_register_dedupes_within_25km_and_keeps_top3(tmp_path: Path) -> None:
+def test_register_broad_coverage_before_local_alternatives(tmp_path: Path) -> None:
     from geo_rails._detective_intake_consensus import register_consensus_priors
 
     board = Board(tmp_path / "board_reg.json")
     rows = [
         {"lat": 51.500, "lon": -0.100, "probability": 0.6},
-        {"lat": 51.505, "lon": -0.102, "probability": 0.5},  # <1km dupe, should skip
+        {"lat": 51.505, "lon": -0.102, "probability": 0.5},  # local alternative
         {"lat": 52.480, "lon": -1.890, "probability": 0.4},  # Birmingham
         {"lat": 53.480, "lon": -2.240, "probability": 0.3},  # Manchester
         {"lat": 55.950, "lon": -3.190, "probability": 0.2},
@@ -64,7 +64,8 @@ def test_register_dedupes_within_25km_and_keeps_top3(tmp_path: Path) -> None:
         {"lat": 50.820, "lon": -0.140, "probability": 0.05},  # 6th distinct candidate beyond top 5
     ]
     ids = register_consensus_priors(board, {"ok": True, "hotspots": rows}, {})
-    assert ids == ["p01", "p02", "p03", "p04"]
+    assert len(ids) == 7
+    assert board.candidates[ids[-1]].lat == 51.505
     assert round(board.candidates["p02"].lat, 2) == 52.48
 
 
@@ -108,7 +109,7 @@ def test_intake_prompt_renders_meta_and_lens_hits() -> None:
     assert "Gediminas Castle Tower" in text
 
 
-def test_spot_snap_refines_ring_and_upgrades_to_confirmed_on_lock(tmp_path: Path) -> None:
+def test_spot_snap_refines_ring_but_requires_corroboration(tmp_path: Path) -> None:
     query = _blank_jpg(tmp_path / "query.jpg")
     board = Board(tmp_path / "board.json")
     board.add_candidate("h01", "near street", 51.5000, -0.1000)
@@ -134,7 +135,8 @@ def test_spot_snap_refines_ring_and_upgrades_to_confirmed_on_lock(tmp_path: Path
     assert res["locked"] is True
     assert 50.0 <= res["shift_m"] <= 130.0
     gate = enforce_proof_gate(board, trace, "h01", CONFIRMED)
-    assert gate["tier"] == CONFIRMED
+    assert gate["tier"] == "RING"
+    assert "single_lineage_only" in gate["evidence_ledger"]["blockers"]
 
 
 def test_spot_snap_rejects_far_warp_and_uninvestigated_prior(tmp_path: Path) -> None:

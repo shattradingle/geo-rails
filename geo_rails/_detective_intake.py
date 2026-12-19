@@ -24,6 +24,7 @@ from . import (
     meta,
     ocr_anchor,
     plonk,
+    reference_index,
 )
 from ._detective_intake_consensus import register_consensus_priors
 from ._detective_media import MediaInfo
@@ -39,7 +40,7 @@ INTAKE_ERRORS = (
 )
 WORKERS = 5
 OCR_TOP_LINES = 15
-TOP_HOTSPOTS = 5
+TOP_HOTSPOTS = 10
 RAIL_TIMEOUT_S = 45.0
 REVERSE_TIMEOUT_S = 20.0
 AUTO_REVERSE_MAX_OCR_LINES = 1
@@ -301,7 +302,11 @@ def run_turn0_intake(
         "geoclip": _geoclip_worker,
         "meta": _meta_worker,
     }
-    order = ("ocr", "cues", "plonk", "geoclip", "meta")
+    if os.getenv("GEO_RAILS_REFERENCE_INDEX") and (
+        ctx.allowed_tools is None or "match" in ctx.allowed_tools
+    ):
+        jobs["retrieval"] = reference_index.retrieve
+    order = ("ocr", *jobs)
     allow_rev = bool(auto_reverse and ctx.auto_reverse)
     reverse_result: dict[str, Any] = (
         {"ok": False, "skipped": True}
@@ -311,7 +316,7 @@ def run_turn0_intake(
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures: dict[str, Any] = {
             "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
-            **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
+            **{name: pool.submit(_guard, name, jobs[name], ctx if name == "retrieval" else prior_ctx) for name in jobs},
         }
         ocr = futures["ocr"].result()
         rev_future = (
@@ -352,5 +357,8 @@ def run_turn0_intake(
         "eliminated_countries": sorted(_country_geo.iso2_set(list(elim_names))),
         "routing": routing,
     }
+    if "retrieval" in results:
+        reference_index.register(ctx, results["retrieval"])
+        report["retrieval"] = results["retrieval"]
     report["localizability"] = _localizability.assess_localizability(report)
     return report

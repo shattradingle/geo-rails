@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 import time
@@ -86,6 +87,9 @@ class PredictionRecord:
     budget_exhausted: bool
     early_failure: bool
     call_log: list[dict[str, Any]]
+    proposed_tier: str = "ABSTAIN"
+    proposed_lat: float | None = None
+    proposed_lon: float | None = None
 
 
 def sha256_file(path: Path) -> str:
@@ -399,6 +403,7 @@ def _num(val: object) -> float | None:
 
 def _record_from_payload(rid: str, payload: dict[str, Any], wall_s: float) -> PredictionRecord:
     final = payload.get("final") if isinstance(payload.get("final"), dict) else {}
+    proposal = payload.get("model_proposal") or {}
     steps = payload.get("steps")
     error = str(payload.get("error") or "")
     tier = str(payload.get("tier") or "ABSTAIN")
@@ -420,6 +425,9 @@ def _record_from_payload(rid: str, payload: dict[str, Any], wall_s: float) -> Pr
         budget_exhausted=budget_exhausted,
         early_failure=bool(error or budget_exhausted or tier == "ERROR"),
         call_log=call_log,
+        proposed_tier=str(proposal.get("tier") or "ABSTAIN"),
+        proposed_lat=_num(proposal.get("lat")),
+        proposed_lon=_num(proposal.get("lon")),
     )
 
 
@@ -527,6 +535,55 @@ def _incomplete_reasons(stats: dict[str, Any], expected_n: int) -> list[str]:
     return reasons
 
 
+def _pin_run(out_root, target, preflight, all_rows, dry_run):
+    source = hashlib.sha256()
+    for path in sorted([*ROOT.joinpath("geo_rails").rglob("*.py"),
+                        *ROOT.joinpath("geo_rails/data").rglob("*.json"), Path(__file__).resolve(), ROOT / "scripts/eval_blind.py"]):
+        source.update(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes())
+    index = os.environ.get("GEO_RAILS_REFERENCE_INDEX")
+    identity = {
+        "reference_index_sha256": sha256_file(Path(index).expanduser()) if index else None,
+        "source_sha256": source.hexdigest(),
+        "inputs_sha256": preflight["inputs_sha256"],
+        "roles_sha256": preflight["roles_sha256"],
+        "mode": "dry_run" if dry_run else "live",
+        "images": {r.id: sha256_file(resolve_input_image(r, target.parent)) for r in all_rows},
+    }
+    stamp = out_root / "run_identity.json"
+    if stamp.exists():
+        if json.loads(stamp.read_text()) != identity:
+            raise ValueError("run identity mismatch: use a new output directory")
+    elif any(out_root.glob("*/items/*/investigate.json")):
+        raise ValueError("unversioned results: use a new output directory")
+    else:
+        _atomic_text(stamp, json.dumps(identity, sort_keys=True))
+    return identity
+
+
+def _pin_config(cfg_root, cfg, preflight, resume):
+    pred_path = cfg_root / "predictions.json"
+    if not resume and (pred_path.exists() or (cfg_root / "items").exists()):
+        raise ValueError("existing results: use --resume or a new output directory")
+    _validate_resume_doc(pred_path, cfg, preflight)
+    config_stamp = cfg_root / "config.json"
+    config_json = json.dumps([asdict(cfg), preflight["resolved_chains"][cfg.config_id]], sort_keys=True)
+    if config_stamp.exists() and config_stamp.read_text() != config_json:
+        raise ValueError(f"resume mismatch on config {cfg.config_id}")
+    _atomic_text(config_stamp, config_json)
+    return pred_path
+
+
+def _merge_records(records, all_rows, cfg_root):
+    merged = {r.id: r for r in records}
+    for item in all_rows:
+        if item.id not in merged:
+            payload = _load_completed_payload(cfg_root / "items" / item.id / "investigate.json")
+            if payload is not None:
+                merged[item.id] = _record_from_payload(item.id, payload, 0.0)
+    cumulative = [merged[r.id] for r in all_rows if r.id in merged]
+    return cumulative
+
+
 def run_ablation(
     inputs_path: str | Path,
     out_dir: str | Path,
@@ -558,7 +615,9 @@ def run_ablation(
     )
     if not preflight["ok"]:
         raise RuntimeError(f"preflight failed: {preflight['missing_images']}")
-    rows = select_inputs(load_blind_inputs(target), limit, ids)
+    all_rows = load_blind_inputs(target)
+    rows = select_inputs(all_rows, limit, ids)
+    identity = _pin_run(out_root, target, preflight, all_rows, dry_run)
     budget = CallBudget(max_calls=max_provider_calls, max_cost_usd=max_cost_usd)
     cold_start_s = round(time.perf_counter() - t_start, 4)
 
@@ -566,9 +625,7 @@ def run_ablation(
     for cfg in configs:
         cfg_root = out_root / cfg.config_id
         cfg_root.mkdir(parents=True, exist_ok=True)
-        pred_path = cfg_root / "predictions.json"
-        if resume:
-            _validate_resume_doc(pred_path, cfg, preflight)
+        pred_path = _pin_config(cfg_root, cfg, preflight, resume)
         cfg_t0 = time.perf_counter()
         records: list[PredictionRecord] = []
         for row in rows:
@@ -589,6 +646,11 @@ def run_ablation(
                     budget_exhausted=True, early_failure=True, call_log=[],
                 ))
                 continue
+            if item_dir.exists():
+                # An interrupted run may otherwise seed a retry with stale board evidence.
+                archive = cfg_root / "attempts" / row.id
+                archive.mkdir(parents=True, exist_ok=True)
+                item_dir.rename(archive / str(time.time_ns()))
             img = resolve_input_image(row, target.parent)
             llm_fn = (
                 llm_factory(cfg, row) if llm_factory is not None
@@ -627,11 +689,17 @@ def run_ablation(
         cfg_stats = _summarize_records(records, cfg_elapsed)
         reasons = _incomplete_reasons(cfg_stats, len(rows))
         cfg_complete = not reasons
+        # Keep batch status separate from the full, manifest-ordered score input.
+        cumulative = _merge_records(records, all_rows, cfg_root)
+        stats = _summarize_records(cumulative, sum(r.elapsed_s for r in cumulative))
+        missing = _incomplete_reasons(stats, len(all_rows))
         pred_doc = {
-            "schema_version": 1,
+            "schema_version": 2,
+            "source_sha256": identity["source_sha256"],
+            "expected_count": len(all_rows),
             "mode": "dry_run" if dry_run else "live",
-            "complete": cfg_complete,
-            "incomplete_reasons": reasons,
+            "complete": not missing,
+            "incomplete_reasons": missing,
             "config": asdict(cfg),
             "resolved_chain": preflight["resolved_chains"][cfg.config_id],
             "git_commit": preflight["git_commit"],
@@ -639,11 +707,11 @@ def run_ablation(
             "inputs_path": preflight["inputs_path"],
             "inputs_sha256": preflight["inputs_sha256"],
             "roles_sha256": preflight["roles_sha256"],
-            "selected_ids": preflight["selected_ids"],
+            "selected_ids": [r.id for r in cumulative],
             "cold_start_s": cold_start_s,
-            "budget": budget.snapshot(),
-            "stats": cfg_stats,
-            "predictions": [asdict(r) for r in records],
+            "batch_budget": budget.snapshot(),
+            "stats": stats,
+            "predictions": [asdict(r) for r in cumulative],
         }
         _atomic_text(pred_path, json.dumps(pred_doc, indent=2, sort_keys=True) + "\n")
         config_summaries[cfg.config_id] = {

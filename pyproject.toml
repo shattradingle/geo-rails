@@ -34,6 +34,7 @@ dev = [
 ]
 
 [project.scripts]
+geo-rails-index = "geo_rails.reference_index:main"
 geo-rails = "geo_rails.pin:main"
 
 [tool.ruff]
@@ -49,3 +50,13 @@ testpaths = ["tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["ARG001"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["geo_rails*"]
+
+[tool.setuptools.package-data]
+geo_rails = ["data/*.json", "data/**/*.json"]

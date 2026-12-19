@@ -15,6 +15,7 @@ from ._detective_actions import Action as Action
 from ._detective_actions import parse_action as parse_action
 from ._detective_actions import parse_actions as parse_actions
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
+from ._detective_gate import with_intake_ocr
 from ._detective_guard import LoopGuard
 from ._detective_intake import run_turn0_intake
 from ._detective_llm import (
@@ -305,6 +306,10 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
     )
     proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace, not llm_error, board)
+    proposed = board.candidates.get(proposed_id)
+    proposal = None
+    if proposed and proposed.status != "excluded" and not timeout_no_finish:
+        proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
     if run_snap:
         if verify_unmatched_or_top_pin(board, trace, ctx):
@@ -316,7 +321,8 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
     g3 = g3_scores_for_board(board, media.query_image) if g3_tiebreak else {}
-    gate = enforce_proof_gate(board, trace, proposed_id, tier, g3 or None)
+    evidence = with_intake_ocr(trace, intake)
+    gate = enforce_proof_gate(board, evidence, proposed_id, tier, g3 or None)
     proof = render_case_proof(media.query_image, root / "proof.png", gate,
                               finish_summary or str(gate["reasons"]))
     payload = _build_payload(
@@ -325,6 +331,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         elapsed_s=time.perf_counter() - t0,
         timeout_no_finish=timeout_no_finish,
     )
+    payload["model_proposal"] = proposal
     atomic_json(root / "investigate.json", payload)
     return payload
 

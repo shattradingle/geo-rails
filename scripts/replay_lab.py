@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from geo_rails._detective_gate import enforce_proof_gate  # noqa: E402
+from geo_rails._detective_gate import enforce_proof_gate, with_intake_ocr  # noqa: E402
 from geo_rails._detective_tools_base import ToolContext  # noqa: E402
 from geo_rails._spot_snap import maybe_spot_snap  # noqa: E402
 from geo_rails.board import Board  # noqa: E402
@@ -67,7 +67,7 @@ def _replay_one(
             snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
             if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
                 proposed_id, tier = snap["candidate_id"], "CONFIRMED"
-    gate = enforce_proof_gate(board, trace, proposed_id, tier)
+    gate = enforce_proof_gate(board, with_intake_ocr(trace, doc.get("intake")), proposed_id, tier)
     after = Prediction(
         row.id,
         float(gate["lat"]) if isinstance(gate.get("lat"), int | float) else None,

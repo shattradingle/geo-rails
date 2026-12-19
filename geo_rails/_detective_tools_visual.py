@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from . import match, street_api
+from . import geo_math, match, street_api
 from ._detective_tools_base import (
     QUERY_ALIASES,
     StreetCacheEntry,
@@ -16,7 +16,6 @@ from ._detective_tools_base import (
     _number,
     _str_list,
     _text,
-    confirm_ready_payload,
     resolve_image,
 )
 from ._img_dup import detect_same_image
@@ -133,7 +132,10 @@ def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
         )
     elif usable:
         payload["next_hint"] = STREET_NEXT_HINT
-    return ToolResult("street", bool(views), payload,
+    else:
+        payload["next_hint"] = "No usable views. Try another location or offstreet before match."
+    payload["usable_count"] = len(usable)
+    return ToolResult("street", bool(usable), payload,
                       (str(artifact),) if artifact else ())
 
 
@@ -298,7 +300,6 @@ def _record_evidence(ctx: ToolContext, candidate_id: str,
         ctx.board.record_evidence(candidate_id, "same_image_copy",
                                   float(outcome.inliers), outcome.artifact,
                                   f"same_image_copy ({same_reason}) — not cross-view proof")
-        maybe_refine_matched_coords(ctx, candidate_id, outcome)
         return
     ctx.board.record_evidence(candidate_id, "match_inliers",
                               float(outcome.inliers), outcome.artifact,
@@ -334,6 +335,12 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 f"from {cand.lat:.5f},{cand.lon:.5f} along the road bearing with "
                 "step_m about 30 to cover +/-30 m, then match those views."
             )
+    coords = ctx.view_coords.get(str(Path(winner.artifact).resolve()))
+    if coords is not None:
+        extra["view_lat"], extra["view_lon"] = coords
+        target = ctx.board.candidates.get(args.candidate_id)
+        if target and geo_math.distance_m(target.lat, target.lon, *coords) > 1500:
+            return ToolResult("match", False, extra, error="Reference is too far from this candidate")
     top_sim = float(winner.ranking[0].get("dinov2_sim") or 0.0) if winner.ranking else 0.0
     dup = detect_same_image(query, winner.artifact, dinov2_sim=top_sim)
     same_image = bool(dup["same_image_match"])
@@ -344,10 +351,7 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         "inliers": winner.inliers, "score": winner.score,
         "ranking": _trim_ranking(winner.ranking), **extra, **dup,
     }
-    if not same_image:
-        payload.update(confirm_ready_payload(
-            ctx, args.candidate_id, winner.inliers, winner.decision))
-    else:
+    if same_image:
         payload["next_hint"] = (
             "Matched reference appears to be an exact/near-duplicate copy of the "
             "query image; treat it as copy provenance, not independent geometric proof."

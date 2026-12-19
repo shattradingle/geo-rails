@@ -1,8 +1,8 @@
 # geo-rails
 
-Pin raw photos to street coordinates without EXIF or metadata.
+GeoRails investigates where a photo was taken. It can return a supported area (`RING`), a corroborated pin (`CONFIRMED`), or `ABSTAIN`. An abstention may retain a candidate for review. Never display that candidate as a located result.
 
-Vision models are good at spotting clues (signage, road markings, bollards, plates) and bad at knowing when they are guessing. The rule here is simple: models can propose places, but only geometry can confirm a pin. Every `CONFIRMED` result has to pass LightGlue/XFeat feature matching against real street imagery, multi-landmark pose resection, or an exact Nominatim hit backed by street-view matching.
+A confirmation requires a visual match or landmark resection plus independent evidence. The current implementation checks high-confidence query OCR against a mapped name for the same location. A copy of the input, an unresolved competing lock or a blocking ledger verdict prevents confirmation. Ledger scores are heuristic and have no empirical probability calibration.
 
 ## How it works
 
@@ -29,7 +29,7 @@ Vision models are good at spotting clues (signage, road markings, bollards, plat
 
 Tested on a 50-pin global blind set (`blind_50`: 10 urban Europe, 10 rural Baltics/Eastern Europe, 10 Americas, 10 Asia-Oceania, 10 night/offroad) and a 10-pin stratified slice (`slice_10`, 2 per group). No EXIF, no metadata, no hints.
 
-`blind_50` and `slice_10` are **development sets** (used for v8–v14b iteration). The numbers below are an offline re-score with a fixed evaluator that excludes `ABSTAIN` fallback coordinates from usable coverage. An untouched 80-pin holdout (`holdout_v1`) was frozen on 2026-12-14 with zero predictions run yet; see [`BENCHMARK_SCORECARD.md`](BENCHMARK_SCORECARD.md) for the exact definitions, hashes and protocol.
+`blind_50` and `slice_10` are **development sets** (used for v8–v14b iteration). The numbers below are an offline re-score with a fixed evaluator that excludes `ABSTAIN` fallback coordinates from usable coverage. The historical 80-image `holdout_v1` C2 run returned **1/80 usable results within 100 m**. Only 2/80 saved boards contained a candidate that close. This mixed-revision run is diagnostic. See [the scorecard](BENCHMARK_SCORECARD.md) for the audit and release criteria.
 
 ### 50-pin blind set (`blind_50`)
 
@@ -85,6 +85,23 @@ pip install -e ".[dev]"
 # Optional local ML priors + matchers (PLONK, GeoCLIP, StreetCLIP, DINOv2, LightGlue/XFeat):
 pip install -e ".[ml]"
 ```
+
+### Local reference search
+
+With the ML dependencies and MegaLoc weights available, create a JSONL catalog of geotagged images you have permission to use. Resolve relative paths from the catalog directory. Keep all evaluation photos, derivatives and capture sequences out of this catalog.
+
+```json
+{"image":"photos/bridge.jpg","lat":51.5055,"lon":-0.0754,"source":"own capture"}
+```
+
+```bash
+geo-rails-index catalog.jsonl references.db
+export GEO_RAILS_REFERENCE_INDEX="$PWD/references.db"
+```
+
+Use a new filename for each build. The database stores absolute paths, attribution, file hashes and MegaLoc vectors. Keep the photos in place. The initial investigation pass checks for changed files and duplicate images, then stages up to five geographically distinct matches for visual verification. Search scans the catalog linearly. A similarity score alone cannot establish a location. No imagery catalog ships with the package.
+
+Set `GEO_RAILS_WORKER_PYTHON` to the ML interpreter if it differs from the default local worker or active Python. The first ML run can download weights. Local search does not disable configured external investigation tools.
 
 ### Config
 

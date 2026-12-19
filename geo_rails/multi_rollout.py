@@ -16,7 +16,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ._detective_gate import enforce_proof_gate
+from ._detective_gate import enforce_proof_gate, with_intake_ocr
 from ._rollout_judge import (
     ABSTAIN,
     CONFIRMED,
@@ -80,6 +80,8 @@ def _run_rollout(
     try:
         payload = _call(fn, image_path, subdir, context=context, role=role,
                         index=index, kwargs=kwargs)
+        if isinstance(payload, dict) and payload.get("intake"):
+            payload = {**payload, "trace": with_intake_ocr(payload.get("trace") or [], payload["intake"])}
         return parse_rollout(payload, index=index, out_dir=subdir)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         message = f"{type(exc).__name__}: {exc}"
@@ -170,6 +172,7 @@ def _combine(
         "final": {"candidate_id": gate["candidate_id"], "lat": gate["lat"],
                   "lon": gate["lon"], "label": gate["label"]},
         "proposed_tier": gate["proposed_tier"], "downgraded": gate["downgraded"],
+        "evidence_ledger": gate.get("evidence_ledger"),
         "reasons": gate["reasons"], "proof_artifact": gate["proof_artifact"],
         "judge": {key: judge[key] for key in
                   ("pick", "tier", "reason", "role", "model", "error")

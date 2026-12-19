@@ -200,7 +200,7 @@ def test_g3_breaks_an_exact_tie(tmp_path: Path) -> None:
     gate = enforce_proof_gate(board, [], None, "RING", g3_scores=scores)
     assert gate["candidate_id"] == "h02"
     # G3 only moves the pick: the tier still comes from the deterministic gate.
-    assert gate["tier"] == "RING"
+    assert gate["tier"] == "ABSTAIN"
 
 
 def test_g3_never_outranks_geometry_or_a_confirmed_pin(tmp_path: Path) -> None:

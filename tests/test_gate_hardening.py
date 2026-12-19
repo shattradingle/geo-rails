@@ -39,7 +39,7 @@ def test_nominatim_without_match_never_confirms(tmp_path: Path) -> None:
     board = Board(tmp_path / "b.json")
     board.add_candidate("h01", "Oxford St", 51.515, -0.141, 1.0)
     trace = [
-        {"action": "nominatim", "ok": True, "args": {}, "result": {"candidates": [{"candidate_id": "h01"}]}},
+        {"action": "nominatim", "ok": True, "args": {}, "result": {"candidates": [{"candidate_id": "h01", "lat": 51.515, "lon": -0.141}]}},
         {"action": "street", "ok": True, "args": {}, "result": {"candidate_id": "h01", "count": 6}},
     ]
     res = gate_mod.enforce_proof_gate(board, trace, "h01", "CONFIRMED")
@@ -63,7 +63,21 @@ def test_pose_proof_rejects_duplicate_landmarks(tmp_path: Path) -> None:
         {"px": 700, "py": 260, "lat": 51.4995, "lon": -0.0995},
     ]
     ok_trace = [{"action": "pose", "ok": True, "args": {"landmarks": distinct_lms}, "result": {"solved": {"lat": 51.5, "lon": -0.1, "error_radius_m": 12.0}}}]
-    assert gate_mod.enforce_proof_gate(board, ok_trace, "h01", "CONFIRMED")["tier"] == "CONFIRMED"
+    assert gate_mod.enforce_proof_gate(board, ok_trace, "h01", "CONFIRMED")["tier"] == "RING"
+    ocr = {"action": "ocr", "ok": True, "result": {"lines": [{"text": "Oxford Street", "confidence": .99}]}}
+    row = {"candidate_id": "h01", "lat": 51.5, "lon": -.1, "display_name": "Oxford Street, London"}
+    lookup = {"action": "nominatim", "ok": True, "result": {"candidates": [row]}}
+    trace = [ocr, lookup, *ok_trace]
+    assert gate_mod.enforce_proof_gate(board, trace, "h01", "CONFIRMED")["tier"] == "CONFIRMED"
+    board.add_candidate("h02", "Rival", 40.0, 10.0, 1.0)
+    rival = {"action": "match", "ok": True, "args": {"candidate_id": "h02"},
+             "result": {"inliers": 45, "decision": "LOCK", "ranking": [{}]}}
+    blocked = gate_mod.enforce_proof_gate(board, [*trace, rival], "h01", "CONFIRMED")
+    assert blocked["tier"] == "RING"
+    assert "competing_visual_lock" in blocked["evidence_ledger"]["blockers"]
+    row["lat"] = 40
+    assert gate_mod.enforce_proof_gate(board, trace, "h01", "CONFIRMED")["tier"] == "RING"
+    assert gate_mod.enforce_proof_gate(board, [lookup], "h01", "RING")["tier"] == "ABSTAIN"
 
 
 def test_same_image_copy_detected_and_blocked_in_gate(tmp_path: Path) -> None:
@@ -131,7 +145,7 @@ def test_verify_does_not_skip_on_abstain_inliers(tmp_path: Path) -> None:
 def test_prompt_exposes_all_v3_tools_and_board_sort(tmp_path: Path) -> None:
     missing = v3_tools.ACTIONS - set(prompt_mod.TOOLS)
     assert not missing, f"v3 tools missing from prompt: {missing}"
-    assert "confirm_ready: true" in prompt_mod.SYSTEM_PROMPT
+    assert "Test competing locations" in prompt_mod.SYSTEM_PROMPT
     assert "NEVER" in prompt_mod.SYSTEM_PROMPT
 
     board = Board(tmp_path / "b.json")
@@ -175,6 +189,8 @@ def test_eval_blind_source_breakdown_and_audit_runs(tmp_path: Path) -> None:
         "trace": [{"action": "match", "ok": True, "args": {"candidate_id": "h01"}, "result": {"inliers": 123, "decision": "CONFIRMED", "ranking": [{"dinov2_sim": 0.999}]}}],
     }), encoding="utf-8")
     audit = eval_blind.audit_runs_dir(man_p, runs)
+    assert audit["missing_cases"] == 1
+    assert audit["candidate_within_m"][100] == audit["saved_usable_within_m"][100] == 1
     assert audit["lens_ok_count"] == 1
     assert audit["confirmed_with_lens_ok_count"] == 1
     assert audit["same_image_match_confirmed_count"] == 1

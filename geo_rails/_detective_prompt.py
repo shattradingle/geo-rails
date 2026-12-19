@@ -102,9 +102,6 @@ _SYSTEM_PROMPT_RULES = """Rules:
   fetched views). ALWAYS pass query_image as "query" (or a crops/ path) — NEVER
   pass a fetched street/sat image as query_image.
   On rural images, use nominatim + meta_lookup with valid categories.
-- Only call finish CONFIRMED when match returns confirm_ready: true (a passing
-  LOCK/STRONG/verified match, never bare 12+ inliers with ABSTAIN) or a valid
-  >=4-landmark pose resection passes <=50 m error.
 - Exact/near-duplicate copy matches (same_image_match: true) are copy provenance,
   NOT independent cross-view geometric proof; do not treat them as CONFIRMED.
 - Off-road vista with 2-3 landmark bearings: call triangulate, then sat_grid on the
@@ -117,13 +114,11 @@ _SYSTEM_PROMPT_RULES = """Rules:
 - Bare brick/wall guesses are hypotheses, not locks: a wall normal, the dish side
   or a shadow slope must be tested (dish_analyze, wall_shadow, facade_sun) before
   a visual lock or finish leans on architecture alone.
-- Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
-  exhausted, call finish instead of burning remaining steps.
-- CONFIRMED is never self-granted. It needs a real match tool LOCK/STRONG
-  (or >=25 inliers with vpr_sim >= 0.65, excluding exact/near-duplicate copies),
-  a pose resection with >=4 distinct landmarks and <=50 m error, or an exact
-  Nominatim hit backed by a passing geometric match (street existence alone is
-  never enough).
+- Cross-check geometry with independent visible text and a named map result.
+  A single geometric lock alone supports RING. Reserve a turn for finish.
+- CONFIRMED requires a verified cross-view match or a pose solved from at least
+  four distinct landmarks with <=50 m error. Also obtain high-confidence query
+  OCR matching the mapped name at this candidate. Test competing locations.
 - If evidence only narrows a region, propose RING. If unsure, ABSTAIN.
 - Do not repeat a failed call. Exclude dead candidates with a real artifact.
 - A board row tagged grounded:false is a bare guess. Call a retrieval tool (street,
@@ -204,6 +199,9 @@ def _cue_lines(cues: object) -> list[str]:
 
 def _rail_lines(intake: dict[str, Any]) -> list[str]:
     lines: list[str] = []
+    for hit in _row_dicts((intake.get("retrieval") or {}).get("hits")):
+        lines.append(f"Local reference {hit['candidate_id']} at {hit['lat']:.5f},{hit['lon']:.5f} "
+                     f"(similarity {hit['similarity']:.3f}). Test with match using this ID and candidate_images=[].")
     for name in ("plonk", "geoclip"):
         rail = intake.get(name)
         if not isinstance(rail, dict) or not rail.get("ok"):
@@ -376,7 +374,7 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
         "cells", "profile", "hits", "registered", "results", "entries",
         "engines", "tier", "solved", "check", "count", "hint", "next_hint",
         "candidate_id", "lat", "lon", "escalated", "stage1_inliers",
-        "escalation_note", "confirm_ready", "proposed_tier", "reused_cache",
+        "escalation_note", "proposed_tier", "reused_cache",
         "errors", "applications_checked", "pinned_ids", "mode", "earth_3d_url",
         "sky_view_factor", "canyon_class", "sightlines", "clusters", "night_sky",
         "audio", "rectified", "tilt_deg", "path", "match", "mean_obstruction_deg",
