@@ -8,7 +8,12 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
-from ._detective_gate import anchor_quality, prior_proximity_score, turn0_priors
+from ._detective_gate import (
+    _match_proof,
+    anchor_quality,
+    prior_proximity_score,
+    turn0_priors,
+)
 from ._detective_tools_base import ToolContext
 from ._detective_tools_offstreet import run_offstreet
 from ._detective_tools_visual import run_match, run_street
@@ -223,8 +228,10 @@ def verify_unmatched_or_top_pin(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext,
 ) -> bool:
     """Match trailing walk/street views, or run bounded street+match on unverified anchors."""
-    if any(c.status == "confirmed" or c.inliers >= 12
-           for c in board.candidates.values() if c.status != "excluded"):
+    if any(
+        c.status == "confirmed" or _match_proof(trace, c)[0]
+        for c in board.candidates.values() if c.status != "excluded"
+    ):
         return False
     changed, locked = _match_staged_views(board, trace, ctx, _matched_paths(trace))
     if locked:

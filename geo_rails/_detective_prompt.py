@@ -43,6 +43,15 @@ TOOLS = {
     "audio_night_cues": '{"image":"query","media_path":"optional_video.mp4"}',
     "doc_exhaust": '{"lat":51.51,"lon":-0.128,"radius_m":300}',
     "rectify_crop": '{"image":"query"}',
+    "shadow_finder": '{"date_iso":"2024-06-21","time_hhmm":"14:30","sun_altitude_deg":52.0,"shadow_bearing_deg":15.0}',
+    "ray_intersect": '{"rays":[{"name":"mast","px":900,"py":220,"lat":54.6,"lon":25.2}]}',
+    "standards_filter": '{"plug":"G","voltage":230,"drive_side":"left","currency":"GBP"}',
+    "decode_codes": '{"image":"query"}',
+    "pier_spacing": '{"line_latlon":[[51.5,-0.1],[51.501,-0.1]],"pier_cols_px":[120,300,520]}',
+    "forensics": '{"image":"query"}',
+    "celestial": '{"date_iso":"2024-06-21","lat":51.5,"lon":-0.1,"time_utc":"22:30"}',
+    "wayback": '{"lat":51.5,"lon":-0.1,"zoom":17,"count":3}',
+    "geo_rerank": '{"sigma_km":25.0,"eps_m":500.0}',
     "match": '{"query_image":"query","candidate_id":"h01"}',
     "pose": '{"landmarks":[{"name":"tower","px":100,"py":200,"lat":54.6,"lon":25.2,"elev_m":30}]}',
     "dish_analyze": '{"lat":56.84,"lon":60.61,"dish_side":"right","wall_normal_deg":188.1}',
@@ -56,7 +65,7 @@ TOOLS = {
 
 TOOL_HELP = "\n".join(f"- {name}: {shape}" for name, shape in TOOLS.items())
 
-SYSTEM_PROMPT = f"""You are a meticulous OSINT geolocation detective.
+_SYSTEM_PROMPT_BODY = """You are a meticulous OSINT geolocation detective.
 Ignore people, selfies, TikTok/Instagram lyric overlays and UI chrome. Anchor on
 physical evidence: street signs, plates, shop names, architecture, towers, foliage,
 road markings, sun and shadows, terrain.
@@ -72,9 +81,11 @@ finish instead of hitting the step cap.
 A crop/satellite/street contact sheet becomes an image you can inspect next turn.
 
 Tools (args shapes):
-{TOOL_HELP}
+{tool_help}
 
-Rules:
+"""
+
+_SYSTEM_PROMPT_RULES = """Rules:
 - Context-first: when context names candidate cities/regions and the photo shows a
   distinctive landmark (TV tower, bridge, stadium, sign), test those regions FIRST
   via nominatim + overpass_intersect + sat_grid + skyline before chasing global
@@ -88,11 +99,14 @@ Rules:
   along the facade bearing instead of re-fetching the same pano.
 - Match after street: once street returns views near a candidate, immediately call
   match with that candidate_id (candidate_images can be omitted to auto-use
-  fetched views, or use a building/background crop as query_image if a selfie,
-  person, or lyric overlay covers the foreground). Never invent filenames.
+  fetched views). ALWAYS pass query_image as "query" (or a crops/ path) — NEVER
+  pass a fetched street/sat image as query_image.
   On rural images, use nominatim + meta_lookup with valid categories.
-- If match returns confirm_ready or a Nominatim hit reaches 12+ inliers, stop
-  walking and call finish CONFIRMED with that candidate_id.
+- Only call finish CONFIRMED when match returns confirm_ready: true (a passing
+  LOCK/STRONG/verified match, never bare 12+ inliers with ABSTAIN) or a valid
+  >=4-landmark pose resection passes <=50 m error.
+- Exact/near-duplicate copy matches (same_image_match: true) are copy provenance,
+  NOT independent cross-view geometric proof; do not treat them as CONFIRMED.
 - Off-road vista with 2-3 landmark bearings: call triangulate, then sat_grid on the
   returned point. A 2-3 ray fix can never grant CONFIRMED on its own.
 - Off-street / courtyard wall: when street returns empty or skips pedestrian alleys,
@@ -105,15 +119,37 @@ Rules:
   a visual lock or finish leans on architecture alone.
 - Finish cleanly: once match returns LOCK, or every concrete anchor on the board is
   exhausted, call finish instead of burning remaining steps.
-- CONFIRMED is never self-granted. It needs a real match tool LOCK/>=25 inliers,
-  or a pose resection with >=4 landmarks and <=50 m error, or an exact Nominatim
-  street hit within 200 m plus >=12 match inliers / inspected street views.
+- CONFIRMED is never self-granted. It needs a real match tool LOCK/STRONG
+  (or >=25 inliers with vpr_sim >= 0.65, excluding exact/near-duplicate copies),
+  a pose resection with >=4 distinct landmarks and <=50 m error, or an exact
+  Nominatim hit backed by a passing geometric match (street existence alone is
+  never enough).
 - If evidence only narrows a region, propose RING. If unsure, ABSTAIN.
 - Do not repeat a failed call. Exclude dead candidates with a real artifact.
 - A board row tagged grounded:false is a bare guess. Call a retrieval tool (street,
   match, overpass_intersect, nominatim, sat_scan) before any finish leans on it.
 - Finish as soon as the strongest candidate is verified, or the budget is spent.
 """
+
+SYSTEM_PROMPT = _SYSTEM_PROMPT_BODY.format(tool_help=TOOL_HELP) + _SYSTEM_PROMPT_RULES
+
+
+def build_system_prompt(allowed_tools: frozenset[str] | set[str] | None = None) -> str:
+    """Render the system prompt showing only enabled tool schemas for this run."""
+    if allowed_tools is None:
+        return SYSTEM_PROMPT
+    active_items = [(name, shape) for name, shape in TOOLS.items() if name in allowed_tools]
+    tool_help = "\n".join(f"- {name}: {shape}" for name, shape in active_items) or "- (none)"
+    disabled = sorted(name for name in TOOLS if name not in allowed_tools)
+    prompt = f"{_SYSTEM_PROMPT_BODY.format(tool_help=tool_help)}{_SYSTEM_PROMPT_RULES}"
+    active_names = ", ".join(sorted(allowed_tools))
+    suffix = (
+        f"\nActive tools for this run (ONLY call these): {active_names}. "
+        "Do not call disabled tools."
+    )
+    if disabled:
+        suffix += f"\nDisabled for this run: {', '.join(disabled)}."
+    return prompt + suffix
 
 
 def _clean_text(value: object, limit: int = 80) -> str:
@@ -265,18 +301,25 @@ def initial_text(context: str | None, media: dict[str, Any],
     return "\n".join(lines)
 
 
+def _board_sort_key(c: Any) -> tuple[int, int, int, int, float, int, float]:
+    notes = " ".join(str(ev.get("note") if isinstance(ev, dict) else ev).lower() for ev in c.evidence)
+    has_pass = int(any(tag in notes for tag in ("decision plausible", "decision strong", "decision lock", "decision confirmed", "spot_snap")))
+    rejected_only = int(not has_pass and ("match decision abstain" in notes or "same_image_copy" in notes))
+    eff_inliers = c.inliers if not rejected_only else 0
+    return (
+        int(c.status == "confirmed"),
+        has_pass,
+        1 - rejected_only,
+        eff_inliers,
+        c.vpr_sim if not rejected_only else 0.0,
+        int(not c.id.startswith("p")),
+        c.probability_share,
+    )
+
+
 def board_state(board: Board) -> dict[str, Any]:
     active = [c for c in board.candidates.values() if c.status != "excluded"]
-    active.sort(
-        key=lambda c: (
-            c.status == "confirmed",
-            c.inliers,
-            c.vpr_sim,
-            not c.id.startswith("p"),
-            c.probability_share,
-        ),
-        reverse=True,
-    )
+    active.sort(key=_board_sort_key, reverse=True)
     excluded = [c for c in board.candidates.values() if c.status == "excluded"]
     rows = [candidate_row(c) for c in active[:8]]
     return {
@@ -338,7 +381,8 @@ def compact_result(result: dict[str, Any]) -> dict[str, Any]:
         "sky_view_factor", "canyon_class", "sightlines", "clusters", "night_sky",
         "audio", "rectified", "tilt_deg", "path", "match", "mean_obstruction_deg",
         "max_obstruction_deg", "ground_elev_m", "reason", "before_dev_deg",
-        "after_dev_deg", "valid_frac",
+        "after_dev_deg", "valid_frac", "same_image_match", "same_image_reason",
+        "categories", "invalid_category",
     )
     trimmed = {key: result[key] for key in keep if key in result}
     trimmed["artifact_image"] = result.get("artifact_image")

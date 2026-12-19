@@ -191,7 +191,7 @@ def test_detective_wiring_security_and_parallel_races(tmp_path: Path) -> None:
     assert c_lidar["match"]["bearing_deg"] == 90.0
     assert c_rect["reason"] == "warp_not_better" and c_rect["before_dev_deg"] == 10.0
 
-    # proof gate confirms gsv_history & doc_exhaust; guard dedupes new tools
+    # proof gate requires a passing geometric match (street existence alone never confirms)
     board = Board(tmp_path / "b.json")
     board.add_candidate("h01", "Test", 51.5, -0.1, probability_share=1.0, covers="Test")
     for act in ("gsv_history", "doc_exhaust"):
@@ -199,7 +199,9 @@ def test_detective_wiring_security_and_parallel_races(tmp_path: Path) -> None:
             {"action": "nominatim", "ok": True, "args": {}, "result": {"candidates": [{"candidate_id": "h01"}]}},
             {"action": act, "ok": True, "args": {}, "result": {"candidate_id": "h01", "count": 2}},
         ]
-        assert gate.enforce_proof_gate(board, trace, "h01", "CONFIRMED")["tier"] == "CONFIRMED"
+        assert gate.enforce_proof_gate(board, trace, "h01", "CONFIRMED")["tier"] == "RING"
+        with_match = [*trace, {"action": "match", "ok": True, "args": {"candidate_id": "h01"}, "result": {"inliers": 28, "decision": "STRONG", "vpr_sim": 0.72}}]
+        assert gate.enforce_proof_gate(board, with_match, "h01", "CONFIRMED")["tier"] == "CONFIRMED"
         assert act in guard.DEDUPE_ACTIONS
 
     # audio_night_cues rejects arbitrary path outside out_dir / query parent

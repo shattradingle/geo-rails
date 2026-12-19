@@ -243,6 +243,33 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
     return out
 
 
+def _is_same_provider_source(source: str) -> bool:
+    low = (source or "").strip().lower()
+    return any(tok in low for tok in ("panoramax", "gsv", "streetview", "mapillary", "kartaview", "lookaround", "streetside"))
+
+
+def _source_summary(pairs: list[tuple[ManifestRow, Prediction | None]]) -> tuple[dict[str, dict[str, int]], float]:
+    by_source: dict[str, dict[str, int]] = {}
+    same_prov = 0
+    for row, pred in pairs:
+        src = row.source or "unknown"
+        bucket = by_source.setdefault(src, {"n": 0, "confirmed": 0, "ring": 0, "abstain": 0, "under_100m": 0})
+        bucket["n"] += 1
+        if _is_same_provider_source(src):
+            same_prov += 1
+        if pred is None:
+            continue
+        if pred.tier == "CONFIRMED":
+            bucket["confirmed"] += 1
+        elif pred.tier == "RING":
+            bucket["ring"] += 1
+        elif pred.tier == "ABSTAIN":
+            bucket["abstain"] += 1
+        if _distance_m(row, pred) <= 100.0:
+            bucket["under_100m"] += 1
+    return by_source, _pct(same_prov, len(pairs))
+
+
 def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
     by_id = {pred.id: pred for pred in predictions}
     pairs = [(row, by_id.get(row.id)) for row in rows]
@@ -252,8 +279,126 @@ def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
         tag: _core([(row, pred) for row, pred in pairs if tag in row.tags])
         for tag in tags
     }
+    by_source, same_prov_pct = _source_summary(pairs)
+    metrics["by_source"] = by_source
+    metrics["same_provider_share_pct"] = same_prov_pct
     metrics["missing_predictions"] = sum(pred is None for _row, pred in pairs)
     return metrics
+
+
+def _max_match_sim(result: dict[str, Any]) -> float:
+    sim = _num(result.get("vpr_sim"))
+    if sim is not None:
+        return sim
+    ranking = result.get("ranking")
+    if isinstance(ranking, list) and ranking and isinstance(ranking[0], dict):
+        return _num(ranking[0].get("dinov2_sim")) or 0.0
+    return 0.0
+
+
+def _audit_trace_failures(trace: list[Any], tool_fails: Any) -> tuple[int, int, bool]:
+    match_abstain = match_self_err = 0
+    finished = False
+    for t in trace:
+        if not isinstance(t, dict):
+            continue
+        act = str(t.get("action") or "unknown")
+        if act == "finish":
+            finished = True
+        if t.get("ok"):
+            continue
+        res = t.get("result") or {}
+        if act == "match":
+            err_txt = str(res.get("error") or "")
+            if res.get("decision") == "ABSTAIN" and not err_txt:
+                match_abstain += 1
+            elif "query_image" in err_txt:
+                match_self_err += 1
+        tool_fails[act] += 1
+    return match_abstain, match_self_err, not finished
+
+
+def _audit_confirmed_case(trace: list[Any], fcid: Any) -> tuple[bool, bool]:
+    mc = [
+        t for t in trace
+        if isinstance(t, dict) and t.get("action") == "match"
+        and (t.get("args") or {}).get("candidate_id") == fcid
+    ]
+    no_match = not mc
+    same_img = any(
+        (t.get("result") or {}).get("same_image_match") is True
+        or _max_match_sim(t.get("result") or {}) >= 0.97
+        for t in mc
+    )
+    return no_match, same_img
+
+
+def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str, Any]:
+    """Audit saved investigate.json traces for Lens usage, self-matches, timeouts & gate drift."""
+    from collections import Counter
+
+    from geo_rails._detective_gate import enforce_proof_gate
+    from geo_rails.board import Board
+
+    by_id = {row.id: row for row in load_manifest(manifest_path)}
+    rd = Path(runs_dir).expanduser()
+    if not rd.is_dir():
+        raise FileNotFoundError(f"runs dir missing: {rd}")
+
+    models: Counter[str] = Counter()
+    tool_fails: Counter[str] = Counter()
+    match_abstain = match_self_err = no_finish = 0
+    lens_used = lens_ok = conf_lens_ok = conf_total = conf_no_match = same_img_conf = seen = 0
+    gate_drift: list[dict[str, Any]] = []
+    for child in sorted(rd.iterdir()):
+        inv_p = child / "investigate.json"
+        if not inv_p.is_file() or child.name not in by_id:
+            continue
+        seen += 1
+        inv = json.loads(inv_p.read_text(encoding="utf-8"))
+        models[str(inv.get("model_used") or "unknown")] += 1
+        rev = (inv.get("intake") or {}).get("reverse") or {}
+        rev_used = bool(rev) and not bool(rev.get("skipped"))
+        rev_ok = rev_used and bool(rev.get("ok"))
+        lens_used += int(rev_used)
+        lens_ok += int(rev_ok)
+        trace = inv.get("trace") or []
+        ma, ms, nf = _audit_trace_failures(trace, tool_fails)
+        match_abstain += ma
+        match_self_err += ms
+        no_finish += int(nf)
+        tier = str(inv.get("tier") or "ABSTAIN")
+        fcid = (inv.get("final") or {}).get("candidate_id")
+        if tier == "CONFIRMED":
+            conf_total += 1
+            conf_lens_ok += int(rev_ok)
+            nm, si = _audit_confirmed_case(trace, fcid)
+            conf_no_match += int(nm)
+            same_img_conf += int(si)
+        board_p = child / "board.json"
+        if board_p.is_file():
+            replayed = enforce_proof_gate(Board(board_p), trace, fcid, str(inv.get("proposed_tier") or "ABSTAIN"))
+            if replayed["tier"] != tier:
+                gate_drift.append({"id": child.name, "saved_tier": tier, "current_gate_tier": replayed["tier"], "reason": replayed["reasons"][0]})
+    return {
+        "ok": True,
+        "manifest": str(Path(manifest_path).expanduser()),
+        "runs_dir": str(rd),
+        "cases_audited": seen,
+        "models_used": dict(models),
+        "lens_used_count": lens_used,
+        "lens_ok_count": lens_ok,
+        "confirmed_count": conf_total,
+        "confirmed_with_lens_ok_count": conf_lens_ok,
+        "confirmed_without_match_count": conf_no_match,
+        "same_image_match_confirmed_count": same_img_conf,
+        "no_finish_timeout_count": no_finish,
+        "match_abstain_calls": match_abstain,
+        "match_self_query_errors": match_self_err,
+        "tool_fail_counts": dict(tool_fails.most_common(12)),
+        "gate_replay_drift_count": len(gate_drift),
+        "gate_replay_drift": gate_drift,
+    }
 
 
 def _fixture_checks() -> tuple[list[dict], dict]:
@@ -440,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
     for flag, kw in (
         ("--manifest", {"default": str(DEFAULT_MANIFEST)}), ("--seed", {"default": str(SEED)}),
         ("--dry-run", {"action": "store_true"}), ("--build-manifest", {"action": "store_true"}),
-        ("--rescore", {"default": None}),
+        ("--rescore", {"default": None}), ("--audit-runs", {"default": None}),
         ("--live", {"action": "store_true"}), ("--limit", {"type": int, "default": 50}),
         ("--ids", {"default": None}), ("--model", {"default": None}),
         ("--max-steps", {"type": int, "default": 15}), ("--timeout", {"type": float, "default": 60.0}),
@@ -457,6 +602,8 @@ def main(argv: list[str] | None = None) -> int:
         result = dry_run(args.manifest)
     elif args.rescore:
         result = rescore_report(args.manifest, args.rescore)
+    elif args.audit_runs:
+        result = audit_runs_dir(args.manifest, args.audit_runs)
     elif args.live:
         if not 1 <= args.limit <= 50:
             raise ValueError("--limit must be in 1..50")

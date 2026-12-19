@@ -100,7 +100,11 @@ def resolve_match_candidates(
     ] or _nearby_staged_views(ctx, args.candidate_id)
     if not args.candidate_images:
         if not cached:
-            raise ValueError("candidate_images must not be empty")
+            target = args.candidate_id or "<id>"
+            raise ValueError(
+                "candidate_images must not be empty; "
+                f"call street(..., candidate_id={target!r}) first or pass explicit candidate_images"
+            )
         return cached, True
     try:
         resolved = [str(resolve_image(path, ctx).resolve())

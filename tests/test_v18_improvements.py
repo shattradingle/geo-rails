@@ -558,14 +558,24 @@ def test_v25_nominatim_country_conflict_prefix_and_spot_snap_offstreet_upgrade(
     cand2 = b2.candidates["h01"]
     hooks = _spot_snap_stage2.Stage2Hooks(
         lambda probes, *_a: [_spot_snap.SnapView(str(os_view), 68.2412, 14.2660, 0.0, "c1")],
-        lambda _q, views, *_a: [_spot_snap.SnapWinner(views[0], 962, 0.9997, 0.99, "CONFIRMED")],
+        lambda _q, views, *_a: [_spot_snap.SnapWinner(views[0], 140, 0.84, 0.91, "CONFIRMED")],
         _spot_snap._should_snap,
         _spot_snap._apply_snap,
     )
     w_init = _spot_snap.SnapWinner(_spot_snap.SnapView(str(q), 68.2409, 14.2645, 0.0, None), 15, 0.6247, 0.61, "PLAUSIBLE")
     pctx = _spot_snap_stage2.Stage2Pass(b2, [], cand2, w_init, q, tmp_path, 20.0, 23, None, None, lambda *_a: [], None, set(), [])
     up = _spot_snap_stage2.try_offstreet_upgrade(pctx, hooks, current={"locked": False}, offstreet_fn=lambda *_a: [])
-    assert up is not None and up["locked"] is True and up["stage"] == "offstreet" and up["inliers"] == 962
+    assert up is not None and up["locked"] is True and up["stage"] == "offstreet" and up["inliers"] == 140
+
+    # Exact/near-duplicate Commons copy (dinov2_sim=0.9997) is flagged as copy provenance, not locked.
+    dup_hooks = _spot_snap_stage2.Stage2Hooks(
+        lambda probes, *_a: [_spot_snap.SnapView(str(os_view), 68.2412, 14.2660, 0.0, "c1")],
+        lambda _q, views, *_a: [_spot_snap.SnapWinner(views[0], 962, 0.9997, 0.99, "CONFIRMED")],
+        _spot_snap._should_snap,
+        _spot_snap._apply_snap,
+    )
+    dup_up = _spot_snap_stage2.try_offstreet_upgrade(pctx, dup_hooks, current={"locked": False}, offstreet_fn=lambda *_a: [])
+    assert dup_up is not None and dup_up["same_image_match"] is True and dup_up["locked"] is False
 
 
 def test_v27_overpass_mirrors_abstain_guard_exclude_latlon_and_vpr_tiebreak(

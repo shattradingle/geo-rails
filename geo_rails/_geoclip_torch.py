@@ -89,11 +89,17 @@ class LocationEncoder(nn.Module):
 class ImageEncoder(nn.Module):
     def __init__(self):
         super().__init__()
+        offline = os.environ.get("HF_HUB_OFFLINE", "").strip() == "1"
         try:
             self.clip = CLIPVisionModel.from_pretrained(
                 CLIP_MODEL, local_files_only=True
             )
-        except OSError:
+        except OSError as exc:
+            if offline:
+                raise RuntimeError(
+                    f"CLIP backbone '{CLIP_MODEL}' is not cached locally (HF_HUB_OFFLINE=1); "
+                    "cache it once online before running GeoCLIP"
+                ) from exc
             self.clip = CLIPVisionModel.from_pretrained(CLIP_MODEL)
         self.processor = CLIPImageProcessor()
         self.projection = nn.Linear(1024, 768, bias=False)
@@ -101,7 +107,12 @@ class ImageEncoder(nn.Module):
             checkpoint = hf_hub_download(
                 CLIP_MODEL, "model.safetensors", local_files_only=True
             )
-        except OSError:
+        except OSError as exc:
+            if offline:
+                raise RuntimeError(
+                    f"CLIP backbone weights '{CLIP_MODEL}/model.safetensors' are not cached "
+                    "locally (HF_HUB_OFFLINE=1); cache them once online before running GeoCLIP"
+                ) from exc
             checkpoint = hf_hub_download(CLIP_MODEL, "model.safetensors")
         projection = load_file(checkpoint)["visual_projection.weight"]
         if projection.shape != self.projection.weight.shape:

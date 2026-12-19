@@ -40,7 +40,10 @@ def _exclusions(raw: dict[str, Any]) -> tuple[str, ...]:
 def parse_intersect(raw: dict[str, Any]) -> IntersectArgs:
     features = tuple(_str_list(raw, "features"))
     if not 2 <= len(features) <= 3:
-        raise ValueError("features must contain 2 or 3 tag expressions")
+        raise ValueError(
+            "features must contain 2 or 3 tag expressions "
+            f"(got {len(features)}; drop one or merge alternatives with '|')"
+        )
     bearing = raw.get("bearing_deg")
     bearing_value = (
         None if bearing is None

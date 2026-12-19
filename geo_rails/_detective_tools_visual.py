@@ -19,6 +19,7 @@ from ._detective_tools_base import (
     confirm_ready_payload,
     resolve_image,
 )
+from ._img_dup import detect_same_image
 from ._match_mask import prepare_match_query
 from ._sheets import contact_sheet
 from ._street_render import next_seq, stage_views
@@ -289,8 +290,15 @@ def _escalate(args: MatchArgs, ctx: ToolContext, masked_query: Path,
 
 
 def _record_evidence(ctx: ToolContext, candidate_id: str,
-                     outcome: MatchOutcome) -> None:
+                     outcome: MatchOutcome, *, same_image: bool = False,
+                     same_reason: str | None = None) -> None:
     if candidate_id not in ctx.board.candidates:
+        return
+    if same_image:
+        ctx.board.record_evidence(candidate_id, "same_image_copy",
+                                  float(outcome.inliers), outcome.artifact,
+                                  f"same_image_copy ({same_reason}) — not cross-view proof")
+        maybe_refine_matched_coords(ctx, candidate_id, outcome)
         return
     ctx.board.record_evidence(candidate_id, "match_inliers",
                               float(outcome.inliers), outcome.artifact,
@@ -326,15 +334,25 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
                 f"from {cand.lat:.5f},{cand.lon:.5f} along the road bearing with "
                 "step_m about 30 to cover +/-30 m, then match those views."
             )
-    _record_evidence(ctx, args.candidate_id, winner)
+    top_sim = float(winner.ranking[0].get("dinov2_sim") or 0.0) if winner.ranking else 0.0
+    dup = detect_same_image(query, winner.artifact, dinov2_sim=top_sim)
+    same_image = bool(dup["same_image_match"])
+    _record_evidence(ctx, args.candidate_id, winner,
+                     same_image=same_image, same_reason=dup["same_image_reason"])
     payload: dict[str, Any] = {
         "candidate_id": args.candidate_id, "decision": winner.decision,
         "inliers": winner.inliers, "score": winner.score,
-        "ranking": _trim_ranking(winner.ranking), **extra,
+        "ranking": _trim_ranking(winner.ranking), **extra, **dup,
     }
-    payload.update(confirm_ready_payload(
-        ctx, args.candidate_id, winner.inliers, winner.decision))
-    return ToolResult("match", winner.decision != "ABSTAIN", payload,
+    if not same_image:
+        payload.update(confirm_ready_payload(
+            ctx, args.candidate_id, winner.inliers, winner.decision))
+    else:
+        payload["next_hint"] = (
+            "Matched reference appears to be an exact/near-duplicate copy of the "
+            "query image; treat it as copy provenance, not independent geometric proof."
+        )
+    return ToolResult("match", winner.decision != "ABSTAIN" and not same_image, payload,
                       (winner.artifact,))
 
 

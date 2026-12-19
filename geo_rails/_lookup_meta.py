@@ -45,4 +45,12 @@ def run_meta_lookup(raw: dict[str, Any], _ctx: ToolContext) -> ToolResult:
         payload = meta_lookup.lookup_meta(
             category=None, keywords=args.keywords or (args.category or ""),
             countries=list(args.countries), limit=args.limit)
+        if args.category:
+            payload = dict(payload)
+            cats = ", ".join(str(c) for c in payload.get("categories") or ())
+            payload["invalid_category"] = args.category
+            payload["hint"] = (
+                f"Unknown meta_lookup category {args.category!r}; retried as free text. "
+                f"Valid categories: {cats}."
+            )
     return ToolResult("meta_lookup", bool(payload.get("ok")), payload)

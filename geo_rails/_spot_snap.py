@@ -23,6 +23,7 @@ from . import _spot_snap_stage2 as stage2
 from . import geo_math, match, street_api
 from ._detective_gate import CONFIRMED, enforce_proof_gate, visual_lock_ok
 from ._detective_tools_base import ToolContext
+from ._img_dup import detect_same_image
 from ._match_mask import prepare_match_query
 from ._snap_consensus import consensus_pick
 from ._street_render import next_seq, stage_views
@@ -247,21 +248,29 @@ def _apply_snap(
     query: Path, winner: SnapWinner, total_views: int,
 ) -> dict[str, Any]:
     shift_m = geo_math.distance_m(cand.lat, cand.lon, winner.view.lat, winner.view.lon)
+    dup = detect_same_image(query, winner.view.path, dinov2_sim=winner.vpr_sim)
+    same_image = bool(dup["same_image_match"])
     board.refine_location(cand.id, winner.view.lat, winner.view.lon)
-    board.record_evidence(
-        cand.id, "match_inliers", float(winner.inliers), winner.view.path,
-        f"spot_snap {winner.decision}",
-    )
-    board.record_evidence(
-        cand.id, "match_vpr_similarity", float(winner.vpr_sim), winner.view.path,
-        "spot_snap VPR",
-    )
+    if same_image:
+        board.record_evidence(
+            cand.id, "same_image_copy", float(winner.inliers), winner.view.path,
+            f"spot_snap same_image_copy ({dup['same_image_reason']})",
+        )
+    else:
+        board.record_evidence(
+            cand.id, "match_inliers", float(winner.inliers), winner.view.path,
+            f"spot_snap {winner.decision}",
+        )
+        board.record_evidence(
+            cand.id, "match_vpr_similarity", float(winner.vpr_sim), winner.view.path,
+            "spot_snap VPR",
+        )
     trace.append({
         "step": len(trace),
         "thought": "deterministic close-in spot snap",
         "action": "match",
         "args": {"candidate_id": cand.id, "query_image": str(query), "source": "spot_snap"},
-        "ok": winner.decision != "ABSTAIN",
+        "ok": winner.decision != "ABSTAIN" and not same_image,
         "result": {
             "candidate_id": cand.id,
             "decision": winner.decision,
@@ -271,15 +280,17 @@ def _apply_snap(
             "artifact_image": winner.view.path,
             "lat": winner.view.lat,
             "lon": winner.view.lon,
+            **dup,
         },
     })
-    locked = visual_lock_ok(winner.inliers, winner.decision, winner.vpr_sim)
+    locked = (not same_image) and visual_lock_ok(winner.inliers, winner.decision, winner.vpr_sim)
     return {
         "ran": True, "snapped": True, "candidate_id": cand.id,
         "views": total_views, "shift_m": round(shift_m, 1),
         "inliers": winner.inliers, "vpr_sim": round(winner.vpr_sim, 4),
         "decision": winner.decision, "locked": locked,
         "lat": winner.view.lat, "lon": winner.view.lon,
+        **dup,
     }
 
 

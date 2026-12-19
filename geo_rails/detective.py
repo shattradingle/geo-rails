@@ -60,13 +60,7 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               no_text_pending: bool = False,
               blocked_tools: list[str] | tuple[str, ...] = (),
               allowed_tools: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
-    sys_content = prompt.SYSTEM_PROMPT
-    if allowed_tools is not None:
-        sys_content = (
-            f"{sys_content}\nActive tools for this run: {', '.join(sorted(allowed_tools))}. "
-            "Do not call disabled tools."
-        )
-    system = {"role": "system", "content": sys_content}
+    system = {"role": "system", "content": prompt.build_system_prompt(allowed_tools)}
     if step == 0:
         text = prompt.initial_text(context, media.to_dict(), intake=intake)
         images = [media.query_image]
@@ -131,7 +125,19 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
     return actions, results, [result.to_dict() for result in results]
 
 
-def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool) -> tuple[str | None, str, str]:
+def _has_investigated_candidate(board: Board) -> bool:
+    for cand in board.candidates.values():
+        if cand.status == "excluded":
+            continue
+        if not cand.id.startswith("p"):
+            return True
+        if any("turn0" not in str(ev).lower() and "prior" not in str(ev).lower() for ev in cand.evidence):
+            return True
+    return False
+
+
+def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool,
+              board: Board | None = None) -> tuple[str | None, str, str, bool]:
     for entry in reversed(trace):
         result = entry.get("result")
         if entry.get("action") != "finish" or not isinstance(result, dict):
@@ -139,8 +145,9 @@ def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool) -> tuple[str 
         cand = result.get("candidate_id")
         tier = str(result.get("proposed_tier") or "ABSTAIN")
         summary = str(result.get("summary") or "")
-        return (cand if isinstance(cand, str) else None), tier, summary
-    return None, "RING" if budget_exhausted else "ABSTAIN", ""
+        return (cand if isinstance(cand, str) else None), tier, summary, False
+    has_work = _has_investigated_candidate(board) if board is not None else False
+    return None, ("RING" if (budget_exhausted and has_work) else "ABSTAIN"), "", True
 
 
 def _has_visual_lock(board: Board) -> bool:
@@ -155,6 +162,7 @@ def _build_payload(
     media: MediaInfo, session: LlmSession, root: Path, proof: str,
     intake: dict[str, Any] | None, snap: dict[str, Any] | None,
     escalated_to: str | None, llm_error: str, elapsed_s: float = 0.0,
+    timeout_no_finish: bool = False,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "tier": gate["tier"], "final": {
@@ -162,6 +170,8 @@ def _build_payload(
             "lon": gate["lon"], "label": gate["label"]},
         "proposed_tier": gate["proposed_tier"], "downgraded": gate["downgraded"],
         "reasons": gate["reasons"], "summary": finish_summary or "no model summary",
+        "evidence_ledger": gate.get("evidence_ledger"),
+        "timeout_no_finish": timeout_no_finish,
         "steps": len(trace), "trace": trace, "media": media.to_dict(),
         "model_used": session.model_used, "turns": session.turns,
         "provider_calls": len(session.call_log),
@@ -294,7 +304,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     trace, llm_error, escalated = _run_loop(
         session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
     )
-    proposed_id, tier, finish_summary = _proposal(trace, not llm_error)
+    proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace, not llm_error, board)
     snap: dict[str, Any] | None = None
     if run_snap:
         if verify_unmatched_or_top_pin(board, trace, ctx):
@@ -313,6 +323,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         gate, finish_summary, trace, media, session, root, proof,
         intake, snap, escalate_role if escalated else None, llm_error,
         elapsed_s=time.perf_counter() - t0,
+        timeout_no_finish=timeout_no_finish,
     )
     atomic_json(root / "investigate.json", payload)
     return payload
