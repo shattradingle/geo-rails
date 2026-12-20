@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 
 from . import _vpr_query, embed_vpr, match_lg, match_xfeat
+from ._match_geometry import spatial_inliers
 
 ROOT = Path(__file__).resolve().parents[1]
 AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
@@ -100,8 +101,11 @@ def _keypoints(image: np.ndarray, detector: cv2.Feature2D) -> tuple[object, obje
     return keypoints, descriptors
 
 
-def _match_gray(target: np.ndarray, candidate: np.ndarray, detector: cv2.Feature2D, *, ratio: float = 0.75, ransac_px: float = 5.0) -> tuple[int, int]:
-    kp_t, des_t = _keypoints(target, detector)
+def _match_gray(
+    target: np.ndarray, candidate: np.ndarray, detector: cv2.Feature2D, *,
+    ratio: float = 0.75, ransac_px: float = 5.0, target_features: tuple | None = None,
+) -> tuple[int, int]:
+    kp_t, des_t = target_features if target_features is not None else _keypoints(target, detector)
     kp_c, des_c = _keypoints(candidate, detector)
     if des_t is None or des_c is None or len(kp_t) < 8 or len(kp_c) < 8:
         return 0, 0
@@ -111,12 +115,10 @@ def _match_gray(target: np.ndarray, candidate: np.ndarray, detector: cv2.Feature
     good = [first for first, second in pairs if first.distance < ratio * second.distance]
     if len(good) < 8:
         return 0, len(good)
-    src = np.float32([kp_t[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
-    dst = np.float32([kp_c[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
-    matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, ransac_px)
-    if matrix is None or mask is None:
-        return 0, len(good)
-    return int(mask.sum()), len(good)
+    good.sort(key=lambda m: m.distance)
+    src = np.float32([kp_t[m.queryIdx].pt for m in good])
+    dst = np.float32([kp_c[m.trainIdx].pt for m in good])
+    return spatial_inliers(src, dst, target.size, candidate.size, ransac_px), len(good)
 
 
 def geometric_score(target_path: str | os.PathLike[str], candidate_path: str | os.PathLike[str]) -> tuple[int, int]:
@@ -224,12 +226,15 @@ def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.
             lg_error = str(exc)
         learned = {hit.path: hit for hit in hits}
     scores: dict[str, tuple[int, int, str, str | None]] = {}
+    target_features = None
     for path, gray in grays.items():
         hit = learned.get(path)
         if hit is not None and hit.error is None:
             scores[path] = (hit.inliers, hit.matches, "lightglue", None)
             continue
-        inliers, good = _match_gray(target_gray, gray, detector)
+        if target_features is None:
+            target_features = _keypoints(target_gray, detector)
+        inliers, good = _match_gray(target_gray, gray, detector, target_features=target_features)
         reason = hit.error if hit is not None else lg_error
         scores[path] = (inliers, good, "opencv", reason)
     return scores

@@ -17,12 +17,13 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ._match_geometry import spatial_inliers
+
 ROOT = Path(__file__).resolve().parents[1]
 AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
 DEFAULT_FEATURE = "superpoint"
 MAX_SIDE = 800
 RANSAC_PX = 5.0
-MIN_MATCHES = 8
 _DARK_LUMA = 80.0
 CLAHE_INLIERS_FLOOR = 20
 
@@ -60,17 +61,6 @@ def _tensor(rgb: np.ndarray) -> Any:
     return torch.from_numpy(rgb).float().permute(2, 0, 1).div(255.0)[None]
 
 
-def _ransac_inliers(keypoints0: np.ndarray, keypoints1: np.ndarray) -> int:
-    if len(keypoints0) < MIN_MATCHES:
-        return 0
-    src = np.float32(keypoints0).reshape(-1, 1, 2)
-    dst = np.float32(keypoints1).reshape(-1, 1, 2)
-    matrix, mask = cv2.findHomography(src, dst, cv2.RANSAC, RANSAC_PX)
-    if matrix is None or mask is None:
-        return 0
-    return int(mask.sum())
-
-
 def _extractor_and_matcher(feature: str) -> tuple[Any, Any]:
     from lightglue import ALIKED, LightGlue, SuperPoint
 
@@ -103,7 +93,10 @@ def _pair_counts(target: Any, candidate: Any, matcher: Any) -> LightGlueMatch:
     kp0 = target["keypoints"][0].detach().cpu().numpy()
     kp1 = candidate["keypoints"][0].detach().cpu().numpy()
     chosen = (kp0[pairs[:, 0]], kp1[pairs[:, 1]])
-    return LightGlueMatch("", int(len(pairs)), _ransac_inliers(*chosen))
+    src_area = float(target["image_size"][0].prod().item())
+    dst_area = float(candidate["image_size"][0].prod().item())
+    inliers = spatial_inliers(*chosen, src_area, dst_area, RANSAC_PX)
+    return LightGlueMatch("", int(len(pairs)), inliers)
 
 
 def run_worker(

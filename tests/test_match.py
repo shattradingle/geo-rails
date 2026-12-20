@@ -204,3 +204,50 @@ def test_rank_candidates_annotates_top1_decision(tmp_path, monkeypatch):
     ranking = match.rank_candidates(target, [good])
     assert {"decision", "tier", "margin"} <= set(ranking[0])
 
+
+
+def test_one_query_extraction_per_opencv_batch(tmp_path, monkeypatch):
+    path = tmp_path / "view.png"
+    scene(path)
+    gray = match._gray(path)
+    calls = []
+    real = match._keypoints
+
+    def detect(image, detector):
+        calls.append(image is gray)
+        return real(image, detector)
+
+    monkeypatch.setattr(match, "_keypoints", detect)
+    scores = match._geometry_scores(path, gray, {"a": gray.copy(), "b": gray.copy()},
+                                    match._detector(), "opencv", 1, None)
+    assert scores["a"] == scores["b"]
+    assert scores["a"][0] >= 12
+    assert calls == [True, False, False]
+
+
+def test_sparse_geometry_counts_distinct_points_in_both_images():
+    pts = np.array([(x, y) for x in range(40, 361, 80) for y in range(30, 271, 60)], np.float32)
+    warp = np.float32([[0.9, 0.04, 7], [-0.02, 1.1, 8], [0.0002, 0.0001, 1]])
+    changed = cv2.perspectiveTransform(pts[None], warp)[0]
+    area = 400 * 300
+
+    def count(a, b):
+        return match.spatial_inliers(a, b, area, area, 5.0)
+
+    assert count(pts, changed) == len(pts)
+    assert count(pts, changed * 0.05) == 0
+    assert count(pts * 0.05, changed) == 0
+    assert count(pts, np.tile(changed[:5], (5, 1))) == 0
+    assert count(np.tile(pts[:5], (5, 1)), changed) == 0
+    assert count(np.repeat(pts, 4, axis=0), np.repeat(changed, 4, axis=0)) == len(pts)
+    diagonal = np.column_stack((np.arange(25) * 10, np.arange(25) * 10 + np.arange(25) % 2))
+    assert count(diagonal, diagonal + 5) == 0
+
+
+def test_sparse_geometry_rejects_local_patch_on_large_blank_frame(tmp_path):
+    gray = cv2.cvtColor(scene(tmp_path / "patch.png", w=100, h=80), cv2.COLOR_BGR2GRAY)
+    frame = np.zeros((900, 900), np.uint8)
+    frame[200:280, 200:300] = gray
+    moved = np.roll(frame, 100, axis=1)
+    inliers, good = match._match_gray(frame, moved, match._detector())
+    assert good >= 12 and inliers == 0

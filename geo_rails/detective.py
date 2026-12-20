@@ -14,6 +14,7 @@ from ._detective_actions import MAX_BATCH_ACTIONS
 from ._detective_actions import Action as Action
 from ._detective_actions import parse_action as parse_action
 from ._detective_actions import parse_actions as parse_actions
+from ._detective_decision import grounded_finish
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
 from ._detective_gate import with_intake_ocr
 from ._detective_guard import LoopGuard
@@ -125,14 +126,20 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
               ctx: ToolContext, step: int, budget: int,
               history: list[dict[str, Any]], last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None, guard: LoopGuard | None = None,
+              trace: list[dict[str, Any]] | None = None,
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
+    can_finish = ctx.allowed_tools is None or "finish" in ctx.allowed_tools
+    # Preserve explicitly model-only runs when automatic intake is disabled.
+    if (budget == 1 and can_finish and trace and intake is not None
+            and (decision := grounded_finish(board, trace, intake))):
+        results = _execute([decision], ctx, guard)
+        return [decision], results, [dict(results[0].to_dict(), proposal_source="grounded")]
     blocked = guard.exhausted_tools() if guard is not None else ()
     messages, images = _messages(
         media, context, board, step, budget, history, last, artifacts,
         intake, _no_text_pending(ctx), blocked, ctx.allowed_tools,
     )
     actions = parse_actions(session.ask_json(messages, images))
-    can_finish = ctx.allowed_tools is None or "finish" in ctx.allowed_tools
     if can_finish and budget == 1 and actions[0].action != "finish":
         # Never launch an expensive tool with no chance to use its result.
         actions = actions[:1]
@@ -235,7 +242,7 @@ def _run_loop(
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step,
-                turn_cap - len(trace), history, last, artifacts, intake, guard)
+                turn_cap - len(trace), history, last, artifacts, intake, guard, trace)
         except LlmError as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -267,6 +274,22 @@ def _run_loop(
         if actions[-1].action == "finish" and results[-1].ok:
             break
     return trace, llm_error, escalated
+
+
+def _verify_proposal(board: Board, trace: list[dict], ctx: ToolContext, intake: dict | None,
+                     proposed_id: str | None, tier: str) -> dict:
+    if verify_unmatched_or_top_pin(board, trace, ctx):
+        board.save()
+        # A staged view can prove a different candidate. Only pivot on a
+        # unique, fully gated confirmation, never on a stronger prior.
+        decision = grounded_finish(board, trace, intake) if tier != "ABSTAIN" else None
+        if decision and decision.args["proposed_tier"] == "CONFIRMED":
+            return {"ran": False, "snapped": False, "reason": "verified_before_snap",
+                    "candidate_id": decision.args["candidate_id"], "locked": True}
+    snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
+    if snap.get("snapped"):
+        board.save()
+    return snap
 
 
 def investigate(media_path: str, out_dir: str, context: str | None = None,
@@ -315,17 +338,16 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
     )
     proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace)
+    grounded = not timeout_no_finish and trace[-1]["result"].get("proposal_source") == "grounded"
     proposed = board.candidates.get(proposed_id)
     proposal = None
     if proposed and proposed.status != "excluded" and not timeout_no_finish:
         proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
     if run_snap and not timeout_no_finish:
-        if verify_unmatched_or_top_pin(board, trace, ctx):
-            board.save()
-        snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
-        if snap.get("snapped"):
-            board.save()
+        snap = _verify_proposal(board, trace, ctx, intake, proposed_id, tier)
+        if snap.get("reason") == "verified_before_snap":
+            finish_summary = f"Geometric verification confirmed {snap['candidate_id']} before spot snap."
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
@@ -340,7 +362,9 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         elapsed_s=time.perf_counter() - t0,
         timeout_no_finish=timeout_no_finish,
     )
-    payload["model_proposal"] = proposal
+    payload["model_proposal"] = None if grounded else proposal
+    if grounded:
+        payload["grounded_proposal"] = proposal
     atomic_json(root / "investigate.json", payload)
     return payload
 
