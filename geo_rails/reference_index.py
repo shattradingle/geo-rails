@@ -116,23 +116,32 @@ def search(
     *,
     min_similarity: float | None = None,
 ) -> list[dict]:
-    index_path = Path(index)
-    query_path = Path(query)
     threshold = _min_similarity(min_similarity)
+    vector = _encode([str(query)])[0]
+    return [hit for _, hit in _filtered_hits(Path(index), Path(query), vector, limit, threshold)]
+
+
+def _filtered_hits(
+    index_path: Path, query_path: Path, vector: np.ndarray, limit: int, threshold: float,
+) -> list[tuple[float, dict]]:
+    """Keep raw scores for threshold comparisons before rounding for display."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
     digest = _digest(query_path)
     hits = []
     try:
-        with closing(_rank(index_path, _encode([str(query_path)])[0])) as ranked:
+        with closing(_rank(index_path, vector)) as ranked:
             for score, (path, lat, lon, source, sha) in ranked:
                 if score < threshold:
                     break
                 if sha == digest or not Path(path).is_file() or _digest(Path(path)) != sha:
                     continue
-                if any(distance_m(lat, lon, h["lat"], h["lon"]) < 30 for h in hits):
+                if any(distance_m(lat, lon, h["lat"], h["lon"]) < 30 for _, h in hits):
                     continue
                 if detect_same_image(query_path, path)["same_image_match"]:
                     continue
-                hits.append(dict(path=path, lat=lat, lon=lon, source=source, similarity=round(score, 5)))
+                hit = dict(path=path, lat=lat, lon=lon, source=source, similarity=round(score, 5))
+                hits.append((score, hit))
                 if len(hits) >= limit:
                     break
     except sqlite3.Error as exc:

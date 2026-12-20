@@ -46,6 +46,9 @@ def test_catalog_retrieval(tmp_path, monkeypatch):
     monkeypatch.delenv("GEO_RAILS_REFERENCE_MIN_SIM", raising=False)
     filtered = index.search(str(db), str(paths[0]))
     assert [h["lat"] for h in filtered] == [2]
+    raw = index._filtered_hits(db, paths[0], index._encode([str(paths[0])])[0], 20, -1.0)
+    assert [h for score, h in raw if score >= index.DEFAULT_MIN_SIMILARITY] == filtered
+    assert [h["lat"] for _, h in raw] == [2, 4]
     assert index.search(db, paths[0], min_similarity=0.8) == []
     with pytest.raises(ValueError, match="min_similarity"):
         index.search(db, paths[0], min_similarity=1.5)
