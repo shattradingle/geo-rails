@@ -52,6 +52,46 @@ def compute_dhash(path: Path) -> int | None:
     return bits
 
 
+def _comparable_hash(stats: tuple[int | None, float]) -> int | None:
+    bits, std = stats
+    if bits is None or std < MIN_IMAGE_STD or not MIN_HASH_BITS <= bits.bit_count() <= MAX_HASH_BITS:
+        return None
+    return bits
+
+
+class ReferenceGuard:
+    """Compare indexed files against one query. Never carry decisions to another search."""
+
+    def __init__(self, query: Path):
+        self.digest = _sha256_file(query)
+        stats = _gray_stats(query)
+        if stats[0] is None:
+            raise ValueError("unreadable query image")
+        self._hash = _comparable_hash(stats)
+        self._checked: dict[tuple[str, str], bool] = {}
+
+    def accepts(self, path: str, expected: str) -> bool:
+        if expected == self.digest:
+            return False
+        key = (path, expected)
+        if key not in self._checked:
+            self._checked[key] = self._check(Path(path), expected)
+        return self._checked[key]
+
+    def _check(self, path: Path, expected: str) -> bool:
+        try:
+            if not path.is_file() or _sha256_file(path) != expected:
+                return False
+            stats = _gray_stats(path)
+        except OSError:
+            return False
+        if stats[0] is None:
+            return False
+        other = _comparable_hash(stats)
+        return (self._hash is None or other is None
+                or (self._hash ^ other).bit_count() > MAX_DHASH_HAMMING)
+
+
 def detect_same_image(
     query_path: str | Path,
     candidate_path: str | Path,
@@ -73,19 +113,11 @@ def detect_same_image(
                 return {**out, "same_image_match": True, "same_image_reason": "same_path", "dhash_hamming": 0}
             if _sha256_file(q_path) == _sha256_file(c_path):
                 return {**out, "same_image_match": True, "same_image_reason": "exact_sha256", "dhash_hamming": 0}
-            qh, q_std = _gray_stats(q_path)
-            ch, c_std = _gray_stats(c_path)
-            non_flat = q_std >= MIN_IMAGE_STD and c_std >= MIN_IMAGE_STD
+            qh = _comparable_hash(_gray_stats(q_path))
+            ch = _comparable_hash(_gray_stats(c_path))
         except OSError:
             qh = ch = None
-            non_flat = False
-        if (
-            non_flat
-            and qh is not None
-            and ch is not None
-            and MIN_HASH_BITS <= qh.bit_count() <= MAX_HASH_BITS
-            and MIN_HASH_BITS <= ch.bit_count() <= MAX_HASH_BITS
-        ):
+        if qh is not None and ch is not None:
             dist = (qh ^ ch).bit_count()
             out["dhash_hamming"] = dist
             if dist <= max_hamming:

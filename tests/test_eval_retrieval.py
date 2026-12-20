@@ -97,8 +97,8 @@ def test_capture_and_replay_bind_rankings_to_inputs(tmp_path, monkeypatch, hybri
     inputs, index, saved = (tmp_path / name for name in ("inputs", "index", "saved"))
     inputs.write_text(json.dumps(dict(id="q", image=query.name)))
     with closing(sqlite3.connect(index)) as db, db:
-        db.execute("CREATE TABLE megaloc_v1(digest, lat, lon)")
-        db.execute("INSERT INTO megaloc_v1 VALUES (?,10,20)", (bench.sha256_file(ref),))
+        db.execute("CREATE TABLE megaloc_v1(digest, lat, lon, path)")
+        db.execute("INSERT INTO megaloc_v1 VALUES (?,10,20,?)", (bench.sha256_file(ref), str(ref)))
     monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.25")
     monkeypatch.setattr(bench.reference_index, "_encode", lambda paths: [1])
     hit = dict(path=str(ref), similarity=0.249999, geo_similarity=0.3 if hybrid else None)
@@ -131,9 +131,50 @@ def test_capture_and_replay_bind_rankings_to_inputs(tmp_path, monkeypatch, hybri
         with pytest.raises(ValueError, match=message):
             bench.replay(inputs, index, saved)
     saved.write_text(raw)
+    original = ref.read_bytes()
+    ref.write_bytes(query.read_bytes())
+    with pytest.raises(ValueError, match="unsafe reference"):
+        bench.replay(inputs, index, saved)
+    ref.write_bytes(original)
     Image.new("RGB", (8, 8), "red").save(query)
     with pytest.raises(ValueError, match="query mismatch"):
         bench.replay(inputs, index, saved)
+
+
+def test_capture_rejects_query_replaced_during_encoding(tmp_path, monkeypatch):
+    inputs, db, saved, query = (tmp_path / n for n in ("inputs", "db", "saved", "q.png"))
+    inputs.write_text(json.dumps(dict(id="q", image=query.name)))
+    db.touch()
+    Image.new("RGB", (8, 8)).save(query)
+
+    def encode(paths):
+        Image.new("RGB", (8, 8), "red").save(query)
+        return [1]
+
+    monkeypatch.setattr(bench.reference_index, "_encode", encode)
+    monkeypatch.setattr(bench.reference_index, "_filtered_hits", lambda *args: [])
+    with pytest.raises(ValueError, match="query changed"):
+        bench.capture(inputs, db, saved, hybrid=False)
+    assert not saved.exists()
+
+
+def test_replay_rejects_reencoded_query_as_reference(tmp_path, monkeypatch):
+    inputs, db, saved = (tmp_path / n for n in ("inputs", "db", "saved"))
+    query, ref = tmp_path / "q.png", tmp_path / "r.png"
+    pattern = Image.frombytes("L", (9, 8), bytes([15, 241, 160, 65, 210, 22, 125, 36, 227]) * 8)
+    pattern.save(query)
+    pattern.save(ref, compress_level=0)
+    assert query.read_bytes() != ref.read_bytes()
+    inputs.write_text(json.dumps(dict(id="q", image=query.name)))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE megaloc_v1(digest,lat,lon,path)")
+        conn.execute("INSERT INTO megaloc_v1 VALUES (?,10,20,?)", (bench.sha256_file(ref), str(ref)))
+    monkeypatch.setattr(bench.reference_index, "_encode", lambda paths: [1])
+    monkeypatch.setattr(bench.reference_index, "_filtered_hits",
+                        lambda *args: [(0.9, dict(path=str(ref), similarity=0.9))])
+    bench.capture(inputs, db, saved, hybrid=False)
+    with pytest.raises(ValueError, match="unsafe reference"):
+        bench.replay(inputs, db, saved)
 
 
 def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
@@ -141,10 +182,10 @@ def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
     inputs, db, saved = (tmp_path / name for name in ("inputs", "db", "saved"))
     paths = [tmp_path / f"{i}.png" for i in range(3)]
     with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("CREATE TABLE megaloc_v1(digest,lat,lon)")
+        conn.execute("CREATE TABLE megaloc_v1(digest,lat,lon,path)")
         for i, path in enumerate(paths):
             Image.new("RGB", (8, 8), (i, 0, 0)).save(path)
-            conn.execute("INSERT INTO megaloc_v1 VALUES (?,?,0)", (bench.sha256_file(path), i))
+            conn.execute("INSERT INTO megaloc_v1 VALUES (?,?,0,?)", (bench.sha256_file(path), i, str(path)))
     inputs.write_text("\n".join(json.dumps(dict(id=p.stem, image=p.name)) for p in paths[:2]))
     wheel = tmp_path / "wheel"
     wheel.write_bytes(b"fixture")
@@ -163,8 +204,8 @@ def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
         rows = [(str(p), i, 0, "ref", bench.sha256_file(p)) for i, p in enumerate(paths)]
         return rows, [0.1] * len(rows)
 
-    def rerank(query, ranked, threshold, asset):
-        assert asset == wheel and all(row[0] != str(query) for _, _, row in ranked)
+    def rerank(query, ranked, threshold, asset, *, eligible):
+        assert asset == wheel and not eligible(str(query), bench.sha256_file(query))
         events.append("street")
         return ranked[::-1]
 
@@ -172,7 +213,9 @@ def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
     monkeypatch.setattr(index, "_visual_scores", visual)
     monkeypatch.setattr(index, "_encode", lambda batch: [index.Path(p).stem for p in batch])
     monkeypatch.setattr(index._reference_places, "rerank", rerank)
-    monkeypatch.setattr(index, "detect_same_image", lambda q, p: {"same_image_match": p == str(paths[1])})
+    original = index.ReferenceGuard.accepts
+    monkeypatch.setattr(index.ReferenceGuard, "accepts",
+                        lambda self, p, sha: p != str(paths[1]) and original(self, p, sha))
     bench.capture(inputs, db, saved, hybrid=True)
     assert events == ["geo", "geo", "street", "street"]
     assert json.loads(saved.read_text())["places_sha256"] == bench.sha256_file(wheel)
@@ -184,3 +227,13 @@ def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
     wheel.write_bytes(b"altered")
     with pytest.raises(ValueError, match="places asset"):
         bench.capture(inputs, db, tmp_path / "next", hybrid=True)
+
+
+def test_repeated_input_bytes_at_distinct_paths_are_rejected(tmp_path):
+    paths = [tmp_path / f"{i}.png" for i in range(2)]
+    for path in paths:
+        Image.new("RGB", (32, 32)).save(path)
+    inputs = tmp_path / "inputs"
+    inputs.write_text("\n".join(json.dumps(dict(id=p.stem, image=p.name)) for p in paths))
+    with pytest.raises(ValueError, match="repeated blind image"):
+        bench._paths(inputs)

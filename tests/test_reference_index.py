@@ -93,9 +93,9 @@ def test_hybrid_rank_filters_before_diversifying_and_registers_as_prior(tmp_path
     ], dtype="<f4"))
     index.build(catalog, db)
     (tmp_path / "8.png").write_bytes(b"changed")
-    monkeypatch.setattr(index, "detect_same_image", lambda q, p: {
-        "same_image_match": index.Path(p).stem == "3"
-    })
+    original = index.ReferenceGuard.accepts
+    monkeypatch.setattr(index.ReferenceGuard, "accepts",
+                        lambda self, p, sha: index.Path(p).stem != "3" and original(self, p, sha))
     monkeypatch.setenv("GEO_RAILS_REFERENCE_INDEX", str(db))
     monkeypatch.setenv("GEO_RAILS_REFERENCE_HYBRID", "1")
     monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.25")
@@ -157,6 +157,31 @@ def test_hybrid_supplement_is_local_and_requires_visual_match(tmp_path, monkeypa
     assert ctx.board.candidates["p01"].lat == 1.01
 
 
+def test_self_matches_and_changed_files_cannot_seed_city_prompts(tmp_path, monkeypatch):
+    from geo_rails import _reference_places as places
+
+    query = tmp_path / "q.png"
+    # Same detailed pixels, distinct bytes. A digest-only check misses the copy.
+    img = Image.fromarray(np.tile(np.array([15, 241, 160, 65, 210, 22, 125, 36, 227], "uint8"), (8, 1)))
+    img.save(query)
+    ranked = []
+    for i in range(4):
+        path = tmp_path / f"{i}.png"
+        source = img if i == 0 else Image.new("RGB", (9, 8), (i, 0, 0))
+        source.save(path, compress_level=0)
+        ranked.append((0.1, 0.1, (str(path), i, 0, "test", index._digest(path))))
+    assert index._digest(query) != ranked[0][2][4]
+    (tmp_path / "1.png").write_bytes(b"replaced")
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_PLACES", str(tmp_path / "fixture"))
+    monkeypatch.setattr(places, "_city_labels", lambda *_: ("Copy", "Changed", "West", "East"))
+    prompts = []
+    monkeypatch.setattr(places._zeroshot, "score_prompts",
+                        lambda q, names, timeout: prompts.extend(names) or [1 / len(names)] * len(names))
+    hits = index._select_hits(ranked, query, 5, 0.25, hybrid=True)
+    assert [hit["lat"] for _, hit in hits] == [2, 3]
+    assert prompts == ["a street view photo of West.", "a street view photo of East."]
+
+
 def test_nearby_city_assignment_is_spherical_and_bounded():
     from geo_rails import _reference_places as places
 
@@ -179,7 +204,7 @@ def test_street_prior_shuffles_only_weak_hits_and_rejects_bad_assets(tmp_path, m
 
     ranked = [row(3, 0.1, 0.30), row(1, 0.32), row(2, 0.31), row(4, 0.30)]
     with pytest.raises(ValueError, match="pinned"):
-        places.rerank(query, ranked, 0.25, wheel)
+        places.rerank(query, ranked, 0.25, wheel, eligible=lambda *_: True)
 
     def labels(asset, coords):
         assert asset == wheel and coords == ((1, 0), (2, 0), (3, 0), (4, 0))
@@ -192,11 +217,11 @@ def test_street_prior_shuffles_only_weak_hits_and_rejects_bad_assets(tmp_path, m
 
     monkeypatch.setattr(places, "_city_labels", labels)
     monkeypatch.setattr(places._zeroshot, "score_prompts", score)
-    result = places.rerank(query, ranked, 0.25, wheel)
+    result = places.rerank(query, ranked, 0.25, wheel, eligible=lambda *_: True)
     assert [item[2][1] for item in result] == [3, 2, 4, 1]
     assert sorted(result) == sorted(ranked)
     monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *a, **kw: (0.5, 0.5))
-    assert places.rerank(query, ranked, 0.25, wheel) == ranked
+    assert places.rerank(query, ranked, 0.25, wheel, eligible=lambda *_: True) == ranked
     monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *a, **kw: (0.8, 0.8))
     with pytest.raises(ValueError, match="mass"):
-        places.rerank(query, ranked, 0.25, wheel)
+        places.rerank(query, ranked, 0.25, wheel, eligible=lambda *_: True)

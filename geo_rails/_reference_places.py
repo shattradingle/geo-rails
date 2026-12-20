@@ -49,14 +49,26 @@ def _assign_labels(coords, points, population, names):
     return tuple(labels)
 
 
-def rerank(query: Path, ranked: list, threshold: float, wheel: Path) -> list:
+def _shortlist(ranked, labels, eligible):
+    # Check each city's first eligible view, without decoding the entire catalog.
+    shortlist = []
+    for _, _, row in ranked:
+        label = labels[row[1], row[2]]
+        if label and label not in shortlist and eligible(row[0], row[4]):
+            shortlist.append(label)
+            if len(shortlist) == SHORTLIST_SIZE:
+                break
+    return shortlist
+
+
+def rerank(query: Path, ranked: list, threshold: float, wheel: Path, *, eligible) -> list:
     """Adjust weak hits only. City names never supply a new pin or match evidence."""
     if not ranked:
         return ranked
     coords = tuple((row[1], row[2]) for _, _, row in ranked)
     unique = tuple(sorted(set(coords)))
     labels = dict(zip(unique, _city_labels(wheel, unique), strict=True))
-    shortlist = list(dict.fromkeys(labels[p] for p in coords if labels[p]))[:SHORTLIST_SIZE]
+    shortlist = _shortlist(ranked, labels, eligible)
     if len(shortlist) < 2:
         return ranked
     prompts = streetclip.build_prompts(shortlist)

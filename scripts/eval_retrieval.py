@@ -16,13 +16,14 @@ from pathlib import Path
 from PIL import Image
 
 from geo_rails import reference_index
+from geo_rails._img_dup import ReferenceGuard
 from geo_rails._reference_places import GEONAMES_SHA256
 from geo_rails.geo_math import distance_m
 from scripts.eval_blind import _unique_fields, load_manifest
 from scripts.run_ablation import load_blind_inputs, resolve_input_image, sha256_file
 
 
-def _paths(inputs: Path) -> dict[str, Path]:
+def _query_snapshot(inputs: Path) -> tuple[dict[str, Path], dict[str, str]]:
     paths = {}
     for row in load_blind_inputs(inputs):
         path = resolve_input_image(row, inputs.parent).resolve()
@@ -32,7 +33,14 @@ def _paths(inputs: Path) -> dict[str, Path]:
         paths[row.id] = path
     if len(set(paths.values())) != len(paths):
         raise ValueError("repeated blind image path")
-    return paths
+    hashes = {key: sha256_file(path) for key, path in paths.items()}
+    if len(set(hashes.values())) != len(paths):
+        raise ValueError("repeated blind image bytes")
+    return paths, hashes
+
+
+def _paths(inputs: Path) -> dict[str, Path]:
+    return _query_snapshot(inputs)[0]
 
 
 def _retrieve_places(paths, index, threshold):
@@ -53,7 +61,10 @@ def _retrieve_places(paths, index, threshold):
 
 
 def retrieve(inputs: Path, index: Path, threshold: float, *, hybrid: bool = False) -> dict:
-    paths = _paths(inputs)
+    return _retrieve_paths(_paths(inputs), index, threshold, hybrid)
+
+
+def _retrieve_paths(paths, index, threshold, hybrid):
     if hybrid and os.getenv("GEO_RAILS_REFERENCE_PLACES"):
         return _retrieve_places(paths, index, threshold)
     results = {}
@@ -123,11 +134,14 @@ def capture(inputs: Path, index: Path, dest: Path, *, hybrid: bool) -> dict:
     threshold = reference_index._min_similarity()
     settings = _places_settings(hybrid)
     index_hash, inputs_hash = sha256_file(index), sha256_file(inputs)
-    results = retrieve(inputs, index, threshold, hybrid=hybrid)
-    return _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash, results)
+    paths, hashes = _query_snapshot(inputs)
+    results = _retrieve_paths(paths, index, threshold, hybrid)
+    return _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash,
+                          results, query_hashes=hashes)
 
 
-def _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash, results):
+def _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash, results,
+                   *, query_hashes=None):
     cases = []
     for key, result in results.items():
         hits = result["hybrid" if hybrid else "ungated"]
@@ -136,6 +150,8 @@ def _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash,
             "ranked": [{"sha256": sha256_file(Path(hit["path"])), "visual": hit["similarity"],
                         "geo": hit.get("geo_similarity")} for hit in hits],
         })
+    if query_hashes is not None and {c["id"]: c["image_sha256"] for c in cases} != query_hashes:
+        raise ValueError("query changed during capture")
     if (index_hash, inputs_hash) != (sha256_file(index), sha256_file(inputs)):
         raise ValueError("retrieval inputs changed during capture")
     doc = {"status": "UNVERIFIED", "hybrid": hybrid, "min_similarity": threshold,
@@ -182,20 +198,22 @@ def replay(inputs: Path, index: Path, saved: Path) -> tuple[float, dict]:
         raise ValueError("invalid places settings")
     threshold = reference_index._min_similarity(doc["min_similarity"])
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        refs = {sha: dict(lat=lat, lon=lon) for sha, lat, lon in
-                db.execute("SELECT digest,lat,lon FROM megaloc_v1")}
+        refs = {sha: (path, dict(lat=lat, lon=lon)) for sha, path, lat, lon in
+                db.execute("SELECT digest,path,lat,lon FROM megaloc_v1")}
     results = {}
     for case in doc["cases"]:
         key, ranked = case["id"], case["ranked"]
-        query = sha256_file(paths[key])
-        if query != case["image_sha256"]:
+        guard = ReferenceGuard(paths[key])
+        if guard.digest != case["image_sha256"]:
             raise ValueError("capture query mismatch")
-        digests = _validated_digests(ranked, doc["hybrid"], query, refs)
-        hits = [refs[d] for d in digests]
+        digests = _validated_digests(ranked, doc["hybrid"], guard.digest, refs)
+        if not all(guard.accepts(refs[d][0], d) for d in digests):
+            raise ValueError(f"unsafe reference in capture for {key}")
+        hits = [refs[d][1] for d in digests]
         if doc["hybrid"]:
             results[key] = {"image": paths[key], "hybrid": hits}
         else:
-            live = [refs[h["sha256"]] for h in ranked if h["visual"] >= threshold]
+            live = [refs[h["sha256"]][1] for h in ranked if h["visual"] >= threshold]
             results[key] = {"image": paths[key], "live": live, "ungated": hits}
     return threshold, results
 

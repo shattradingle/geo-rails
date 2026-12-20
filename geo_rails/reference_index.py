@@ -17,7 +17,7 @@ import numpy as np
 
 from . import _reference_places, geoclip
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
-from ._img_dup import detect_same_image
+from ._img_dup import ReferenceGuard
 from .embed_vpr import embed_vpr
 from .geo_math import distance_m
 
@@ -166,15 +166,15 @@ def _filtered_hits(
 
 def _select_hits(ranked, query_path: Path, limit: int, threshold: float, *, hybrid: bool):
     """Use the same reranking and exclusions in live and batched retrieval."""
-    digest = _digest(query_path)
+    guard = ReferenceGuard(query_path)
     places = os.getenv("GEO_RAILS_REFERENCE_PLACES")
     if hybrid and places:
-        ranked = _reference_places.rerank(query_path, [item for item in ranked if item[2][4] != digest],
-                                          threshold, Path(places).expanduser())
+        ranked = _reference_places.rerank(query_path, ranked, threshold, Path(places).expanduser(),
+                                          eligible=guard.accepts)
     hits = []
     candidates = _diversify(ranked, hits) if hybrid else ranked
     for score, geo, row in candidates:
-        if hit := _checked_hit(query_path, digest, score, geo, row, hits):
+        if hit := _checked_hit(guard, score, geo, row, hits):
             hits.append((score, hit))
             if len(hits) == limit:
                 break
@@ -199,13 +199,9 @@ def _nearby(row, hits, radius):
     return any(distance_m(row[1], row[2], h["lat"], h["lon"]) < radius for _, h in hits)
 
 
-def _checked_hit(query, digest, score, geo, row, hits):
+def _checked_hit(guard, score, geo, row, hits):
     path, lat, lon, source, sha = row
-    if sha == digest or _nearby(row, hits, 30):
-        return None
-    if not Path(path).is_file() or _digest(Path(path)) != sha:
-        return None
-    if detect_same_image(query, path)["same_image_match"]:
+    if _nearby(row, hits, 30) or not guard.accepts(path, sha):
         return None
     hit = dict(path=path, lat=lat, lon=lon, source=source, similarity=score)
     if geo is not None:
