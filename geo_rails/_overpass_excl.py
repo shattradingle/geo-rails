@@ -38,8 +38,8 @@ def build_exclusion_ql(
 ) -> str:
     """Set-subtraction statement that rewrites ``cand_var`` in place.
 
-    Overpass evaluates the right-hand union before assigning, so subtracting
-    back into the same set is legal; callers keep using ``.<cand_var>`` after it.
+    First collect nearby excluded features. Subtract candidates within range
+    of those features, since the features themselves have different OSM IDs.
     """
     name = _set_name(cand_var)
     if isinstance(expressions, str) or not isinstance(expressions, Sequence):
@@ -51,4 +51,8 @@ def build_exclusion_ql(
             f"at most {MAX_EXCLUSIONS} exclusions allowed: got {len(expressions)}")
     scope = _scope(within_m, name)
     body = "".join(f"{parse_expression(item).union_ql(scope)};" for item in expressions)
-    return f".{name}; - ({body})->.{name};"
+    nearby = "excluded" if name != "excluded" else "excluded_alt"
+    return (
+        f"({body})->.{nearby};"
+        f"(.{name}; - nwr.{name}{_scope(within_m, nearby)};)->.{name};"
+    )

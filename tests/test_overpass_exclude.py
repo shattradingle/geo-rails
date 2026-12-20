@@ -23,7 +23,10 @@ def _point_json(anchor_lat: float, anchor_lon: float) -> bytes:
 
 def test_exclusion_ql_subtracts_from_the_cand_set() -> None:
     ql = _overpass_excl.build_exclusion_ql(["amenity=school"], 120.0)
-    assert ql == '.cand; - (nw["amenity"="school"](around.cand:120);)->.cand;'
+    assert ql == (
+        '(nw["amenity"="school"](around.cand:120);)->.excluded;'
+        '(.cand; - nwr.cand(around.excluded:120);)->.cand;'
+    )
 
 
 def test_exclusion_ql_unions_two_alternatives() -> None:
@@ -32,12 +35,24 @@ def test_exclusion_ql_unions_two_alternatives() -> None:
     assert 'nw["amenity"="school"](around.cand:50);' in ql
     assert 'nw["amenity"="university"](around.cand:50);' in ql
     assert 'nw["landuse"="cemetery"](around.cand:50);' in ql
-    assert ql.startswith(".cand; - (")
+    assert ql.endswith(")->.excluded;(.cand; - nwr.cand(around.excluded:50);)->.cand;")
+    assert ql.count(" - ") == 1
+
+
+def test_excluded_features_never_overwrite_the_input_set() -> None:
+    ql = _overpass_excl.build_exclusion_ql(["amenity=school"], 90, cand_var="excluded")
+    assert ql == (
+        '(nw["amenity"="school"](around.excluded:90);)->.excluded_alt;'
+        '(.excluded; - nwr.excluded(around.excluded_alt:90);)->.excluded;'
+    )
 
 
 def test_exclusion_ql_honours_a_custom_set_name() -> None:
     ql = _overpass_excl.build_exclusion_ql(["amenity=school"], 90.0, cand_var="hits")
-    assert ql == '.hits; - (nw["amenity"="school"](around.hits:90);)->.hits;'
+    assert ql == (
+        '(nw["amenity"="school"](around.hits:90);)->.excluded;'
+        '(.hits; - nwr.hits(around.excluded:90);)->.hits;'
+    )
 
 
 def test_empty_exclusion_list_emits_nothing() -> None:
@@ -84,7 +99,8 @@ def test_build_query_materialises_cand_before_subtracting() -> None:
         exclude=["amenity=school"], exclude_m=80.0,
     )
     assert "nwr.a(around.b:200)->.cand;" in query
-    assert '.cand; - (nw["amenity"="school"](around.cand:80);)->.cand;' in query
+    assert '(nw["amenity"="school"](around.cand:80);)->.excluded;' in query
+    assert '(.cand; - nwr.cand(around.excluded:80);)->.cand;' in query
     assert query.endswith("nwr.cand;out center 200;")
 
 
@@ -122,7 +138,8 @@ def test_query_roundtrip_sends_the_exclusion_and_filters_hits() -> None:
         timeout=5.0, fetch=fetch, mirrors=("http://x",),
     )
     assert len(sent) == 1
-    assert '.cand; - (nw["amenity"="school"](around.cand:75);)->.cand;' in sent[0]
+    assert '(nw["amenity"="school"](around.cand:75);)->.excluded;' in sent[0]
+    assert '(.cand; - nwr.cand(around.excluded:75);)->.cand;' in sent[0]
     assert result["ok"] is True
     assert result["count"] == 1
     assert result["query"] == sent[0]

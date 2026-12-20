@@ -67,7 +67,8 @@ def build_query(bbox: tuple[float, float, float, float] = BBOX) -> str:
     )
 
 
-def parse_counts(payload: bytes) -> Counts:
+def _elements(payload: bytes) -> list[object]:
+    """Reject partial HTTP 200 responses before ranking or counting."""
     try:
         doc = json.loads(payload)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -75,8 +76,15 @@ def parse_counts(payload: bytes) -> Counts:
     if not isinstance(doc, dict):
         raise OverpassParseError("top level is not an object")
     elements = doc.get("elements")
-    if not isinstance(elements, list) or not elements:
+    if doc.get("remark"):
+        raise OverpassParseError("server returned a remark, results may be incomplete")
+    if not isinstance(elements, list):
         raise OverpassParseError("missing elements list")
+    return elements
+
+
+def parse_counts(payload: bytes) -> Counts:
+    elements = _elements(payload)
     count = next(
         (e for e in elements if isinstance(e, dict) and e.get("type") == "count"), None
     )
@@ -212,14 +220,8 @@ def _coords(element: dict[str, object]) -> tuple[float, float] | None:
 
 def parse_candidates(payload: bytes) -> tuple[Candidate, ...]:
     """Strict at the JSON boundary; incomplete elements are skipped, not invented."""
-    try:
-        doc = json.loads(payload)
-    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-        raise OverpassParseError(f"not JSON: {exc}") from exc
-    if not isinstance(doc, dict) or not isinstance(doc.get("elements"), list):
-        raise OverpassParseError("missing elements list")
     found: list[Candidate] = []
-    for element in doc["elements"]:
+    for element in _elements(payload):
         if not isinstance(element, dict) or element.get("type") not in {
             "node",
             "way",

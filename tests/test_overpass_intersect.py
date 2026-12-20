@@ -116,6 +116,27 @@ def test_mirrors_fall_back_after_http_error():
     assert seen == ["http://one", "http://two"]
 
 
+@pytest.mark.parametrize("partial", [[], [(54.6, 25.2)]])
+def test_runtime_error_in_http_200_discards_partial_hits_and_retries(partial):
+    bad = {**json.loads(_body(partial)), "remark": "runtime error: Query timed out"}
+    good = _body([_point(54.6, 25.2, 0.0, 5.0)])
+
+    def fetch(url, _query, _timeout):
+        return 200, json.dumps(bad).encode() if url == "one" else good, 0.1
+
+    result = overpass_intersect.query_spatial_intersection(
+        54.6, 25.2, ["building=industrial", "landuse=forest"],
+        fetch=fetch, mirrors=("one", "two"),
+    )
+    assert result["count"] == 1
+    assert result["hits"][0]["km"] == pytest.approx(5.0, abs=0.01)
+    with pytest.raises(overpass_intersect.IntersectError, match="remark"):
+        overpass_intersect.query_spatial_intersection(
+            54.6, 25.2, ["building=industrial", "landuse=forest"],
+            fetch=fetch, mirrors=("one",),
+        )
+
+
 def test_all_mirrors_fail_raises():
     def fetch(_url, _query, _timeout):
         raise requests.Timeout()

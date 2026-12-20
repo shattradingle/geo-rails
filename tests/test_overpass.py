@@ -43,6 +43,12 @@ def test_parse_counts_rejects_malformed(payload):
         overpass.parse_counts(payload)
 
 
+def test_partial_count_is_not_a_successful_probe():
+    payload = json.dumps({**json.loads(GOOD), "remark": "runtime error: timeout"}).encode()
+    with pytest.raises(overpass.OverpassParseError, match="remark"):
+        overpass.parse_counts(payload)
+
+
 def test_probe_endpoint_ok():
     def fetch(url, query, timeout):
         assert "[natural=tree]" in query
