@@ -358,6 +358,62 @@ def test_match_rejects_street_query_and_self_candidate(
     assert "decision" not in self_case.payload
     assert calls == []
 
+
+def test_match_separates_query_and_reference_derivatives(
+    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from geo_rails import rectify
+
+    def fake_rectify(src: Path, dst: Path) -> dict:
+        with Image.open(src) as image:
+            image.resize((200, 150)).save(dst)
+        return {"rectified": True, "path": str(dst)}
+
+    def crop(image: Path, label: str) -> Path:
+        result = dispatch("crop", {"image": str(image), "box": [0, 0, .6, .6],
+                                   "label": label}, ctx)
+        assert result.ok
+        return Path(result.payload["image"])
+
+    calls = []
+
+    def fake_rank(query: Path, images: list[str], timeout: float = 0) -> list[dict]:
+        calls.append(images)
+        return [{"path": images[0], "decision": "LOCK", "inliers": 99}]
+
+    monkeypatch.setattr(rectify, "rectify_facade", fake_rectify)
+    monkeypatch.setattr(visual.match, "rank_candidates", fake_rank)
+    original = ctx.query_image
+    first = crop(original, "first")
+    second = crop(first, "second")
+    masked = ctx.out_dir / "masked_query.png"
+    Image.new("RGB", (80, 60), (0, 30, 40)).save(masked)
+    rectified = Path(dispatch("rectify_crop", {"image": str(first)}, ctx).payload["path"])
+    ref = ctx.out_dir / "street.jpg"
+    Image.new("RGB", (200, 100), (50, 10, 30)).save(ref)
+    ref_crop = crop(Path(dispatch("rectify_crop", {"image": str(ref)}, ctx).payload["path"]), "ref")
+
+    def compare(query: Path, candidate: Path) -> ToolResult:
+        return dispatch("match", {"query_image": str(query), "candidate_images": [str(candidate)],
+                                  "candidate_id": "h01", "auto_mask": False}, ctx)
+
+    for query, candidate in ((original, first), (first, original), (first, second),
+                             (original, masked), (original, crop(masked, "mask")),
+                             (original, rectified), (ref_crop, ref)):
+        result = compare(query, candidate)
+        assert not result.ok and result.payload["error"] == visual.SELF_MATCH_ERROR
+    assert not calls
+    assert compare(first, ref_crop).ok
+    copied = ctx.out_dir / "renamed.jpg"
+    copied.write_bytes(original.read_bytes())
+    duplicate = compare(first, copied)
+    assert not duplicate.ok and duplicate.payload["same_image_match"]
+    assert duplicate.payload["same_image_reason"] == "exact_sha256"
+    for action in ("crop", "rectify_crop"):
+        transformed = dispatch(action, {"image": str(copied), "box": [0, 0, .6, .6]}, ctx)
+        assert not transformed.ok and "duplicate the query" in str(transformed.error)
+
+
 def test_failed_model_skipped_on_next_turn(settings: LlmSettings,
                                            monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[str] = []

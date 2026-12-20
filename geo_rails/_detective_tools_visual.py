@@ -16,6 +16,7 @@ from ._detective_tools_base import (
     _number,
     _str_list,
     _text,
+    is_query_artifact,
     resolve_image,
 )
 from ._img_dup import detect_same_image
@@ -167,7 +168,7 @@ def _trim_ranking(ranking: list[dict[str, object]]) -> list[dict[str, object]]:
 
 SELF_MATCH_ERROR = (
     "query_image must be the original query photo or a crop from crops/, "
-    "not a fetched street/sat image"
+    "and candidate_images must be independent reference views"
 )
 
 
@@ -189,7 +190,7 @@ def _query_rejection(query: Path, candidates: list[Path],
                (ctx.out_dir / "sat").resolve())
     if any(_under(query, root) for root in fetched):
         return SELF_MATCH_ERROR
-    if query in candidates:
+    if query in candidates or any(is_query_artifact(path, ctx) for path in candidates):
         return SELF_MATCH_ERROR
     # The original photo is allowed wherever prepare_media stored it.
     if query != ctx.query_image.resolve() and not _under(query, crops):
@@ -310,6 +311,17 @@ def _record_evidence(ctx: ToolContext, candidate_id: str,
     maybe_refine_matched_coords(ctx, candidate_id, outcome)
 
 
+def _check_duplicate(query: Path, winner: MatchOutcome, ctx: ToolContext) -> dict[str, Any]:
+    top_sim = float(winner.ranking[0].get("dinov2_sim") or 0.0) if winner.ranking else 0.0
+    dup = detect_same_image(query, winner.artifact, dinov2_sim=top_sim)
+    if query != ctx.query_image.resolve() and not dup["same_image_match"]:
+        # A renamed full-size copy can look different from the selected crop.
+        original = detect_same_image(ctx.query_image, winner.artifact)
+        if original["same_image_match"]:
+            dup = original
+    return dup
+
+
 def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_match(raw)
     query = resolve_image(args.query_image, ctx).resolve()
@@ -341,8 +353,7 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         target = ctx.board.candidates.get(args.candidate_id)
         if target and geo_math.distance_m(target.lat, target.lon, *coords) > 1500:
             return ToolResult("match", False, extra, error="Reference is too far from this candidate")
-    top_sim = float(winner.ranking[0].get("dinov2_sim") or 0.0) if winner.ranking else 0.0
-    dup = detect_same_image(query, winner.artifact, dinov2_sim=top_sim)
+    dup = _check_duplicate(query, winner, ctx)
     same_image = bool(dup["same_image_match"])
     _record_evidence(ctx, args.candidate_id, winner,
                      same_image=same_image, same_reason=dup["same_image_reason"])

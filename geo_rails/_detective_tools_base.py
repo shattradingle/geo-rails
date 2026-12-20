@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ._img_dup import detect_same_image
 from .board import Board
 
 ERRORS = (ValueError, TypeError, RuntimeError, OSError, TimeoutError)
@@ -142,8 +143,33 @@ def _str_list(raw: dict[str, Any], key: str) -> list[str]:
 QUERY_ALIASES = frozenset({"query", "query.jpg", "query.jpeg", "query.png"})
 IMAGE_DIRS = (
     "", "street", "crops", "ref_crops", "street_walk", "sat", "frames",
-    "offstreet", "planning", "oblique", "gsv_hist", "rectified", "doc_exhaust",
+    "offstreet", "planning", "oblique", "gsv_hist", "rectified", "ref_rectified", "doc_exhaust",
 )
+
+
+def is_query_artifact(path: Path, ctx: ToolContext) -> bool:
+    """Keep derivatives of the input on the query side of a visual comparison."""
+    path = path.resolve()
+    if path == ctx.query_image.resolve():
+        return True
+    root = ctx.out_dir.resolve()
+    if not path.is_relative_to(root):
+        return False
+    relative = path.relative_to(root)
+    if len(relative.parts) > 1:
+        return relative.parts[0] in {
+            "crops", "rectified", "reverse_prep", "frames", "raw_frames",
+        }
+    return path.name in {"masked_query.png", "video_keyframes_sheet.png"} or path.match("pure_bg_*.png")
+
+
+def derivative_folder(source: Path, ctx: ToolContext, folder: str) -> Path:
+    """Check provenance before a crop or warp can erase signs of a duplicate."""
+    if is_query_artifact(source, ctx):
+        return ctx.out_dir / folder
+    if detect_same_image(ctx.query_image, source)["same_image_match"]:
+        raise ToolError("Reference appears to duplicate the query. Use the original query as the source.")
+    return ctx.out_dir / f"ref_{folder}"
 
 
 def _resolve_crop_alias(raw: str, ctx: ToolContext) -> Path | None:

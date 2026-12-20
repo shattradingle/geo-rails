@@ -19,6 +19,7 @@ from ._detective_tools_base import (
     _integer,
     _number,
     _text,
+    derivative_folder,
     resolve_image,
     upsert_candidate,
 )
@@ -171,7 +172,7 @@ def run_doc_exhaust(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
 
 def run_rectify_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     src = resolve_image(_text(raw, "image", "query"), ctx)
-    out_dir = ctx.out_dir / "rectified"
+    out_dir = derivative_folder(src, ctx, "rectified")
     with _CTX_LOCK:
         out_dir.mkdir(parents=True, exist_ok=True)
         seq = next_seq(out_dir, "rc")

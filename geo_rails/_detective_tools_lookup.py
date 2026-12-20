@@ -18,6 +18,7 @@ from ._detective_tools_base import (
     ToolResult,
     _integer,
     _text,
+    derivative_folder,
     next_id,
     normalize_crop_box,
     resolve_image,
@@ -133,11 +134,8 @@ def run_crop(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     crop = crop.resize((int(crop.width * scale), int(crop.height * scale)),
                        Image.Resampling.LANCZOS)
     safe = re.sub(r"[^a-z0-9]+", "_", args.label.lower()).strip("_") or "crop"
-    src_r = source.resolve()
-    is_query_src = (src_r == ctx.query_image.resolve()
-                    or src_r.parent == (ctx.out_dir / "crops").resolve())
-    folder = "crops" if is_query_src else "ref_crops"
-    dest = ctx.out_dir / folder / f"{safe}_{next_id(ctx.board, 'c')}.png"
+    folder = derivative_folder(source, ctx, "crops")
+    dest = folder / f"{safe}_{next_id(ctx.board, 'c')}.png"
     dest.parent.mkdir(parents=True, exist_ok=True)
     crop.save(dest, format="PNG")
     return ToolResult("crop", True, {"image": str(dest), "box": list(box),
@@ -252,7 +250,7 @@ def run_reverse(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     if cached is not None:
         return cached
     from . import _reverse_engines, _reverse_serpapi, reverse
-    prepared = prepare_reverse_image(source, ctx.out_dir / REVERSE_PREP_DIR)
+    prepared = prepare_reverse_image(source, derivative_folder(source, ctx, REVERSE_PREP_DIR))
     # Upscaled/masked bytes search differently, so they get their own cache slot
     # while the plain-source key stays the one the intake worker writes.
     prep_key = f"{cache_key}|{prepared.name}"
