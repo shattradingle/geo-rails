@@ -667,7 +667,10 @@ def test_batch_larger_than_total_budget_truncates_cleanly(
         settings=settings, max_steps=2,
     )
     assert payload["steps"] == 2
-    assert [entry["action"] for entry in payload["trace"]] == ["crop", "nominatim"]
+    assert [entry["action"] for entry in payload["trace"]] == ["crop", "crop"]
+    assert payload["trace"][-1]["ok"] is False
+    assert "reserved for finish" in payload["trace"][-1]["result"]["error"]
+    assert payload["timeout_no_finish"] and payload["tier"] == "ABSTAIN"
     assert "error" not in payload
 
 
@@ -763,3 +766,61 @@ def test_loop_guard_dedupes_search_and_flags_thrash(
     assert calls == ["web_search:foo", "web_search:bar", "web_search:baz", "finish:"]
     assert payload["trace"][1]["ok"] is False
     assert "Duplicate web_search" in payload["trace"][1]["result"]["error"]
+
+
+def test_action_budget_counts_each_tool_and_reserves_finish(tmp_path, photo, settings, monkeypatch):
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    seen = []
+
+    def model(messages, **kwargs):
+        seen.append(messages[-1]["content"][0]["text"])
+        if len(seen) == 1:
+            return json.dumps({"actions": [{"action": "crop"}, {"action": "ocr"}]})
+        if len(seen) == 2:
+            return json.dumps({"actions": [{"action": "nominatim"}, {"action": "crop"}]})
+        assert "Active tools for this run (ONLY call these): finish." in messages[0]["content"]
+        return action("finish", candidate_id="h01", proposed_tier="RING")
+
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "reserve"), llm_fn=model, settings=settings, max_steps=4,
+    )
+    assert "4 actions left" in seen[0]
+    assert '"budget_remaining": 2' in seen[1]
+    assert '"budget_remaining": 1' in seen[2]
+    assert [e["action"] for e in payload["trace"]] == ["crop", "ocr", "nominatim", "finish"]
+    assert not payload["timeout_no_finish"]
+    assert payload["model_proposal"]["candidate_id"] == "h01"
+
+
+def test_invalid_finish_cannot_trigger_postprocessing(tmp_path, photo, settings, monkeypatch):
+    def forbidden(*args):
+        pytest.fail("unfinished answer must not trigger expensive postprocessing")
+
+    monkeypatch.setattr(detective, "verify_unmatched_or_top_pin", forbidden)
+    monkeypatch.setattr(detective, "g3_scores_for_board", forbidden)
+    turns = iter([
+        action("add_hypothesis", label="x", lat=51.5, lon=1.2, evidence="road"),
+        action("finish", candidate_id="h01", proposed_tier="not-a-tier"),
+    ])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "invalid"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=2, spot_snap=True,
+    )
+    assert not payload["trace"][-1]["ok"]
+    assert payload["timeout_no_finish"] and payload["tier"] == "ABSTAIN"
+    assert payload["model_proposal"] is None
+
+
+def test_escalation_keeps_tools_batched_with_abstain(tmp_path, photo, settings, monkeypatch):
+    monkeypatch.setattr(detective, "dispatch", _fake_dispatch)
+    batch = json.dumps({"actions": [
+        {"action": "crop", "args": {}},
+        {"action": "finish", "args": {"proposed_tier": "ABSTAIN"}},
+    ]})
+    turns = iter([batch])
+    payload = detective.investigate(
+        str(photo), str(tmp_path / "batch_abstain"), llm_fn=lambda _m, **_: next(turns),
+        settings=settings, max_steps=4, escalate_role="other", escalate_step=3,
+    )
+    assert [e["action"] for e in payload["trace"]] == ["crop", "finish"]
+    assert not payload["timeout_no_finish"] and payload["tier"] == "ABSTAIN"

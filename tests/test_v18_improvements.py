@@ -627,7 +627,10 @@ def test_v27_overpass_mirrors_abstain_guard_exclude_latlon_and_vpr_tiebreak(
         str(img), str(tmp_path / "esc2"), llm_fn=lambda *_a, **_k: {}, settings=settings,
         max_steps=6, model_role="vision", free_first=False, escalate_role="vision-high", escalate_step=1,
     )
-    assert any(e.get("action") == "finish" for e in out["trace"]) and out["steps"] == 2
+    assert [(e["action"], e["ok"]) for e in out["trace"]] == [
+        ("crop", True), ("finish", False), ("finish", True),
+    ]
+    assert out["steps"] == 3 and not out["timeout_no_finish"]
 
     # 3. Block narrow sat_grid exclusion of Turn-0 p* priors (u19) and raw lat,lon in nominatim (u13).
     b3 = Board(tmp_path / "b3.json")

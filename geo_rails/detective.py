@@ -55,12 +55,15 @@ def _load_settings(llm_fn: Any) -> LlmSettings:
 
 
 def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
-              max_steps: int, history: list[dict[str, Any]],
+              remaining: int, history: list[dict[str, Any]],
               last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None,
               no_text_pending: bool = False,
               blocked_tools: list[str] | tuple[str, ...] = (),
               allowed_tools: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
+    final_slot = remaining == 1 and (allowed_tools is None or "finish" in allowed_tools)
+    if final_slot:
+        allowed_tools = frozenset({"finish"})
     system = {"role": "system", "content": prompt.build_system_prompt(allowed_tools)}
     if step == 0:
         text = prompt.initial_text(context, media.to_dict(), intake=intake)
@@ -72,10 +75,17 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
             if Path(masked).resolve() != Path(media.query_image).resolve():
                 images.append(Path(masked))
     else:
-        text = prompt.turn_text(board, step, max_steps, history, last,
+        text = prompt.turn_text(board, step, remaining, history, last,
                                 no_text_pending=no_text_pending,
                                 blocked_tools=blocked_tools)
         images = [media.query_image, *artifacts[-2:]]
+    if final_slot:
+        text += (
+            "\nLast action. Reply with exactly one finish action now. Use an existing active "
+            "candidate_id or null. Abstain if evidence is insufficient. Do not batch."
+        )
+    else:
+        text += f"\n{remaining} actions left including finish. Each tool in a batch costs one action."
     return [system, {"role": "user", "content": text}], images
 
 
@@ -112,43 +122,39 @@ def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = 
 
 
 def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board: Board,
-              ctx: ToolContext, step: int, max_steps: int, budget: int,
+              ctx: ToolContext, step: int, budget: int,
               history: list[dict[str, Any]], last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None, guard: LoopGuard | None = None,
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
     blocked = guard.exhausted_tools() if guard is not None else ()
     messages, images = _messages(
-        media, context, board, step, max_steps, history, last, artifacts,
+        media, context, board, step, budget, history, last, artifacts,
         intake, _no_text_pending(ctx), blocked, ctx.allowed_tools,
     )
-    actions = parse_actions(session.ask_json(messages, images))[:budget]
-    results = _execute(actions, ctx, guard)
+    actions = parse_actions(session.ask_json(messages, images))
+    can_finish = ctx.allowed_tools is None or "finish" in ctx.allowed_tools
+    if can_finish and budget == 1 and actions[0].action != "finish":
+        # Never launch an expensive tool with no chance to use its result.
+        actions = actions[:1]
+        results = [ToolResult(actions[0].action, False, {"error": "last action reserved for finish"})]
+    else:
+        # A complete batch ending in finish already pays for the final action.
+        reserve = can_finish and (len(actions) > budget or actions[-1].action != "finish")
+        actions = actions[:budget - int(reserve)]
+        results = _execute(actions, ctx, guard)
     return actions, results, [result.to_dict() for result in results]
 
 
-def _has_investigated_candidate(board: Board) -> bool:
-    for cand in board.candidates.values():
-        if cand.status == "excluded":
-            continue
-        if not cand.id.startswith("p"):
-            return True
-        if any("turn0" not in str(ev).lower() and "prior" not in str(ev).lower() for ev in cand.evidence):
-            return True
-    return False
-
-
-def _proposal(trace: list[dict[str, Any]], budget_exhausted: bool,
-              board: Board | None = None) -> tuple[str | None, str, str, bool]:
+def _proposal(trace: list[dict[str, Any]]) -> tuple[str | None, str, str, bool]:
     for entry in reversed(trace):
         result = entry.get("result")
-        if entry.get("action") != "finish" or not isinstance(result, dict):
+        if entry.get("action") != "finish" or not entry.get("ok") or not isinstance(result, dict):
             continue
         cand = result.get("candidate_id")
         tier = str(result.get("proposed_tier") or "ABSTAIN")
         summary = str(result.get("summary") or "")
         return (cand if isinstance(cand, str) else None), tier, summary, False
-    has_work = _has_investigated_candidate(board) if board is not None else False
-    return None, ("RING" if (budget_exhausted and has_work) else "ABSTAIN"), "", True
+    return None, "ABSTAIN", "", True
 
 
 def _has_visual_lock(board: Board) -> bool:
@@ -196,7 +202,8 @@ def _build_payload(
 def _is_early_abstain(step: int, max_steps: int, actions: list[Any], trace: list[dict], nudged: bool, escalate_role: str | None) -> bool:
     return (
         bool(escalate_role) and not nudged and step + 2 < max_steps
-        and any(a.action == "finish" and str(a.args.get("proposed_tier") or "ABSTAIN").upper() == "ABSTAIN" for a in actions)
+        and len(actions) == 1 and actions[0].action == "finish"
+        and str(actions[0].args.get("proposed_tier") or "ABSTAIN").upper() == "ABSTAIN"
         and sum(1 for e in trace if e.get("action") in {"street", "match"}) < 2
     )
 
@@ -227,8 +234,8 @@ def _run_loop(
             escalated = _maybe_escalate(session, escalate_role, escalated)
         try:
             actions, results, payloads = _run_turn(
-                session, media, context, board, ctx, step, max_steps,
-                max_steps - len(trace), history, last, artifacts, intake, guard)
+                session, media, context, board, ctx, step,
+                turn_cap - len(trace), history, last, artifacts, intake, guard)
         except LlmError as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -243,11 +250,13 @@ def _run_loop(
                 break
             continue
         schema_streak = 0
-        if _is_early_abstain(step, max_steps, actions, trace, abstain_nudged, escalate_role):
+        if results[-1].ok and _is_early_abstain(len(trace), turn_cap, actions, trace, abstain_nudged, escalate_role):
             abstain_nudged = True
             escalated = _maybe_escalate(session, escalate_role, escalated)
-            last = {"action": "finish", "ok": False, "error": "Premature ABSTAIN blocked before street verification; test top candidate with street+match or search tools first."}
-            continue
+            results[0] = ToolResult("finish", False, {
+                "error": "Premature ABSTAIN blocked before street verification. Test the top candidate first."
+            })
+            payloads[0] = results[0].to_dict()
         for action, result, payload in zip(actions, results, payloads, strict=True):
             trace.append({"step": step, "thought": action.thought, "action": action.action, "args": action.args, "ok": result.ok, "result": payload})
             history.append({"step": step, "action": action.action, "ok": result.ok, "thought": action.thought})
@@ -255,7 +264,7 @@ def _run_loop(
         artifacts.extend(result.artifacts[-1] for result in results if result.artifacts)
         turn_cap = lift_turn_cap(turn_cap, max_steps, actions, payloads)
         board.save()
-        if any(action.action == "finish" for action in actions):
+        if actions[-1].action == "finish" and results[-1].ok:
             break
     return trace, llm_error, escalated
 
@@ -305,13 +314,13 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     trace, llm_error, escalated = _run_loop(
         session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
     )
-    proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace, not llm_error, board)
+    proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace)
     proposed = board.candidates.get(proposed_id)
     proposal = None
     if proposed and proposed.status != "excluded" and not timeout_no_finish:
         proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
-    if run_snap:
+    if run_snap and not timeout_no_finish:
         if verify_unmatched_or_top_pin(board, trace, ctx):
             board.save()
         snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
@@ -320,7 +329,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
-    g3 = g3_scores_for_board(board, media.query_image) if g3_tiebreak else {}
+    g3 = g3_scores_for_board(board, media.query_image) if g3_tiebreak and not timeout_no_finish else {}
     evidence = with_intake_ocr(trace, intake)
     gate = enforce_proof_gate(board, evidence, proposed_id, tier, g3 or None)
     proof = render_case_proof(media.query_image, root / "proof.png", gate,

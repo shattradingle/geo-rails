@@ -332,7 +332,7 @@ def board_state(board: Board) -> dict[str, Any]:
 def turn_text(
     board: Board,
     step: int,
-    max_steps: int,
+    remaining: int,
     history: Sequence[dict[str, Any]],
     last_result: dict[str, Any] | None,
     no_text_pending: bool = False,
@@ -340,7 +340,7 @@ def turn_text(
 ) -> str:
     payload: dict[str, Any] = {
         "turn": step,
-        "budget_remaining": max_steps - step + 1,
+        "budget_remaining": remaining,
         "board": board_state(board),
         "recent_actions": list(history[-3:]),
         "last_tool_result": last_result,
@@ -352,8 +352,10 @@ def turn_text(
     text = (
         "Continue the investigation. Current state JSON:\n"
         + json.dumps(payload, default=str)[:8000]
-        + "\nReply with ONE JSON action object (or an \"actions\" batch of 2-3)."
     )
+    if remaining == 1:
+        return text
+    text += "\nReply with one JSON action or a batch within the remaining action budget."
     if no_text_pending:
         text += (
             "\nNO-TEXT GATE STILL ACTIVE: call sun or overpass_intersect before "

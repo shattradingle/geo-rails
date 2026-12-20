@@ -114,7 +114,7 @@ def test_bare_turn0_priors_do_not_pad_ring_or_timeout(tmp_path: Path) -> None:
     board.add_candidate("p02", "geoclip 1", -23.5, -46.6, 0.5)
     board.record_evidence("p02", "prior", 0.5, "geoclip", "turn0 geoclip prior")
 
-    _cid, tier, _sum, timed_out = detective._proposal([], True, board)
+    _cid, tier, _sum, timed_out = detective._proposal([])
     assert timed_out is True
     assert tier == "ABSTAIN"
 
