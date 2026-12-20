@@ -474,6 +474,8 @@ def test_v24_plausible_weak_vpr_blocked_anchor_priority_and_wiki_commons(
             "result": {"candidate_id": "h03", "decision": "PLAUSIBLE", "inliers": 64, "vpr_sim": 0.5627},
         },
     ]
+    assert _detective_gate.enforce_proof_gate(b1, tr1, "h03", "CONFIRMED")["tier"] == "ABSTAIN"
+    tr1[1]["result"].update(view_lat=57.1831, view_lon=24.8516)
     assert _detective_gate.enforce_proof_gate(b1, tr1, "h03", "CONFIRMED")["tier"] == "RING"
 
     # 2. _pick_key and verify_unmatched_or_top_pin prefer untouched Wikimedia/Nominatim anchors + commons offstreet.
