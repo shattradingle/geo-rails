@@ -189,7 +189,11 @@ def test_eval_blind_source_breakdown_and_audit_runs(tmp_path: Path) -> None:
         "trace": [{"action": "match", "ok": True, "args": {"candidate_id": "h01"}, "result": {"inliers": 123, "decision": "CONFIRMED", "ranking": [{"dinov2_sim": 0.999}]}}],
     }), encoding="utf-8")
     audit = eval_blind.audit_runs_dir(man_p, runs)
+    assert not audit["ok"]
     assert audit["missing_cases"] == 1
+    assert audit["saved_metrics"]["under_100m_pct"] == 50
+    assert audit["outcomes_by_radius_m"][100]["usable_hit"] == 1
+    assert audit["outcomes_by_radius_m"][100]["missing_case"] == 1
     assert audit["candidate_within_m"][100] == audit["saved_usable_within_m"][100] == 1
     assert audit["lens_ok_count"] == 1
     assert audit["confirmed_with_lens_ok_count"] == 1

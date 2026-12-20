@@ -403,3 +403,9 @@ def test_disjoint_batches_and_drift(tmp_path):
     (tmp_path / "images/d02.jpg").write_bytes(b"drift")
     with pytest.raises(ValueError, match="identity mismatch"):
         batch("d01")
+
+
+def test_no_finish_survives_export_for_offline_scoring():
+    payload = {"timeout_no_finish": True, "tier": "RING", "final": {"lat": 0, "lon": 0}}
+    record = run_ablation._record_from_payload("x", payload, 1.0)
+    assert record.timeout_no_finish is True

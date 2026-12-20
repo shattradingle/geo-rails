@@ -90,6 +90,7 @@ class PredictionRecord:
     proposed_tier: str = "ABSTAIN"
     proposed_lat: float | None = None
     proposed_lon: float | None = None
+    timeout_no_finish: bool = False
 
 
 def sha256_file(path: Path) -> str:
@@ -428,6 +429,7 @@ def _record_from_payload(rid: str, payload: dict[str, Any], wall_s: float) -> Pr
         proposed_tier=str(proposal.get("tier") or "ABSTAIN"),
         proposed_lat=_num(proposal.get("lat")),
         proposed_lon=_num(proposal.get("lon")),
+        timeout_no_finish=bool(payload.get("timeout_no_finish")),
     )
 
 

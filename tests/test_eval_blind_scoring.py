@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from geo_rails.geo_math import distance_m as measured_distance_m
 from geo_rails.geo_math import step_along_bearing
 from geo_rails.lab_score import precision_ok
 from scripts import eval_blind
@@ -174,7 +175,8 @@ def test_mixed_tiers_separate_raw_usable_abstain_error_and_confirmed() -> None:
     assert metrics["under_100m_pct"] == 20.0
     assert metrics["under_1km_pct"] == 40.0
     assert metrics["under_25km_pct"] == 60.0
-    assert metrics["median_m"] == pytest.approx(400.0, abs=2.0)
+    assert metrics["median_m"] == measured_distance_m(51.5, -0.1, preds[2].lat, preds[2].lon)
+    assert metrics["usable_median_m"] == pytest.approx(400.0, abs=2.0)
 
     rural = metrics["per_tag"]["rural"]
     assert rural["usable_count"] == 0
@@ -231,10 +233,13 @@ def test_offline_rescore_cli_and_unknown_id_validation(
         ),
         encoding="utf-8",
     )
-    assert eval_blind.main(["--manifest", str(manifest), "--rescore", str(report)]) == 0
+    assert eval_blind.main(["--manifest", str(manifest), "--rescore", str(report)]) == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload["ok"] is True
-    assert payload["scored_rows"] == 1
+    assert payload["ok"] is False
+    assert payload["verification"] == "UNVERIFIED"
+    assert payload["scored_rows"] == 2
+    assert payload["metrics"]["missing_predictions"] == 1
+    assert payload["proposal_metrics"]["n"] == 2
     assert payload["metrics"]["raw_coord_count"] == 1
     assert payload["metrics"]["usable_count"] == 0
     assert payload["metrics"]["abstain_with_coords_count"] == 1
@@ -292,3 +297,48 @@ def test_dry_run_accepts_eighty_row_four_stratum_manifest(tmp_path: Path) -> Non
     assert result["ok"] is True
     assert result["rows"] == 80
     assert result["sample_metrics"]["n"] == 80
+
+
+def test_confirmation_precision_is_stricter_than_false_confirmation_cutoff():
+    rows = [_row("a"), _row("b")]
+    metrics = eval_blind.evaluate(rows, [
+        _pred_at("a", 90, "CONFIRMED"), _pred_at("b", 160, "CONFIRMED"),
+    ])
+    assert metrics["confirmed_within_100m_count"] == 1
+    assert metrics["confirmed_within_250m_count"] == 2
+    assert metrics["confirmed_precision_pct"] == 50
+    assert metrics["confirmed_precision_ci95_low_pct"] == 9.45
+    assert metrics["false_confirmed_pct"] == 0
+    assert metrics["median_m"] == pytest.approx(125, abs=1)
+
+
+def test_duplicate_and_unexpected_ids_cannot_change_scores():
+    pred = _pred_at("a", 5, "RING")
+    with pytest.raises(ValueError, match="duplicate prediction"):
+        eval_blind.evaluate([_row("a")], [pred, pred])
+    with pytest.raises(ValueError, match="missing from manifest"):
+        eval_blind.evaluate([_row("b")], [pred])
+    with pytest.raises(ValueError, match="duplicate manifest"):
+        eval_blind.evaluate([_row("a"), _row("a")], [pred])
+
+
+@pytest.mark.parametrize("flag", ["timed_out", "timeout_no_finish", "early_failure", "budget_exhausted", "error"])
+def test_failed_exact_pin_is_a_miss_even_with_perfect_coordinates(tmp_path, flag):
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"predictions": [
+        {"id": "a", "tier": "CONFIRMED", "lat": 51.5, "lon": -0.1, flag: True},
+    ]}))
+    preds = eval_blind.load_report_predictions(report)
+    metrics = eval_blind.evaluate([_row("a")], preds)
+    assert metrics["error_count"] == metrics["false_confirmed_count"] == 1
+    assert metrics["confirmed_precision_pct"] == metrics["under_200km_pct"] == 0
+    assert metrics["median_infinite"] and metrics["median_m"] is None
+
+
+def test_omitted_half_still_counts_in_median_and_percentages():
+    rows = [_row("a"), _row("b")]
+    result = eval_blind.evaluate(rows, [eval_blind.Prediction("a", 52.5, -0.1, "RING")])
+    assert result["median_infinite"]
+    assert result["under_200km_pct"] == 50
+    assert result["under_25km_count"] == 0
+    assert eval_blind.evaluate(rows, [])["missing_predictions"] == 2

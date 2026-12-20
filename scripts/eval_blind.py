@@ -7,6 +7,7 @@ the dry-run scores hand-checked fixture geometry without touching the network.
 import argparse
 import json
 import math
+import statistics
 import sys
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -167,7 +168,7 @@ def _has_coords(pred: Prediction | None) -> bool:
     )
 
 def _is_usable(pred: Prediction | None) -> bool:
-    return _has_coords(pred) and pred is not None and pred.tier in USABLE_TIERS
+    return pred is not None and not pred.error and pred.tier in USABLE_TIERS and _has_coords(pred)
 
 def _distance_m(row: ManifestRow, pred: Prediction | None) -> float:
     from geo_rails.geo_math import distance_m
@@ -183,16 +184,18 @@ def _tier_counts(pairs: list[tuple[ManifestRow, Prediction | None]], distances: 
             continue
         has_coord = _has_coords(pred)
         raw_coords += int(has_coord)
+        if pred.error or pred.tier not in USABLE_TIERS | {"ABSTAIN"} or (
+            pred.tier in USABLE_TIERS and not has_coord
+        ):
+            errors += 1
         if pred.tier == "CONFIRMED":
             confirmed += 1
             false += int(distance > 250.0)
         elif pred.tier == "RING":
-            ring += int(has_coord)
+            ring += int(_is_usable(pred))
         elif pred.tier == "ABSTAIN":
             abstain += 1
             abstain_with_coords += int(has_coord)
-        else:
-            errors += 1
     return {
         "raw_coord_count": raw_coords,
         "ring_count": ring,
@@ -214,15 +217,18 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
     counts = _tier_counts(pairs, distances)
     confirmed = counts["confirmed_count"]
     false = counts["false_confirmed_count"]
-    ci_low, ci_high = (
-        wilson_ci95(confirmed - false, confirmed)
-        if confirmed
-        else (None, None)
+    hits = sum(
+        pred is not None and pred.tier == "CONFIRMED" and dist <= 100
+        for (_, pred), dist in zip(pairs, distances, strict=True)
     )
+    ci_low, ci_high = wilson_ci95(hits, confirmed)
+    # Misses stay at +infinity. Represent an infinite median explicitly in JSON.
+    median = statistics.median(distances) if distances else None
     sample_warning = confirmed < SMALL_SAMPLE_CONFIRMED
     u100 = sum(value <= 100.0 for value in distances)
     u1k = sum(value <= 1000.0 for value in distances)
     u25k = sum(value <= 25_000.0 for value in distances)
+    u200k = sum(value <= 200_000.0 for value in distances)
     steps = [pred.steps for _row, pred in pairs if pred is not None]
     costs = [pred.cost_usd for _row, pred in pairs if pred is not None]
     out: dict[str, Any] = {
@@ -232,7 +238,11 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
         "usable_pct": _pct(len(usable), n),
         **counts,
         "abstain_pct": _pct(counts["abstain_count"], n),
-        "median_m": round(sorted(usable)[len(usable) // 2], 1) if usable else None,
+        "median_m": median if median is not None and math.isfinite(median) else None,
+        "median_infinite": median == math.inf,
+        "usable_median_m": statistics.median(usable) if usable else None,
+        "under_200km_count": u200k,
+        "under_200km_pct": _pct(u200k, n),
         "under_100m_count": u100,
         "under_1km_count": u1k,
         "under_25km_count": u25k,
@@ -241,7 +251,8 @@ def _core(pairs: list[tuple[ManifestRow, Prediction | None]]) -> dict:
         "under_25km_pct": _pct(u25k, n),
         "confirmed_pct": _pct(confirmed, n),
         "false_confirmed_pct": _pct(false, confirmed) if confirmed else None,
-        "confirmed_precision_pct": _pct(confirmed - false, confirmed) if confirmed else None,
+        "confirmed_within_100m_count": hits,
+        "confirmed_precision_pct": _pct(hits, confirmed) if confirmed else None,
         "confirmed_precision_ci95_low_pct": ci_low,
         "confirmed_precision_ci95_high_pct": ci_high,
         "sample_warning": sample_warning,
@@ -281,7 +292,14 @@ def _source_summary(pairs: list[tuple[ManifestRow, Prediction | None]]) -> tuple
 
 
 def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
+    ids = {row.id for row in rows}
+    if len(ids) != len(rows):
+        raise ValueError("duplicate manifest ids")
     by_id = {pred.id: pred for pred in predictions}
+    if len(by_id) != len(predictions):
+        raise ValueError("duplicate prediction IDs")
+    if extra := by_id.keys() - ids:
+        raise ValueError(f"report predictions missing from manifest: {', '.join(sorted(extra))}")
     pairs = [(row, by_id.get(row.id)) for row in rows]
     metrics = _core(pairs)
     tags = sorted({tag for row in rows for tag in row.tags} - set(STRATA))
@@ -313,7 +331,7 @@ def _audit_trace_failures(trace: list[Any], tool_fails: Any) -> tuple[int, int, 
         if not isinstance(t, dict):
             continue
         act = str(t.get("action") or "unknown")
-        if act == "finish":
+        if act == "finish" and t.get("ok"):
             finished = True
         if t.get("ok"):
             continue
@@ -343,6 +361,21 @@ def _audit_confirmed_case(trace: list[Any], fcid: Any) -> tuple[bool, bool]:
     return no_match, same_img
 
 
+def _outcome(pred: Prediction, nearest: float, raw_error: float, radius: int) -> str:
+    """Classify each saved case once, including fallback pins withheld by the gate."""
+    if _is_usable(pred) and raw_error <= radius:
+        return "usable_hit"
+    if nearest > radius:
+        return "no_nearby_candidate"
+    if raw_error > radius:
+        return "selection_miss"
+    if pred.tier == "ABSTAIN":
+        return "nearby_abstention"
+    if pred.error == "timeout_no_finish":
+        return "nearby_unfinished"
+    return "nearby_invalid"
+
+
 def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str, Any]:
     """Audit saved investigate.json traces for Lens usage, self-matches, timeouts & gate drift."""
     from collections import Counter
@@ -364,6 +397,8 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
     candidates = dict.fromkeys(radii, 0)
     usable = dict.fromkeys(radii, 0)
     boards = 0
+    losses = {radius: Counter() for radius in radii}
+    saved_preds = []
     attempts: Counter[str] = Counter()
     gate_drift: list[dict[str, Any]] = []
     for child in sorted(rd.iterdir()):
@@ -382,10 +417,10 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
         attempts.update(str(t.get("action")) for t in trace if isinstance(t, dict))
         truth = by_id[child.name]
         pred = _prediction(truth, inv)
-        if _is_usable(pred):
-            error = _distance_m(truth, pred)
-            for radius in radii:
-                usable[radius] += int(error <= radius)
+        saved_preds.append(pred)
+        raw_error = distance_m(truth.gt_lat, truth.gt_lon, pred.lat, pred.lon) if _has_coords(pred) else math.inf
+        for radius in radii:
+            usable[radius] += int(_is_usable(pred) and raw_error <= radius)
         ma, ms, nf = _audit_trace_failures(trace, tool_fails)
         match_abstain += ma
         match_self_err += ms
@@ -406,13 +441,20 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
                            for c in board.candidates.values()), default=float("inf"))
             for radius in radii:
                 candidates[radius] += int(nearest <= radius)
+                losses[radius][_outcome(pred, nearest, raw_error, radius)] += 1
             replayed = enforce_proof_gate(board, with_intake_ocr(trace, inv.get("intake")), fcid, str(inv.get("proposed_tier") or "ABSTAIN"))
             if replayed["tier"] != tier:
                 gate_drift.append({"id": child.name, "saved_tier": tier, "current_gate_tier": replayed["tier"], "reason": replayed["reasons"][0]})
+    for counts in losses.values():
+        counts["missing_case"] = len(by_id) - seen
+        counts["missing_board"] = seen - boards
     return {
-        "ok": True,
+        "ok": boards == len(by_id),
+        "verification": "UNVERIFIED",
         "manifest": str(Path(manifest_path).expanduser()),
         "runs_dir": str(rd),
+        "saved_metrics": evaluate(list(by_id.values()), saved_preds),
+        "outcomes_by_radius_m": losses,
         "cases_audited": seen,
         "missing_cases": len(by_id) - seen,
         "missing_boards": seen - boards,
@@ -497,13 +539,22 @@ def build_manifest(seed: str | Path, out: str | Path) -> dict:
 def _num(val: object) -> float | None:
     return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
 
+def _failure(payload: dict) -> str:
+    if payload.get("error"):
+        return str(payload["error"])
+    for flag in ("timed_out", "timeout_no_finish", "budget_exhausted", "early_failure"):
+        if payload.get(flag):
+            return flag
+    return ""
+
+
 def _prediction(row: ManifestRow, payload: dict) -> Prediction:
     final = payload.get("final") if isinstance(payload.get("final"), dict) else {}
     steps = payload.get("steps")
     return Prediction(
         row.id, _num(final.get("lat")), _num(final.get("lon")), str(payload.get("tier") or "ABSTAIN"),
         int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
-        _num(payload.get("est_cost_usd")) or 0.0, str(payload.get("error") or ""),
+        _num(payload.get("est_cost_usd")) or 0.0, _failure(payload),
     )
 
 @dataclass(frozen=True)
@@ -568,9 +619,9 @@ def run_live(rows: list[ManifestRow], manifest: Path, limit: int, opts: LiveOpti
     if opts.workers > 1:
         with ThreadPoolExecutor(max_workers=opts.workers) as pool:
             preds = list(pool.map(lambda r: _run_one(r, manifest, opts), chosen))
-            return BenchResult(evaluate(chosen, preds), preds)
+            return BenchResult(evaluate(rows, preds), preds)
     preds = [_run_one(r, manifest, opts) for r in chosen]
-    return BenchResult(evaluate(chosen, preds), preds)
+    return BenchResult(evaluate(rows, preds), preds)
 
 def load_report_predictions(path: str | Path) -> list[Prediction]:
     target = Path(path).expanduser()
@@ -578,8 +629,8 @@ def load_report_predictions(path: str | Path) -> list[Prediction]:
         raise FileNotFoundError(f"saved report missing: {target}")
     payload = json.loads(target.read_text(encoding="utf-8"))
     raw_preds = payload.get("predictions") if isinstance(payload, dict) else None
-    if not isinstance(raw_preds, list) or not raw_preds:
-        raise ValueError(f"{target}: report must contain a non-empty predictions list")
+    if not isinstance(raw_preds, list):
+        raise TypeError(f"{target}: report must contain a predictions list")
     preds: list[Prediction] = []
     for index, item in enumerate(raw_preds):
         if not isinstance(item, dict):
@@ -591,7 +642,7 @@ def load_report_predictions(path: str | Path) -> list[Prediction]:
             str(item.get("tier") or "ABSTAIN"),
             int(steps) if isinstance(steps, int) and not isinstance(steps, bool) else 0,
             _num(item.get("cost_usd")) or 0.0,
-            str(item.get("error") or ""),
+            _failure(item),
             str(item.get("proposed_tier") or "ABSTAIN"),
             _num(item.get("proposed_lat")), _num(item.get("proposed_lon")),
         ))
@@ -601,20 +652,15 @@ def load_report_predictions(path: str | Path) -> list[Prediction]:
 def rescore_report(manifest_path: str | Path, report_path: str | Path) -> dict:
     rows = load_manifest(manifest_path)
     preds = load_report_predictions(report_path)
-    by_id = {row.id: row for row in rows}
-    pred_ids = list(dict.fromkeys(pred.id for pred in preds))
-    if missing := [pid for pid in pred_ids if pid not in by_id]:
-        raise ValueError(f"report predictions missing from manifest: {', '.join(missing)}")
-    if len(pred_ids) != len(preds):
-        raise ValueError("duplicate prediction IDs")
-    selected = [by_id[pid] for pid in pred_ids]
+    metrics = evaluate(rows, preds)
     return {
-        "ok": True,
+        "ok": metrics["missing_predictions"] == 0 and metrics["error_count"] == 0,
+        "verification": "UNVERIFIED",
         "manifest": str(Path(manifest_path).expanduser()),
         "report": str(Path(report_path).expanduser()),
-        "scored_rows": len(selected),
-        "metrics": evaluate(selected, preds),
-        "proposal_metrics": evaluate(selected, [
+        "scored_rows": len(rows),
+        "metrics": metrics,
+        "proposal_metrics": evaluate(rows, [
             replace(p, lat=p.proposed_lat, lon=p.proposed_lon, tier="RING" if not p.error and p.proposed_tier in {"RING", "CONFIRMED"} else "ABSTAIN")
             for p in preds
         ]),
@@ -653,7 +699,7 @@ def main(argv: list[str] | None = None) -> int:
         opts = LiveOptions(args.model, args.max_steps, args.timeout, Path(args.out_root).expanduser(),
                            max(1, args.workers), args.resume, not args.no_free_first, args.escalate_role, args.escalate_step, args.ids, args.rollouts)
         bench = run_live(load_manifest(args.manifest), Path(args.manifest).expanduser(), args.limit, opts)
-        result = {"ok": True, "limit": len(bench.predictions), "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
+        result = {"ok": True, "verification": "UNVERIFIED", "limit": len(bench.predictions), "metrics": bench.metrics, "predictions": [asdict(p) for p in bench.predictions]}
     else:
         parser.print_help()
         return 2
