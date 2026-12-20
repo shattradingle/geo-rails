@@ -94,6 +94,15 @@ def _row(raw: object, where: str) -> ManifestRow:
     return ManifestRow(_text(raw, "id", where), _text(raw, "image", where),
                        lat, lon, tuple(tag.strip() for tag in tags), source.strip())
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key!r}")
+        result[key] = value
+    return result
+
+
 def load_manifest(path: str | Path) -> list[ManifestRow]:
     target = Path(path).expanduser()
     if not target.is_file():
@@ -104,8 +113,8 @@ def load_manifest(path: str | Path) -> list[ManifestRow]:
             if not line.strip():
                 continue
             try:
-                payload = json.loads(line)
-            except json.JSONDecodeError as exc:
+                payload = json.loads(line, object_pairs_hook=_unique_fields)
+            except ValueError as exc:
                 raise ValueError(f"{target}:{lineno}: {exc}") from exc
             rows.append(_row(payload, f"{target}:{lineno}"))
     if not rows:
@@ -160,11 +169,8 @@ _wilson_ci95 = wilson_ci95
 def _has_coords(pred: Prediction | None) -> bool:
     return (
         pred is not None
-        and pred.lat is not None
-        and pred.lon is not None
-        and math.isfinite(pred.lat)
-        and math.isfinite(pred.lon)
-        and abs(pred.lat) <= 90 and abs(pred.lon) <= 180
+        and type(pred.lat) in (int, float) and -90 <= pred.lat <= 90
+        and type(pred.lon) in (int, float) and -180 <= pred.lon <= 180
     )
 
 def _is_usable(pred: Prediction | None) -> bool:
@@ -407,7 +413,7 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
         if not inv_p.is_file() or child.name not in by_id:
             continue
         seen += 1
-        inv = json.loads(inv_p.read_text(encoding="utf-8"))
+        inv = json.loads(inv_p.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
         models[str(inv.get("model_used") or "unknown")] += 1
         rev = (inv.get("intake") or {}).get("reverse") or {}
         rev_used = bool(rev) and not bool(rev.get("skipped"))
@@ -538,7 +544,12 @@ def build_manifest(seed: str | Path, out: str | Path) -> dict:
 
 
 def _num(val: object) -> float | None:
-    return float(val) if isinstance(val, int | float) and not isinstance(val, bool) else None
+    if type(val) not in (int, float):
+        return None
+    try:
+        return float(val)
+    except OverflowError:
+        return None
 
 def _failure(payload: dict) -> str:
     if payload.get("error"):
@@ -594,7 +605,7 @@ def _run_one(row: ManifestRow, manifest: Path, opts: LiveOptions) -> Prediction:
     work.mkdir(parents=True, exist_ok=True)
     saved = work / "investigate.json"
     if opts.resume and saved.is_file():
-        return _prediction(row, json.loads(saved.read_text(encoding="utf-8")))
+        return _prediction(row, json.loads(saved.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields))
     try:
         image = _materialise(row.image, manifest.parent, work, opts.timeout)
         return _prediction(row, _investigate_row(image, work, opts))
@@ -628,7 +639,7 @@ def load_report_predictions(path: str | Path) -> list[Prediction]:
     target = Path(path).expanduser()
     if not target.is_file():
         raise FileNotFoundError(f"saved report missing: {target}")
-    payload = json.loads(target.read_text(encoding="utf-8"))
+    payload = json.loads(target.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     raw_preds = payload.get("predictions") if isinstance(payload, dict) else None
     if not isinstance(raw_preds, list):
         raise TypeError(f"{target}: report must contain a predictions list")

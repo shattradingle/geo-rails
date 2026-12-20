@@ -313,6 +313,31 @@ def test_confirmation_precision_is_stricter_than_false_confirmation_cutoff():
     assert metrics["median_m"] == pytest.approx(125, abs=1)
 
 
+@pytest.mark.parametrize(("lat", "lon"), [(True, 0), (1, False), ("1", 0), (1, []), (10**500, 0)])
+def test_malformed_coordinates_are_infinite_misses(lat, lon):
+    row = eval_blind.ManifestRow("x", "x.jpg", 1.0, 0.0, ("urban",))
+    pred = eval_blind.Prediction("x", lat, lon, "CONFIRMED")
+    result = eval_blind.evaluate([row], [pred])
+    assert result["error_count"] == result["false_confirmed_count"] == 1
+    assert result["median_infinite"] and result["under_200km_count"] == 0
+
+
+def test_report_cannot_hide_failure_or_overflow_coordinates(tmp_path):
+    report = tmp_path / "predictions.json"
+    report.write_text('{"predictions":[{"id":"a","timed_out":true,"timed_out":false}]}')
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        eval_blind.load_report_predictions(report)
+    report.write_text(json.dumps({"predictions": [{"id":"a", "tier":"RING", "lat":10**500, "lon":0}]}))
+    assert eval_blind.evaluate([_row("a")], eval_blind.load_report_predictions(report))["median_infinite"]
+
+
+def test_manifest_rejects_overwritten_id(tmp_path):
+    manifest = tmp_path / "manifest.jsonl"
+    manifest.write_text('{"id":"a","id":"b","gt_lat":1,"gt_lon":2,"image":"a.jpg","tags":["urban"]}')
+    with pytest.raises(ValueError, match="duplicate JSON key"):
+        eval_blind.load_manifest(manifest)
+
+
 def test_duplicate_and_unexpected_ids_cannot_change_scores():
     pred = _pred_at("a", 5, "RING")
     with pytest.raises(ValueError, match="duplicate prediction"):
