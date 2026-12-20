@@ -119,6 +119,7 @@ def test_capture_and_replay_bind_rankings_to_inputs(tmp_path, monkeypatch, hybri
         (lambda d: d.update(status="VERIFIED"), "status"),
         (lambda d: d.update(cases=[]), "once in order"),
         (lambda d: d.update(index_sha256="changed"), "index or inputs"),
+        (lambda d: d.update(places_sha256="changed"), "places settings"),
         (lambda d: d["cases"][0]["ranked"].append(d["cases"][0]["ranked"][0]), "reference list"),
         (lambda d: d["cases"][0]["ranked"][0].update(sha256="unknown"), "reference list"),
         (lambda d: d["cases"][0]["ranked"][0].update(visual=float("nan")), "visual score"),
@@ -133,3 +134,53 @@ def test_capture_and_replay_bind_rankings_to_inputs(tmp_path, monkeypatch, hybri
     Image.new("RGB", (8, 8), "red").save(query)
     with pytest.raises(ValueError, match="query mismatch"):
         bench.replay(inputs, index, saved)
+
+
+def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
+    index = bench.reference_index
+    inputs, db, saved = (tmp_path / name for name in ("inputs", "db", "saved"))
+    paths = [tmp_path / f"{i}.png" for i in range(3)]
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE megaloc_v1(digest,lat,lon)")
+        for i, path in enumerate(paths):
+            Image.new("RGB", (8, 8), (i, 0, 0)).save(path)
+            conn.execute("INSERT INTO megaloc_v1 VALUES (?,?,0)", (bench.sha256_file(path), i))
+    inputs.write_text("\n".join(json.dumps(dict(id=p.stem, image=p.name)) for p in paths[:2]))
+    wheel = tmp_path / "wheel"
+    wheel.write_bytes(b"fixture")
+    monkeypatch.setattr(bench, "GEONAMES_SHA256", bench.sha256_file(wheel))
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_PLACES", str(wheel))
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.25")
+    events = []
+
+    def geo(path, coords):
+        assert path in paths[:2] and coords == [(0, 0), (1, 0), (2, 0)]
+        events.append("geo")
+        return [0.2] * len(coords)
+
+    def visual(index_path, vector):
+        assert index_path == db and vector in ("0", "1")
+        rows = [(str(p), i, 0, "ref", bench.sha256_file(p)) for i, p in enumerate(paths)]
+        return rows, [0.1] * len(rows)
+
+    def rerank(query, ranked, threshold, asset):
+        assert asset == wheel and all(row[0] != str(query) for _, _, row in ranked)
+        events.append("street")
+        return ranked[::-1]
+
+    monkeypatch.setattr(index, "_geo_scores", geo)
+    monkeypatch.setattr(index, "_visual_scores", visual)
+    monkeypatch.setattr(index, "_encode", lambda batch: [index.Path(p).stem for p in batch])
+    monkeypatch.setattr(index._reference_places, "rerank", rerank)
+    monkeypatch.setattr(index, "detect_same_image", lambda q, p: {"same_image_match": p == str(paths[1])})
+    bench.capture(inputs, db, saved, hybrid=True)
+    assert events == ["geo", "geo", "street", "street"]
+    assert json.loads(saved.read_text())["places_sha256"] == bench.sha256_file(wheel)
+    _, replayed = bench.replay(inputs, db, saved)
+    for p in paths[:2]:
+        live = index._filtered_hits(db, p, p.stem, 20, 0.25, hybrid=True)
+        assert replayed[p.stem]["hybrid"] == [dict(lat=h["lat"], lon=h["lon"]) for _, h in live]
+    assert replayed["0"]["hybrid"] == [dict(lat=2, lon=0)]
+    wheel.write_bytes(b"altered")
+    with pytest.raises(ValueError, match="places asset"):
+        bench.capture(inputs, db, tmp_path / "next", hybrid=True)

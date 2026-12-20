@@ -6,7 +6,9 @@ The encoder only sees the opaque image paths. Labels are read after retrieval.
 
 import argparse
 import json
+import os
 import sqlite3
+from array import array
 from contextlib import closing
 from itertools import batched
 from pathlib import Path
@@ -14,8 +16,9 @@ from pathlib import Path
 from PIL import Image
 
 from geo_rails import reference_index
+from geo_rails._reference_places import GEONAMES_SHA256
 from geo_rails.geo_math import distance_m
-from scripts.eval_blind import load_manifest
+from scripts.eval_blind import _unique_fields, load_manifest
 from scripts.run_ablation import load_blind_inputs, resolve_input_image, sha256_file
 
 
@@ -32,8 +35,27 @@ def _paths(inputs: Path) -> dict[str, Path]:
     return paths
 
 
+def _retrieve_places(paths, index, threshold):
+    """Separate the three model passes so a two-model worker only evicts once."""
+    with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        coords = db.execute("SELECT lat,lon FROM megaloc_v1 ORDER BY rowid").fetchall()
+    vectors = []
+    for batch in batched(paths.values(), 32):
+        vectors.extend(reference_index._encode([str(path) for path in batch]))
+    locations = [array("d", reference_index._geo_scores(path, coords)) for path in paths.values()]
+    results = {}
+    for (key, path), vector, geo in zip(paths.items(), vectors, locations, strict=True):
+        rows, scores = reference_index._visual_scores(index, vector)
+        ranked = reference_index._order(rows, scores, geo, threshold)
+        hits = reference_index._select_hits(ranked, path, 20, threshold, hybrid=True)
+        results[key] = {"image": path, "hybrid": [hit for _, hit in hits]}
+    return results
+
+
 def retrieve(inputs: Path, index: Path, threshold: float, *, hybrid: bool = False) -> dict:
     paths = _paths(inputs)
+    if hybrid and os.getenv("GEO_RAILS_REFERENCE_PLACES"):
+        return _retrieve_places(paths, index, threshold)
     results = {}
     for batch in batched(paths.items(), 32):
         vectors = reference_index._encode([str(path) for _, path in batch])
@@ -86,13 +108,26 @@ def score(results: dict, index: Path, manifest: Path) -> dict:
     }
 
 
+def _places_settings(hybrid: bool) -> dict:
+    if hybrid and (places := os.getenv("GEO_RAILS_REFERENCE_PLACES")):
+        if sha256_file(Path(places).expanduser()) != GEONAMES_SHA256:
+            raise ValueError("invalid places asset")
+        return {"places_sha256": GEONAMES_SHA256}
+    return {}
+
+
 def capture(inputs: Path, index: Path, dest: Path, *, hybrid: bool) -> dict:
     """Write ranked content digests without opening a label file or exporting paths."""
     if dest.exists():
         raise FileExistsError(dest)
     threshold = reference_index._min_similarity()
+    settings = _places_settings(hybrid)
     index_hash, inputs_hash = sha256_file(index), sha256_file(inputs)
     results = retrieve(inputs, index, threshold, hybrid=hybrid)
+    return _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash, results)
+
+
+def _write_capture(inputs, index, dest, threshold, hybrid, settings, index_hash, inputs_hash, results):
     cases = []
     for key, result in results.items():
         hits = result["hybrid" if hybrid else "ungated"]
@@ -105,6 +140,9 @@ def capture(inputs: Path, index: Path, dest: Path, *, hybrid: bool) -> dict:
         raise ValueError("retrieval inputs changed during capture")
     doc = {"status": "UNVERIFIED", "hybrid": hybrid, "min_similarity": threshold,
            "index_sha256": index_hash, "inputs_sha256": inputs_hash, "cases": cases}
+    if settings != _places_settings(hybrid):
+        raise ValueError("places settings changed during capture")
+    doc.update(settings)
     encoded = json.dumps(doc, sort_keys=True, allow_nan=False, indent=2)
     with dest.open("x", encoding="utf-8") as stream:
         stream.write(encoded + "\n")
@@ -130,7 +168,7 @@ def _validated_digests(ranked, hybrid, query, refs):
 
 def replay(inputs: Path, index: Path, saved: Path) -> tuple[float, dict]:
     """Resolve coordinates from the original catalog. Local captures are unauthenticated."""
-    doc = json.loads(saved.read_text(encoding="utf-8"))
+    doc = json.loads(saved.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     if doc.get("status") != "UNVERIFIED":
         raise ValueError("invalid capture status")
     if doc["index_sha256"] != sha256_file(index) or doc["inputs_sha256"] != sha256_file(inputs):
@@ -140,6 +178,8 @@ def replay(inputs: Path, index: Path, saved: Path) -> tuple[float, dict]:
         raise ValueError("capture must include each input once in order")
     if type(doc["hybrid"]) is not bool or type(doc["min_similarity"]) not in (float, int):
         raise ValueError("invalid retrieval settings")
+    if "places_sha256" in doc and (not doc["hybrid"] or doc["places_sha256"] != GEONAMES_SHA256):
+        raise ValueError("invalid places settings")
     threshold = reference_index._min_similarity(doc["min_similarity"])
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         refs = {sha: dict(lat=lat, lon=lon) for sha, lat, lon in

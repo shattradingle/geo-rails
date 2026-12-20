@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from . import geoclip
+from . import _reference_places, geoclip
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._img_dup import detect_same_image
 from .embed_vpr import embed_vpr
@@ -98,8 +98,7 @@ def build(manifest: Path, dest: Path) -> int:
     return count
 
 
-def _rank(index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid: bool):
-    """Preserve strong visual matches, then use location compatibility for recall."""
+def _visual_scores(index: Path, vector: np.ndarray):
     rows = []
     scores = []
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -110,10 +109,25 @@ def _rank(index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid
             rows.extend(row[:-1] for row in batch)
     if not np.isfinite(scores).all():
         raise ValueError("invalid reference descriptor")
-    if hybrid:
-        geo = geoclip.score_coords(query, [(r[1], r[2]) for r in rows], timeout=15)
-        if geo is None:
-            raise RuntimeError("GeoCLIP reference scoring unavailable")
+    return rows, scores
+
+
+def _rank(index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid: bool):
+    rows, scores = _visual_scores(index, vector)
+    geo = _geo_scores(query, [(r[1], r[2]) for r in rows]) if hybrid else None
+    return _order(rows, scores, geo, threshold)
+
+
+def _geo_scores(query: Path, coords):
+    geo = geoclip.score_coords(query, coords, timeout=15)
+    if geo is None:
+        raise RuntimeError("GeoCLIP reference scoring unavailable")
+    return geo
+
+
+def _order(rows, scores, geo, threshold):
+    """Preserve strong visual matches, then use location compatibility for recall."""
+    if geo is not None:
         if len(geo) != len(rows) or any(not -1 <= g <= 1 for g in geo):
             raise ValueError("invalid reference location scores")
         # For weak visual hits, favor geography over appearance. Neither is proof.
@@ -147,7 +161,16 @@ def _filtered_hits(
         ranked = _rank(index_path, vector, query_path, threshold, hybrid)
     except sqlite3.Error as exc:
         raise ValueError("unreadable MegaLoc index") from exc
+    return _select_hits(ranked, query_path, limit, threshold, hybrid=hybrid)
+
+
+def _select_hits(ranked, query_path: Path, limit: int, threshold: float, *, hybrid: bool):
+    """Use the same reranking and exclusions in live and batched retrieval."""
     digest = _digest(query_path)
+    places = os.getenv("GEO_RAILS_REFERENCE_PLACES")
+    if hybrid and places:
+        ranked = _reference_places.rerank(query_path, [item for item in ranked if item[2][4] != digest],
+                                          threshold, Path(places).expanduser())
     hits = []
     candidates = _diversify(ranked, hits) if hybrid else ranked
     for score, geo, row in candidates:
@@ -195,13 +218,35 @@ def retrieve(ctx: ToolContext) -> dict:
     threshold = _min_similarity()
     hybrid = os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1"
     vector = _encode([str(ctx.query_image)])[0]
-    hits = _filtered_hits(index, Path(ctx.query_image), vector, 5, threshold, hybrid=hybrid)
-    return {"ok": True, "min_similarity": threshold, "hybrid": hybrid, "hits": [h for _, h in hits]}
+    ranked = _filtered_hits(index, Path(ctx.query_image), vector, 20 if hybrid else 5, threshold, hybrid=hybrid)
+    result = {"ok": True, "min_similarity": threshold, "hybrid": hybrid, "hits": [h for _, h in ranked[:5]]}
+    if hybrid:
+        result["additional_views"] = [h for _, h in ranked[5:]]
+        result["places"] = bool(os.getenv("GEO_RAILS_REFERENCE_PLACES"))
+    return result
+
+
+def _stage_nearby(ctx: ToolContext, ids: list[str], views: list[dict]) -> None:
+    """Supply extra filtered views to match without adding board evidence."""
+    if not ids:
+        return
+    for view in views:
+        lat, lon, path = view["lat"], view["lon"], view["path"]
+        distance, cid = min((distance_m(lat, lon, cand.lat, cand.lon), cand.id)
+                            for cand in (ctx.board.candidates[key] for key in ids))
+        # Match can refine a seed to a verified view at most 1.5 km away.
+        if distance <= 1500 and path not in ctx.candidate_views[cid]:
+            ctx.candidate_views[cid].append(path)
+            ctx.view_coords[path] = lat, lon
 
 
 def register(ctx: ToolContext, result: dict) -> None:
     threshold = _min_similarity(result.get("min_similarity"))
+    ids = []
     for hit in result.get("hits", []):
+        path = hit.pop("path", None)
+        if not path:
+            continue
         sim = float(hit.get("similarity", 0.0))
         geo = hit.get("geo_similarity")
         if not math.isfinite(sim):
@@ -216,9 +261,12 @@ def register(ctx: ToolContext, result: dict) -> None:
             probability_share=0.05 if weak else 1.0,
         )
         hit["candidate_id"] = cid
-        path = hit.pop("path")
+        ids.append(cid)
         ctx.candidate_views.setdefault(cid, []).append(path)
         ctx.view_coords[path] = lat, lon
+    extra = result.pop("additional_views", [])
+    if result.get("hybrid") is True:
+        _stage_nearby(ctx, ids, extra)
 
 
 def main() -> None:

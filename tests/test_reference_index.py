@@ -113,11 +113,90 @@ def test_hybrid_rank_filters_before_diversifying_and_registers_as_prior(tmp_path
     assert [h for _, h in raw[:5]] == result["hits"]
     assert [h["lat"] for _, h in raw[5:]] == [1.01]
     index.register(ctx, result)
+    assert len(ctx.board.candidates) == 5
+    assert ctx.candidate_views["p02"] == [str(tmp_path / name) for name in ("1.png", "2.png")]
+    assert ctx.view_coords[str(tmp_path / "2.png")] == (1.01, 0)
+    assert str(tmp_path) not in json.dumps(result)
     assert ctx.board.candidates["p01"].probability_share == 1
     assert ctx.board.candidates["p02"].probability_share == 0.05
     assert enforce_proof_gate(ctx.board, [], "p02", "CONFIRMED")["tier"] == "ABSTAIN"
     assert "GeoCLIP area prior" in _rail_lines({"retrieval": result})[1]
+    assert "candidate_images=[]" in _rail_lines({"retrieval": result})[1]
     for invalid in ([], [float("nan")] * len(rows), [1.5] * len(rows), None):
         monkeypatch.setattr(index.geoclip, "score_coords", lambda *a, out=invalid, **kw: out)
         with pytest.raises((ValueError, RuntimeError)):
             index.retrieve(ctx)
+
+
+def test_hybrid_supplement_is_local_and_requires_visual_match(tmp_path, monkeypatch):
+    from geo_rails import _detective_tools_visual as visual
+
+    paths = [tmp_path / f"{i}.png" for i in range(4)]
+    for i, path in enumerate(paths):
+        Image.new("RGB", (8, 8), (i, 0, 0)).save(path)
+    ctx = ToolContext(paths[0], tmp_path, Board(tmp_path / "board.json"))
+    hits = [dict(lat=lat, lon=0, path=str(paths[i]), similarity=0.1, geo_similarity=0.2)
+            for i, lat in enumerate((1, 1.01, 1.02), 1)]
+    result = dict(hybrid=True, min_similarity=0.25, hits=hits[:1], additional_views=hits[1:])
+    index.register(ctx, result)
+    assert set(ctx.board.candidates) == {"p01"}
+    assert ctx.board.candidates["p01"].lat == 1
+    assert ctx.candidate_views == {"p01": [str(paths[1]), str(paths[2])]}
+    assert str(paths[3]) not in ctx.view_coords
+    assert str(tmp_path) not in json.dumps(result)
+    assert enforce_proof_gate(ctx.board, [], "p01", "CONFIRMED")["tier"] == "ABSTAIN"
+
+    def match(query, images, **kwargs):
+        assert query == paths[0] and images == [str(paths[1]), str(paths[2])]
+        return [dict(path=images[1], decision="STRONG", inliers=60, dinov2_sim=0.72, combined_score=0.74)]
+
+    monkeypatch.setattr(visual.match, "rank_candidates", match)
+    monkeypatch.setattr(visual, "prepare_match_query", lambda query, *_a: query)
+    res = visual.run_match(dict(query_image="query", candidate_id="p01", candidate_images=[]), ctx)
+    assert res.ok and res.payload["view_lat"] == 1.01
+    assert ctx.board.candidates["p01"].lat == 1.01
+
+
+def test_nearby_city_assignment_is_spherical_and_bounded():
+    from geo_rails import _reference_places as places
+
+    points = places._xyz([(0, 179.99), (0, 179.95), (80, 5)])
+    coords = [(0, -179.99), (80, 6), (0, 0)]
+    labels = places._assign_labels(coords, points, np.array([20_000, 1_000_000, 30_000]),
+                                   ["Suburb", "City", "North"])
+    assert labels == ("City", "North", "")
+
+
+def test_street_prior_shuffles_only_weak_hits_and_rejects_bad_assets(tmp_path, monkeypatch):
+    from geo_rails import _reference_places as places
+
+    query = tmp_path / "opaque"
+    wheel = tmp_path / "wheel"
+    wheel.write_bytes(b"not the expected wheel")
+
+    def row(i, geo, visual=0.05):
+        return (visual, geo, ("path", i, 0, "source", str(i)))
+
+    ranked = [row(3, 0.1, 0.30), row(1, 0.32), row(2, 0.31), row(4, 0.30)]
+    with pytest.raises(ValueError, match="pinned"):
+        places.rerank(query, ranked, 0.25, wheel)
+
+    def labels(asset, coords):
+        assert asset == wheel and coords == ((1, 0), (2, 0), (3, 0), (4, 0))
+        return ("A", "B", "A", "")
+
+    def score(image, prompts, timeout):
+        assert image == query
+        assert prompts == ["a street view photo of A.", "a street view photo of B."]
+        return (0.01, 0.99)
+
+    monkeypatch.setattr(places, "_city_labels", labels)
+    monkeypatch.setattr(places._zeroshot, "score_prompts", score)
+    result = places.rerank(query, ranked, 0.25, wheel)
+    assert [item[2][1] for item in result] == [3, 2, 4, 1]
+    assert sorted(result) == sorted(ranked)
+    monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *a, **kw: (0.5, 0.5))
+    assert places.rerank(query, ranked, 0.25, wheel) == ranked
+    monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *a, **kw: (0.8, 0.8))
+    with pytest.raises(ValueError, match="mass"):
+        places.rerank(query, ranked, 0.25, wheel)

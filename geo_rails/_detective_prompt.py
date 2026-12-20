@@ -200,13 +200,15 @@ def _cue_lines(cues: object) -> list[str]:
 
 def _rail_lines(intake: dict[str, Any]) -> list[str]:
     lines: list[str] = []
-    for hit in _row_dicts((intake.get("retrieval") or {}).get("hits")):
+    retrieval = intake.get("retrieval") or {}
+    priors = "GeoCLIP and StreetCLIP" if retrieval.get("places") else "GeoCLIP"
+    for hit in _row_dicts(retrieval.get("hits")):
         if "candidate_id" not in hit:
             continue
         if "geo_similarity" in hit:
             lines.append(f"GeoCLIP area prior {hit['candidate_id']} at {hit['lat']:.5f},{hit['lon']:.5f} "
                          f"(geo {hit['geo_similarity']:.3f}, visual {hit['similarity']:.3f}). "
-                         "Correlated with GeoCLIP. Verify independently before choosing a pin.")
+                         f"Correlated with {priors}. Verify with match using this ID and candidate_images=[].")
             continue
         lines.append(f"Local reference {hit['candidate_id']} at {hit['lat']:.5f},{hit['lon']:.5f} "
                      f"(similarity {hit['similarity']:.3f}). Test with match using this ID and candidate_images=[].")

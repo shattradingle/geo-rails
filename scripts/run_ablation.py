@@ -544,8 +544,10 @@ def _pin_run(out_root, target, preflight, all_rows, dry_run):
                         *ROOT.joinpath("geo_rails/data").rglob("*.json"), Path(__file__).resolve(), ROOT / "scripts/eval_blind.py"]):
         source.update(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes())
     index = os.environ.get("GEO_RAILS_REFERENCE_INDEX")
+    places = os.environ.get("GEO_RAILS_REFERENCE_PLACES")
     identity = {
         "reference_index_sha256": sha256_file(Path(index).expanduser()) if index else None,
+        "reference_places_sha256": sha256_file(Path(places).expanduser()) if places else None,
         "reference_hybrid": os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1",
         "reference_min_similarity": os.getenv("GEO_RAILS_REFERENCE_MIN_SIM"),
         "source_sha256": source.hexdigest(),
@@ -702,6 +704,7 @@ def run_ablation(
             "schema_version": 2,
             "source_sha256": identity["source_sha256"],
             "reference_index_sha256": identity["reference_index_sha256"],
+            "reference_places_sha256": identity["reference_places_sha256"],
             "reference_hybrid": identity["reference_hybrid"],
             "reference_min_similarity": identity["reference_min_similarity"],
             "expected_count": len(all_rows),

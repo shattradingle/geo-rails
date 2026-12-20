@@ -391,6 +391,9 @@ def test_partial_budget_run_is_marked_incomplete_and_resume_recovers(
 def test_disjoint_batches_and_drift(tmp_path, monkeypatch):
     blind, manifest = _make_dev_fixture(tmp_path)
     out = tmp_path / "batches"
+    places = tmp_path / "gazetteer"
+    places.write_bytes(b"initial")
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_PLACES", str(places))
     configs = run_ablation.build_configs(selected=("C0",))
     def batch(rid):
         run_ablation.run_ablation(blind, out, configs, ids=rid, resume=True,
@@ -400,6 +403,11 @@ def test_disjoint_batches_and_drift(tmp_path, monkeypatch):
     report = batch("d01")
     assert report["complete"] and report["selected_ids"] == ["d01", "d02"]
     assert eval_blind.rescore_report(manifest, out / "C0/predictions.json")["metrics"]["n"] == 2
+    assert report["reference_places_sha256"] == run_ablation.sha256_file(places)
+    places.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="identity mismatch"):
+        batch("d01")
+    places.write_bytes(b"initial")
     for setting in ("GEO_RAILS_REFERENCE_HYBRID", "GEO_RAILS_REFERENCE_MIN_SIM"):
         with monkeypatch.context() as patch:
             patch.setenv(setting, "0" if run_ablation.os.getenv(setting) == "1" else "1")
