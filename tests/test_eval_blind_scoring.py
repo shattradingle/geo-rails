@@ -67,8 +67,9 @@ def test_zero_confirmed_reports_undefined_precision_not_zero() -> None:
     assert metrics["confirmed_precision_ci95_low_pct"] is None
     assert metrics["confirmed_precision_ci95_high_pct"] is None
     assert metrics["sample_warning"] is True
-    assert metrics["precision_ok"] is True
-    assert precision_ok(metrics) is True
+    assert metrics["verification"] == "UNVERIFIED"
+    assert metrics["precision_ok"] is False
+    assert precision_ok(metrics) is False
 
 
 def test_wilson_ci95_exact_bounds_and_zero_denominator() -> None:

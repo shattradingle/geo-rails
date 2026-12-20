@@ -302,6 +302,7 @@ def evaluate(rows: list[ManifestRow], predictions: list[Prediction]) -> dict:
         raise ValueError(f"report predictions missing from manifest: {', '.join(sorted(extra))}")
     pairs = [(row, by_id.get(row.id)) for row in rows]
     metrics = _core(pairs)
+    metrics["verification"] = "UNVERIFIED"
     tags = sorted({tag for row in rows for tag in row.tags} - set(STRATA))
     metrics["per_tag"] = {
         tag: _core([(row, pred) for row, pred in pairs if tag in row.tags])

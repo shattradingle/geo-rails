@@ -33,12 +33,20 @@ def precision_ok(
     metrics: dict[str, Any],
     min_precision_pct: float = MIN_CONFIRMED_PRECISION_PCT,
 ) -> bool:
-    """Pass unless confirmed locks drop below the minimum precision floor."""
-    confirmed_pct = float(metrics.get("confirmed_pct") or 0.0)
-    if confirmed_pct <= 0.0:
-        return True
-    prec = float(metrics.get("confirmed_precision_pct") or 0.0)
-    return prec >= min_precision_pct
+    """Development veto only. Require measured precision on at least one confirmation."""
+    coverage = metrics.get("confirmed_pct")
+    precision = metrics.get("confirmed_precision_pct")
+    if type(coverage) not in (int, float) or not 0 < coverage <= 100:
+        return False
+    if type(precision) not in (int, float) or not min_precision_pct <= precision <= 100:
+        return False
+    # Use exact hit counts when available. Display percentages can round up.
+    if "confirmed_count" in metrics or "confirmed_within_100m_count" in metrics:
+        n = metrics.get("confirmed_count")
+        hits = metrics.get("confirmed_within_100m_count")
+        return (type(n) is int and type(hits) is int and 0 <= hits <= n and n > 0
+                and 100 * hits >= min_precision_pct * n)
+    return True
 
 
 def compare_scores(
@@ -54,10 +62,9 @@ def compare_scores(
     delta = round(after_idx - before_idx, 2)
     prec_ok = precision_ok(after, min_precision_pct)
     if not prec_ok:
-        prec = float(after.get("confirmed_precision_pct") or 0.0)
         return GateVerdict(
             False, before_idx, after_idx, delta, False,
-            f"precision veto: {prec:.1f}% < {min_precision_pct:.1f}%",
+            f"precision veto: valid confirmations with at least {min_precision_pct:.1f}% precision required",
         )
     if delta < min_delta:
         return GateVerdict(

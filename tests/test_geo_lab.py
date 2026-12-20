@@ -47,6 +47,20 @@ def test_rainbolt_index_and_precision_veto() -> None:
     assert accepted.accepted is True
 
 
+def test_lab_rejects_unmeasured_invalid_and_rounded_up_precision():
+    gain = {"under_100m_pct": 50.0, "confirmed_pct": 10.0, "confirmed_precision_pct": 90.0}
+    for invalid in (
+        {"confirmed_pct": 0.0},
+        {"confirmed_precision_pct": None},
+        {"confirmed_precision_pct": float("inf")},
+        {"confirmed_count": 0, "confirmed_within_100m_count": 0},
+        {"confirmed_count": 3009, "confirmed_within_100m_count": 2708},
+    ):
+        verdict = compare_scores({}, {**gain, **invalid})
+        assert not verdict.accepted and not verdict.precision_ok
+    assert precision_ok({**gain, "confirmed_count": 10, "confirmed_within_100m_count": 9})
+
+
 def test_safe_weights_blocks_disguised_pickles_bombs_and_oob_tensors(tmp_path: Path) -> None:
     pkl = tmp_path / "evil.safetensors"
     pkl.write_bytes(b"\x80\x04\x95\x10\x00\x00\x00\x00posix\nsystem")
