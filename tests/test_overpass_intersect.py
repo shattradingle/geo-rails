@@ -224,3 +224,62 @@ def test_detective_dispatch_no_hits_does_not_register(tmp_path, monkeypatch):
 def test_parse_candidates_still_strict_at_boundary():
     with pytest.raises(overpass.OverpassParseError):
         overpass.parse_candidates(b"not-json")
+
+
+def test_mirror_loop_stops_after_shared_deadline(monkeypatch):
+    clock = [0.0]
+    seen: list[tuple[str, float]] = []
+    monkeypatch.setattr(overpass_intersect.time, "monotonic", lambda: clock[0])
+
+    def fetch(url, _query, timeout):
+        seen.append((url, timeout))
+        clock[0] += timeout
+        raise requests.Timeout()
+
+    with pytest.raises(overpass_intersect.IntersectError, match="skipped"):
+        overpass_intersect.query_spatial_intersection(
+            54.6, 25.2, ["building=industrial", "landuse=forest"],
+            timeout=10.0, fetch=fetch,
+            mirrors=("http://m1", "http://m2", "http://m3"),
+        )
+    assert [u for u, _ in seen] == ["http://m1", "http://m2"]
+    assert seen[0][1] == pytest.approx(10.0)
+    assert seen[1][1] == pytest.approx(5.0)
+
+
+def test_detective_dispatch_caps_per_mirror_timeout_at_25s(tmp_path, monkeypatch):
+    seen: dict[str, float] = {}
+
+    def fake_query(*_a, **kwargs):
+        seen["timeout"] = kwargs["timeout"]
+        return {"ok": True, "count": 0, "hits": [], "query": "q"}
+
+    monkeypatch.setattr(overpass_intersect, "query_spatial_intersection", fake_query)
+    ctx = ToolContext(
+        tmp_path / "q.jpg", tmp_path, Board(tmp_path / "board.json"), timeout=120.0
+    )
+    result = dispatch(
+        "overpass_intersect",
+        {"anchor_lat": 54.6, "anchor_lon": 25.2,
+         "features": ["building=industrial", "landuse=forest"]},
+        ctx,
+    )
+    assert result.ok
+    assert seen["timeout"] == 25.0
+
+
+def test_http_fetch_clamps_connect_timeout_to_remaining_budget(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class _Resp:
+        status_code = 200
+        content = b'{"elements":[]}'
+
+    def fake_get(url, params, headers, timeout):
+        captured["timeout"] = timeout
+        return _Resp()
+
+    monkeypatch.setattr(overpass_intersect.requests, "get", fake_get)
+    status, body, _ = overpass_intersect.http_fetch("http://x", "q", 1.5)
+    assert status == 200 and body == b'{"elements":[]}'
+    assert captured["timeout"] == (1.5, 1.5)

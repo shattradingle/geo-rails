@@ -25,6 +25,7 @@ TARGET_PX = 1024
 MIN_ZOOM = 13
 MAX_ZOOM = 18
 MAX_TILES = 64
+PROVIDERS = ("google", "esri")
 Fetcher = Callable[[str, float], bytes]
 
 
@@ -117,16 +118,24 @@ def _write_atomic(path: Path, data: bytes) -> None:
 
 
 def _fetch_tile(
-    url: str, cache: Path, timeout: float, fetch: Fetcher
+    zoom: int, x: int, y: int, cache: Path, timeout: float, fetch: Fetcher
 ) -> np.ndarray:
     if cache.is_file():
-        return _decode(cache.read_bytes(), url)
-    try:
-        body = fetch(url, timeout)
-    except satellite.SatelliteError as exc:
-        raise SatGridError(f"tile fetch failed: {exc}") from exc
-    _write_atomic(cache, body)
-    return _decode(body, url)
+        return _decode(cache.read_bytes(), str(cache))
+    last_exc: Exception | None = None
+    for provider in PROVIDERS:
+        url = satellite.tile_url(provider, zoom, x, y)
+        try:
+            body = fetch(url, timeout)
+            image = _decode(body, url)
+        except (satellite.SatelliteError, SatGridError) as exc:
+            last_exc = exc
+            continue
+        _write_atomic(cache, body)
+        return image
+    if isinstance(last_exc, SatGridError):
+        raise last_exc
+    raise SatGridError(f"tile fetch failed: {last_exc}") from last_exc
 
 
 def _fetch_grid(
@@ -147,7 +156,9 @@ def _fetch_grid(
         futures = {
             pool.submit(
                 _fetch_tile,
-                satellite.tile_url("google", zoom, x, y),
+                zoom,
+                x,
+                y,
                 _cache_path(cache_dir, zoom, x, y),
                 timeout,
                 fetch,

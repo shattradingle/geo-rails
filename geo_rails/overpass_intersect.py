@@ -123,7 +123,8 @@ def build_query(
 def http_fetch(url: str, query: str, timeout: float) -> tuple[int, bytes, float]:
     started = time.monotonic()
     resp = requests.get(
-        url, params={"data": query}, headers={"User-Agent": UA}, timeout=(5, timeout)
+        url, params={"data": query}, headers={"User-Agent": UA},
+        timeout=(min(5.0, timeout), timeout),
     )
     return resp.status_code, resp.content, time.monotonic() - started
 
@@ -132,11 +133,17 @@ def _fetch_candidates(
     query: str, timeout: float, fetch: Fetch, mirrors: Sequence[str],
 ) -> list[overpass.Candidate]:
     failures: list[str] = []
+    deadline = time.monotonic() + timeout * 1.5
     for url in mirrors:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.0:
+            failures.append(f"{url}: skipped (total deadline {timeout * 1.5:.0f}s exceeded)")
+            continue
+        attempt_timeout = min(timeout, remaining)
         try:
-            status, body, _ = fetch(url, query, timeout)
+            status, body, _ = fetch(url, query, attempt_timeout)
         except requests.Timeout:
-            failures.append(f"{url}: timeout>{timeout:.0f}s")
+            failures.append(f"{url}: timeout>{attempt_timeout:.0f}s")
             continue
         except requests.RequestException as exc:
             failures.append(f"{url}: {type(exc).__name__}")

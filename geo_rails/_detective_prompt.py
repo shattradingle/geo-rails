@@ -92,8 +92,8 @@ _SYSTEM_PROMPT_RULES = """Rules:
   via nominatim + overpass_intersect + sat_grid + skyline before chasing global
   plonk/geoclip hotspots in unrelated countries. Prefer sat_grid over CPU
   sat_scan for visual aerial scouting; zoom into a labeled cell (e.g. C2) next.
-  overpass_intersect finds OSM features co-located around an anchor in one query;
-  its optional exclude list subtracts features the frame proves are absent.
+  overpass_intersect chains 2-3 OSM features (list; merge options with '|');
+  optional exclude subtracts features the frame proves are absent.
 - Rotated or upside-down signage: crop accepts rotate_deg 90/180/270 so OCR reads
   the text upright instead of guessing from a sideways box.
 - Walk the block: if a street view is 20-70 m from the exact door, use street_walk

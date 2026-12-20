@@ -83,6 +83,39 @@ def test_tile_failure_is_raised(tmp_path):
         )
 
 
+def test_google_404_falls_back_to_esri_without_poisoning_cache(tmp_path):
+    seen: list[str] = []
+
+    def fetch(url: str, _timeout: float) -> bytes:
+        seen.append(url)
+        if "mt1.google.com" in url:
+            raise satellite.SatelliteError("404 Client Error: Not Found")
+        return _encode(_tile(15, 18266, 10238))
+
+    result = sat_grid.build_sat_grid(
+        55.771855, 20.711201, 500.0, tmp_path, grid_size=2, zoom=15, fetch=fetch
+    )
+    assert result["ok"] is True
+    assert any("mt1.google.com" in u for u in seen)
+    assert any("arcgisonline.com" in u for u in seen)
+    cached = list((tmp_path / "sat_tiles").glob("*.jpg"))
+    assert cached and all(cv2.imread(str(p)) is not None for p in cached)
+
+
+def test_corrupt_google_tile_falls_back_to_esri(tmp_path):
+    def fetch(url: str, _timeout: float) -> bytes:
+        if "mt1.google.com" in url:
+            return b"<html>not an image</html>"
+        return _encode(_tile(15, 18266, 10238))
+
+    result = sat_grid.build_sat_grid(
+        55.771855, 20.711201, 500.0, tmp_path, grid_size=2, zoom=15, fetch=fetch
+    )
+    assert result["ok"] is True
+    cached = list((tmp_path / "sat_tiles").glob("*.jpg"))
+    assert cached and all(b"<html>" not in p.read_bytes() for p in cached)
+
+
 @pytest.mark.parametrize(
     "radius,grid_size",
     [(5.0, 4), (800.0, 1), (800.0, 6)],

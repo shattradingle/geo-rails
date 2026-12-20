@@ -294,7 +294,7 @@ def run_overpass_intersect(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         args.anchor_lat, args.anchor_lon, list(args.features),
         within_m=args.within_m, min_km=args.min_km, max_km=args.max_km,
         bearing_deg=args.bearing_deg, bearing_tol_deg=args.bearing_tol_deg,
-        limit=args.limit, timeout=min(ctx.timeout, 60.0),
+        limit=args.limit, timeout=min(ctx.timeout, 25.0),
         exclude=args.exclude, exclude_m=args.exclude_m,
     )
     raw_hits = result.get("hits")
