@@ -210,14 +210,19 @@ def test_eval_blind_source_breakdown_and_audit_runs(tmp_path: Path) -> None:
     audit = eval_blind.audit_runs_dir(man_p, runs)
     assert not audit["ok"]
     assert audit["missing_cases"] == 1
-    assert audit["saved_metrics"]["under_100m_pct"] == 50
-    assert audit["outcomes_by_radius_m"][100]["usable_hit"] == 1
+    assert audit["saved_metrics"]["under_100m_pct"] == 0
+    assert audit["outcomes_by_radius_m"][100]["nearby_unfinished"] == 1
     assert audit["outcomes_by_radius_m"][100]["missing_case"] == 1
-    assert audit["candidate_within_m"][100] == audit["saved_usable_within_m"][100] == 1
+    assert audit["candidate_within_m"][100] == 1
+    assert audit["saved_usable_within_m"][100] == 0
     assert audit["lens_ok_count"] == 1
     assert audit["confirmed_with_lens_ok_count"] == 1
     assert audit["same_image_match_confirmed_count"] == 1
     assert audit["no_finish_timeout_count"] == 1
+    (runs / "extra").mkdir()
+    (runs / "extra" / "investigate.json").write_text("{}")
+    with pytest.raises(ValueError, match="unexpected case"):
+        eval_blind.audit_runs_dir(man_p, runs)
 
 
 def test_build_system_prompt_filters_disabled_tools() -> None:

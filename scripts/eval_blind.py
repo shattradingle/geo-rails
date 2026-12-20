@@ -331,15 +331,29 @@ def _max_match_sim(result: dict[str, Any]) -> float:
     return 0.0
 
 
+def _finish_failure(trace: object) -> str:
+    if not isinstance(trace, list):
+        return "timeout_no_finish"
+    # A blocked premature abstention is a failed tool call, not a locked answer.
+    finishes = [t for t in trace if isinstance(t, dict) and t.get("action") == "finish"
+                and t.get("ok") is not False]
+    if len(finishes) > 1:
+        return "duplicate_finish"
+    if not finishes or finishes[0].get("ok") is not True:
+        return "timeout_no_finish"
+    result = finishes[0].get("result")
+    if (not isinstance(result, dict) or result.get("finished") is not True
+            or result.get("ok", True) is not True or result.get("error")):
+        return "invalid_finish"
+    return ""
+
+
 def _audit_trace_failures(trace: list[Any], tool_fails: Any) -> tuple[int, int, bool]:
     match_abstain = match_self_err = 0
-    finished = False
     for t in trace:
         if not isinstance(t, dict):
             continue
         act = str(t.get("action") or "unknown")
-        if act == "finish" and t.get("ok"):
-            finished = True
         if t.get("ok"):
             continue
         res = t.get("result") or {}
@@ -350,7 +364,7 @@ def _audit_trace_failures(trace: list[Any], tool_fails: Any) -> tuple[int, int, 
             elif "query_image" in err_txt:
                 match_self_err += 1
         tool_fails[act] += 1
-    return match_abstain, match_self_err, not finished
+    return match_abstain, match_self_err, bool(_finish_failure(trace))
 
 
 def _audit_confirmed_case(trace: list[Any], fcid: Any) -> tuple[bool, bool]:
@@ -383,6 +397,16 @@ def _outcome(pred: Prediction, nearest: float, raw_error: float, radius: int) ->
     return "nearby_invalid"
 
 
+def _saved_investigations(rd: Path, by_id: dict[str, ManifestRow]):
+    for child in sorted(rd.iterdir()):
+        inv_p = child / "investigate.json"
+        if not inv_p.is_file():
+            continue
+        if child.name not in by_id:
+            raise ValueError(f"unexpected case in runs directory: {child.name}")
+        yield child, json.loads(inv_p.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
+
+
 def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str, Any]:
     """Audit saved investigate.json traces for Lens usage, self-matches, timeouts & gate drift."""
     from collections import Counter
@@ -408,12 +432,8 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
     saved_preds = []
     attempts: Counter[str] = Counter()
     gate_drift: list[dict[str, Any]] = []
-    for child in sorted(rd.iterdir()):
-        inv_p = child / "investigate.json"
-        if not inv_p.is_file() or child.name not in by_id:
-            continue
+    for child, inv in _saved_investigations(rd, by_id):
         seen += 1
-        inv = json.loads(inv_p.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
         models[str(inv.get("model_used") or "unknown")] += 1
         rev = (inv.get("intake") or {}).get("reverse") or {}
         rev_used = bool(rev) and not bool(rev.get("skipped"))
@@ -456,7 +476,8 @@ def audit_runs_dir(manifest_path: str | Path, runs_dir: str | Path) -> dict[str,
         counts["missing_case"] = len(by_id) - seen
         counts["missing_board"] = seen - boards
     return {
-        "ok": boards == len(by_id),
+        "ok": (boards == len(by_id) and not gate_drift and not same_img_conf
+               and not conf_no_match and not no_finish and not any(p.error for p in saved_preds)),
         "verification": "UNVERIFIED",
         "manifest": str(Path(manifest_path).expanduser()),
         "runs_dir": str(rd),
@@ -557,6 +578,9 @@ def _failure(payload: dict) -> str:
     for flag in ("timed_out", "timeout_no_finish", "budget_exhausted", "early_failure"):
         if payload.get(flag):
             return flag
+    # Flat prediction exports carry flags. Raw investigations also carry the tool trace.
+    if "trace" in payload or "final" in payload:
+        return _finish_failure(payload.get("trace"))
     return ""
 
 
@@ -593,7 +617,7 @@ def _investigate_row(image: Path, work: Path, opts: LiveOptions) -> dict[str, An
                            escalate_step=opts.escalate_step)
     from geo_rails.multi_rollout import run_multi_rollout
     return run_multi_rollout(
-        str(image), str(work), rollouts=opts.rollouts,
+        str(image), out_dir=work, rollouts=opts.rollouts,
         rollout_role=opts.model or "flash", max_steps=opts.max_steps,
         free_first=opts.free_first, escalate_role=opts.escalate_role,
         escalate_step=opts.escalate_step)

@@ -178,6 +178,7 @@ def _combine(
                   ("pick", "tier", "reason", "role", "model", "error")
                   if judge.get(key) is not None},
         "winning_rollout": winner_index,
+        "trace": list(winner.trace),
         "rollouts": summaries,
         "est_cost_usd": round(sum(row.cost_usd for row in results) + judge_cost, 6),
         "prompt_tokens": sum(row.prompt_tokens for row in results) + _tokens(judge, "prompt_tokens"),

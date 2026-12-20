@@ -15,6 +15,7 @@ from geo_rails.multi_rollout import run_multi_rollout
 def _match_trace(cand: str, inliers: int = 40) -> list[dict[str, Any]]:
     return [{"action": "match", "ok": True, "args": {"candidate_id": cand},
              "result": {"inliers": inliers, "decision": "LOCK",
+                        "view_lat": 51.5, "view_lon": -0.12,
                         "artifact_image": "match.png", "vpr_sim": 0.8}}]
 
 
@@ -132,6 +133,7 @@ def test_proof_gate_keeps_confirmed_when_rollout_has_corroborated_lock(tmp_path:
     assert result["tier"] == "CONFIRMED"
     assert result["downgraded"] is False
     assert result["proof_artifact"] == "match.png"
+    assert result["trace"][-1]["action"] == "match"
 
 
 def test_partial_rollout_failure_is_recorded_not_fatal(tmp_path: Path) -> None:
@@ -141,6 +143,20 @@ def test_partial_rollout_failure_is_recorded_not_fatal(tmp_path: Path) -> None:
         judge_fn=_judge({"pick": 0, "tier": "RING", "reason": "survivor"}))
     assert result["winning_rollout"] == 0
     assert result["rollouts"][1]["error"].startswith("RuntimeError")
+
+
+def test_unfinished_rollout_cannot_win_but_still_costs_tokens(tmp_path: Path) -> None:
+    fake, _ = _writer()
+
+    def run(*args, **kwargs):
+        payload = fake(*args, **kwargs)
+        return dict(payload, timeout_no_finish=payload["final"]["candidate_id"] == "h00")
+
+    result = run_multi_rollout("x.png", out_dir=tmp_path, rollouts=2, investigate_fn=run,
+                               judge_fn=_judge({"pick": 0, "tier": "RING"}))
+    assert result["winning_rollout"] == 1
+    assert result["prompt_tokens"] == 201
+    assert result["rollouts"][0]["error"] == "timeout_no_finish"
 
 
 def test_all_rollouts_failing_raises(tmp_path: Path) -> None:
@@ -190,3 +206,4 @@ def test_eval_blind_wires_rollouts_into_multi_rollout(
     assert eval_blind._investigate_row(image, tmp_path / "work", opts)["tier"] == "RING"
     assert captured["rollouts"] == 2
     assert captured["rollout_role"] == "flash"
+    assert Path(captured["out_dir"]) == tmp_path / "work"

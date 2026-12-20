@@ -331,6 +331,20 @@ def test_report_cannot_hide_failure_or_overflow_coordinates(tmp_path):
     assert eval_blind.evaluate([_row("a")], eval_blind.load_report_predictions(report))["median_infinite"]
 
 
+def test_investigation_requires_one_successful_finish_even_if_flags_removed():
+    row = _row("a")
+    payload = {"tier": "CONFIRMED", "final": {"lat": row.gt_lat, "lon": row.gt_lon}}
+    finish = {"action": "finish", "ok": True, "result": {"finished": True}}
+    for trace in ([], [finish, finish], [dict(finish, ok=1)], [dict(finish, result=None)],
+                  [dict(finish, result={"finished": True, "error": "timeout"})]):
+        for case in (payload, dict(payload, trace=trace, timeout_no_finish=False)):
+            result = eval_blind.evaluate([row], [eval_blind._prediction(row, case)])
+            assert result["median_infinite"] and result["false_confirmed_count"] == 1
+    blocked = {"action": "finish", "ok": False, "result": {"error": "Premature ABSTAIN blocked"}}
+    complete = dict(payload, trace=[blocked, finish, {"action": "match", "ok": True}])
+    assert eval_blind.evaluate([row], [eval_blind._prediction(row, complete)])["under_100m_count"] == 1
+
+
 def test_manifest_rejects_overwritten_id(tmp_path):
     manifest = tmp_path / "manifest.jsonl"
     manifest.write_text('{"id":"a","id":"b","gt_lat":1,"gt_lon":2,"image":"a.jpg","tags":["urban"]}')

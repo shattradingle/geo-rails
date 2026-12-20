@@ -150,6 +150,9 @@ def parse_rollout(payload: Mapping[str, Any] | None, *, index: int,
         prompt_tokens=_count(payload.get("prompt_tokens")),
         completion_tokens=_count(payload.get("completion_tokens")),
         board_path=board_path, trace=trace, clues=clues,
+        error=str(payload.get("error") or next(
+            (flag for flag in ("timed_out", "timeout_no_finish", "budget_exhausted", "early_failure")
+             if payload.get(flag)), "")),
     )
 
 
