@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from ._detective_gate import _has_decision_match
 from ._prompt_provenance import UNGROUNDED_HINT, candidate_row, ungrounded_top
 from ._turn0_routing import routing_prompt_lines
 from .board import Board
@@ -301,7 +302,7 @@ def initial_text(context: str | None, media: dict[str, Any],
 
 def _board_sort_key(c: Any) -> tuple[int, int, int, int, float, int, float]:
     notes = " ".join(str(ev.get("note") if isinstance(ev, dict) else ev).lower() for ev in c.evidence)
-    has_pass = int(any(tag in notes for tag in ("decision plausible", "decision strong", "decision lock", "decision confirmed", "spot_snap")))
+    has_pass = int(_has_decision_match(c))
     rejected_only = int(not has_pass and ("match decision abstain" in notes or "same_image_copy" in notes))
     eff_inliers = c.inliers if not rejected_only else 0
     return (

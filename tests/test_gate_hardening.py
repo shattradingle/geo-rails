@@ -312,3 +312,26 @@ def test_geoclip_offline_raises_actionable_runtime_error(monkeypatch) -> None:
     monkeypatch.setattr(_geoclip_torch.CLIPVisionModel, "from_pretrained", boom)
     with pytest.raises(RuntimeError, match="not cached locally"):
         _geoclip_torch.ImageEncoder()
+
+
+def test_duplicate_snap_cannot_move_or_promote_pin(tmp_path):
+    from geo_rails._spot_snap import SnapView, SnapWinner, _apply_snap
+
+    board = Board(tmp_path / "board.json")
+    board.add_candidate("h01", "original", 51.5, -0.1)
+    board.add_candidate("h02", "alternative", 51.6, 0.1)
+    cand = board.candidates["h01"]
+    query = _patterned_jpg(tmp_path / "q.jpg")
+    copy = _patterned_jpg(tmp_path / "copy.jpg")
+    view = SnapView(str(copy), 51.501, -0.1, 0.0, None)
+    trace = []
+    out = _apply_snap(board, trace, cand, query, SnapWinner(view, 80, 0.9, 1, "LOCK"), 1)
+    assert out["same_image_match"] and not out["locked"] and not out["snapped"]
+    assert (out["lat"], out["lon"], out["shift_m"]) == (51.5, -0.1, 0.0)
+    assert (cand.lat, cand.lon) == (51.5, -0.1)
+    assert not trace[-1]["ok"] and trace[-1]["result"]["lat"] == view.lat
+    board.record_evidence("h01", "agent", 1, "text", "match decision confirmed")
+    assert not gate_mod._has_decision_match(cand)
+    assert prompt_mod.board_state(board)["active"][0]["id"] == "h02"
+    board.record_evidence("h01", "match_inliers", 15, "other", "spot_snap STRONG")
+    assert gate_mod._has_decision_match(cand)

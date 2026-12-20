@@ -33,8 +33,11 @@ def _active(board: Board) -> list[Candidate]:
 
 def _has_decision_match(cand: Candidate) -> bool:
     for ev in cand.evidence:
-        note = str(ev.get("note") if isinstance(ev, dict) else ev).lower()
-        if any(tag in note for tag in ("decision plausible", "decision strong", "decision lock", "decision confirmed", "spot_snap")):
+        if not isinstance(ev, dict) or ev.get("source") != "match_inliers":
+            continue
+        note = str(ev.get("note")).strip().lower()
+        if any(note in (f"match decision {tag}", f"spot_snap {tag}")
+               for tag in ("plausible", "strong", "lock", "confirmed")):
             return True
     return False
 

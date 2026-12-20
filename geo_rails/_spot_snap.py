@@ -250,13 +250,13 @@ def _apply_snap(
     shift_m = geo_math.distance_m(cand.lat, cand.lon, winner.view.lat, winner.view.lon)
     dup = detect_same_image(query, winner.view.path, dinov2_sim=winner.vpr_sim)
     same_image = bool(dup["same_image_match"])
-    board.refine_location(cand.id, winner.view.lat, winner.view.lon)
     if same_image:
         board.record_evidence(
             cand.id, "same_image_copy", float(winner.inliers), winner.view.path,
             f"spot_snap same_image_copy ({dup['same_image_reason']})",
         )
     else:
+        board.refine_location(cand.id, winner.view.lat, winner.view.lon)
         board.record_evidence(
             cand.id, "match_inliers", float(winner.inliers), winner.view.path,
             f"spot_snap {winner.decision}",
@@ -285,11 +285,11 @@ def _apply_snap(
     })
     locked = (not same_image) and visual_lock_ok(winner.inliers, winner.decision, winner.vpr_sim)
     return {
-        "ran": True, "snapped": True, "candidate_id": cand.id,
-        "views": total_views, "shift_m": round(shift_m, 1),
+        "ran": True, "snapped": not same_image, "candidate_id": cand.id,
+        "views": total_views, "shift_m": 0.0 if same_image else round(shift_m, 1),
         "inliers": winner.inliers, "vpr_sim": round(winner.vpr_sim, 4),
         "decision": winner.decision, "locked": locked,
-        "lat": winner.view.lat, "lon": winner.view.lon,
+        "lat": cand.lat, "lon": cand.lon,
         **dup,
     }
 
