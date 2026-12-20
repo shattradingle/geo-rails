@@ -278,6 +278,8 @@ def _apply_snap(
             "score": round(winner.score, 4),
             "vpr_sim": round(winner.vpr_sim, 4),
             "artifact_image": winner.view.path,
+            "view_lat": winner.view.lat,
+            "view_lon": winner.view.lon,
             "lat": winner.view.lat,
             "lon": winner.view.lon,
             **dup,

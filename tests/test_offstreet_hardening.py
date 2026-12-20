@@ -190,6 +190,14 @@ def test_compact_result_keeps_offstreet_fields_and_empty_does_not_pollute_board(
     res2 = _detective_tools.dispatch("offstreet", {"lat": 51.4779, "lon": -0.005, "sources": ["geograph"]}, ctx)
     assert res2.ok is True
     assert ctx.view_coords[str(p.resolve())] == (51.4779, 0.0)
+    unlocated = tmp_path / "unlocated.jpg"
+    unlocated.write_bytes(_jpg(80, 60))
+    monkeypatch.setattr(offstreet, "fetch_offstreet_views", lambda *a, **kw: {
+        "views": [{"source": "geograph", "path": str(unlocated), "lat": 51.4779, "status": "ok"}],
+        "errors": {}, "count": 1,
+    })
+    res3 = _detective_tools.dispatch("offstreet", {"lat": 51.4779, "lon": -0.005, "sources": ["geograph"]}, ctx)
+    assert res3.ok and str(unlocated.resolve()) not in ctx.view_coords
 
 
 def test_street_api_passes_session_and_lookaround_validates_lens(tmp_path: Path) -> None:

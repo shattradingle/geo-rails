@@ -64,7 +64,8 @@ def _register_views(
             p = Path(raw_path)
             usable.append(p)
             vlat, vlon = safe_float(v.get("lat")), safe_float(v.get("lon"))
-            coords_updates[str(p.resolve())] = (lat if vlat is None else vlat, lon if vlon is None else vlon)
+            if vlat is not None and vlon is not None and -90 <= vlat <= 90 and -180 <= vlon <= 180:
+                coords_updates[str(p.resolve())] = (vlat, vlon)
     if not usable:
         return cid, [], None
     sheet_path = _unique_sheet_path(ctx.out_dir, sheet_prefix)

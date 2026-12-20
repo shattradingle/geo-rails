@@ -35,6 +35,24 @@ def test_visual_lock_missing_vpr_does_not_bypass() -> None:
     assert gate_mod.visual_lock_ok(20, "STRONG", None) is True
 
 
+def test_unlocated_reference_cannot_prove_a_pin_or_a_rival(tmp_path):
+    board = Board(tmp_path / "b.json")
+    board.add_candidate("h01", "A", 1.0, 0.0)
+    board.add_candidate("h02", "B", 2.0, 0.0)
+    result = dict(candidate_id="h01", inliers=80, decision="LOCK", ranking=[{}])
+    trace = [dict(action="match", args=dict(candidate_id="h01"), ok=True, result=result)]
+    for coords in ({}, {"view_lat": 1.0}, {"view_lat": 2.0, "view_lon": 0.0}):
+        trace[0]["result"] = {**result, **coords}
+        answer = gate_mod.enforce_proof_gate(board, trace, "h01", "CONFIRMED")
+        assert answer["tier"] == "ABSTAIN"
+        rival = gate_mod.build_evidence_ledger(board, trace, "h02")
+        assert "competing_visual_lock" not in rival["blockers"]
+        assert rival == gate_mod.build_evidence_ledger(board, [], "h02")
+    trace[0]["result"] = {**result, "view_lat": 1.0, "view_lon": 0.0}
+    assert gate_mod.enforce_proof_gate(board, trace, "h01", "RING")["tier"] == "RING"
+    assert "competing_visual_lock" in gate_mod.build_evidence_ledger(board, trace, "h02")["blockers"]
+
+
 def test_nominatim_without_match_never_confirms(tmp_path: Path) -> None:
     board = Board(tmp_path / "b.json")
     board.add_candidate("h01", "Oxford St", 51.515, -0.141, 1.0)
@@ -71,7 +89,8 @@ def test_pose_proof_rejects_duplicate_landmarks(tmp_path: Path) -> None:
     assert gate_mod.enforce_proof_gate(board, trace, "h01", "CONFIRMED")["tier"] == "CONFIRMED"
     board.add_candidate("h02", "Rival", 40.0, 10.0, 1.0)
     rival = {"action": "match", "ok": True, "args": {"candidate_id": "h02"},
-             "result": {"inliers": 45, "decision": "LOCK", "ranking": [{}]}}
+             "result": {"inliers": 45, "decision": "LOCK", "ranking": [{}],
+                        "view_lat": 40.0, "view_lon": 10.0}}
     blocked = gate_mod.enforce_proof_gate(board, [*trace, rival], "h01", "CONFIRMED")
     assert blocked["tier"] == "RING"
     assert "competing_visual_lock" in blocked["evidence_ledger"]["blockers"]
@@ -330,6 +349,7 @@ def test_duplicate_snap_cannot_move_or_promote_pin(tmp_path):
     assert (out["lat"], out["lon"], out["shift_m"]) == (51.5, -0.1, 0.0)
     assert (cand.lat, cand.lon) == (51.5, -0.1)
     assert not trace[-1]["ok"] and trace[-1]["result"]["lat"] == view.lat
+    assert (trace[-1]["result"]["view_lat"], trace[-1]["result"]["view_lon"]) == (view.lat, view.lon)
     board.record_evidence("h01", "agent", 1, "text", "match decision confirmed")
     assert not gate_mod._has_decision_match(cand)
     assert prompt_mod.board_state(board)["active"][0]["id"] == "h02"

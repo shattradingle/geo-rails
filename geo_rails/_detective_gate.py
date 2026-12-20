@@ -155,8 +155,6 @@ def _pick(
 def _bound_match(result: dict, cand: Candidate) -> bool:
     if result.get("candidate_id", cand.id) != cand.id:
         return False
-    if "view_lat" not in result and "view_lon" not in result:
-        return True
     return _near_hit({"candidate_id": cand.id, "lat": result.get("view_lat"),
                       "lon": result.get("view_lon")}, cand)
 
@@ -325,7 +323,7 @@ def _text_anchor(trace: list[dict], cand: Candidate) -> bool:
     return False
 
 
-def _record_trace_ledger(ledger: BayesianLedger, cand: Candidate, trace: list[dict]) -> bool:
+def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, trace: list[dict]) -> bool:
     same_copy = False
     if _pose_proof(trace, cand)[0]:
         ledger.add_evidence(cand.id, 40.0, "computed", "geometry", note="landmark resection")
@@ -338,9 +336,11 @@ def _record_trace_ledger(ledger: BayesianLedger, cand: Candidate, trace: list[di
         if not isinstance(args, dict) or not isinstance(res, dict) or res.get("error"):
             continue
         cid = args.get("candidate_id")
-        if cid == cand.id and _bound_match(res, cand):
+        if cid == cand.id and (res.get("same_image_match") is True or _bound_match(res, cand)):
             same_copy = _record_match_ledger(ledger, cid, entry, res) or same_copy
-        elif isinstance(cid, str) and cid != cand.id and cid in ledger.priors and res.get("ranking") and not res.get("same_image_match"):
+        elif (isinstance(cid, str) and cid != cand.id and cid in ledger.priors
+              and res.get("ranking") and not res.get("same_image_match")
+              and _bound_match(res, board.candidates[cid])):
             ledger.record_rival_test(cand.id, cid)
             _record_match_ledger(ledger, cid, entry, res)
     return same_copy
@@ -355,7 +355,7 @@ def build_evidence_ledger(
     for c in active:
         weight = max(0.05, float(c.probability_share or 0.1))
         ledger.add_candidate(c.id, prior_weight=weight)
-    same_copy = _record_trace_ledger(ledger, board.candidates[target_id], trace)
+    same_copy = _record_trace_ledger(ledger, board, board.candidates[target_id], trace)
     verdict = ledger.confidence_verdict(target_id)
     target = board.candidates[target_id]
     if any(c.id != target_id and geo_math.distance_m(c.lat, c.lon, target.lat, target.lon) > NEAR_M

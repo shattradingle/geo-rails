@@ -95,13 +95,19 @@ def _stage_street_views(args: StreetArgs, out_dir: Path, seq: int,
             **lens))
 
 
+def _register_locations(ctx: ToolContext, views: list[dict[str, Any]]) -> None:
+    for view in views:
+        lat, lon = view.get("lat"), view.get("lon")
+        if (view.get("status") == "ok" and isinstance(view.get("path"), str)
+                and type(lat) in (float, int) and -90 <= lat <= 90
+                and type(lon) in (float, int) and -180 <= lon <= 180):
+            ctx.view_coords[str(Path(view["path"]).resolve())] = (lat, lon)
+
+
 def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
                    views: list[dict[str, Any]], usable: list[Path],
                    used_radius: float) -> ToolResult:
-    for v in views:
-        if v.get("status") == "ok" and isinstance(v.get("path"), str):
-            ctx.view_coords[str(Path(v["path"]).resolve())] = (
-                float(v.get("lat") or args.lat), float(v.get("lon") or args.lon))
+    _register_locations(ctx, views)
     artifact: Path | None = None
     if usable:
         suffix = "" if (args.pitch, args.fov) == (0.0, 90.0) else (
@@ -249,6 +255,7 @@ def _zoomed_views(ctx: ToolContext, cand: Any,
         logger.warning("stage2 street fetch failed: %s: %s",
                        type(exc).__name__, exc)
         return []
+    _register_locations(ctx, views)
     return [Path(view["path"]) for view in views
             if view.get("status") == "ok" and Path(view["path"]).is_file()]
 
@@ -355,8 +362,11 @@ def run_match(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
             return ToolResult("match", False, extra, error="Reference is too far from this candidate")
     dup = _check_duplicate(query, winner, ctx)
     same_image = bool(dup["same_image_match"])
-    _record_evidence(ctx, args.candidate_id, winner,
-                     same_image=same_image, same_reason=dup["same_image_reason"])
+    if coords is not None or same_image:
+        _record_evidence(ctx, args.candidate_id, winner,
+                         same_image=same_image, same_reason=dup["same_image_reason"])
+    else:
+        extra["next_hint"] = "Unlocated reference. Compare against a geotagged view before using this pin."
     payload: dict[str, Any] = {
         "candidate_id": args.candidate_id, "decision": winner.decision,
         "inliers": winner.inliers, "score": winner.score,

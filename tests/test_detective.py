@@ -212,6 +212,25 @@ def test_street_contact_sheet(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch)
     assert Path(result.artifacts[0]).is_file()
 
 
+def test_match_needs_registered_coordinates_to_influence_pin(ctx, monkeypatch):
+    ctx.board.add_candidate("h01", "target", 51.52, -0.001, 1.0)
+    path = ctx.out_dir / "reference.png"
+    Image.new("RGB", (80, 60), (45, 30, 85)).save(path)
+    monkeypatch.setattr(visual.match, "rank_candidates", lambda *a, **kw: [
+        {"path": str(path), "decision": "LOCK", "inliers": 120, "dinov2_sim": .8}])
+    args = dict(query_image="query", candidate_images=[str(path)], candidate_id="h01", auto_mask=False)
+    view = dict(status="ok", path=str(path), lat=51.52)
+    visual._register_locations(ctx, [view])
+    first = dispatch("match", args, ctx)
+    assert first.ok and "Unlocated" in first.payload["next_hint"]
+    assert ctx.board.candidates["h01"].inliers == 0
+    visual._register_locations(ctx, [dict(view, lon=0.0)])
+    second = dispatch("match", args, ctx)
+    assert second.ok and second.payload["view_lon"] == 0.0
+    assert ctx.board.candidates["h01"].lon == 0.0
+    assert ctx.board.candidates["h01"].inliers == 120
+
+
 def _fake_dispatch(action_name: str, raw: dict, ctx: ToolContext) -> ToolResult:
     if action_name == "crop":
         return ToolResult("crop", True, {"image": "c"}, (str(ctx.query_image),))
@@ -228,6 +247,7 @@ def _fake_dispatch(action_name: str, raw: dict, ctx: ToolContext) -> ToolResult:
     if action_name == "match":
         ctx.board.record_evidence("h01", "match_inliers", 45.0, str(ctx.query_image), "LOCK")
         return ToolResult("match", True, {"candidate_id": "h01", "decision": "LOCK",
+                                          "view_lat": 51.52, "view_lon": -0.071,
                                           "inliers": 45, "score": 0.9},
                           (str(ctx.query_image),))
     if action_name == "finish":
