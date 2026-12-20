@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -103,6 +103,20 @@ def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
         return ToolResult(action.action, False, {"error": f"{type(exc).__name__}: {exc}"})
 
 
+_VIEW_PRODUCERS = {"street", "street_walk", "offstreet", "planning_photos"}
+
+
+def _dispatch_after_views(
+    action: Action, ctx: ToolContext, producers: tuple[Future[ToolResult], ...],
+) -> ToolResult:
+    # Staging can assign the candidate ID during lookup. Let the normal
+    # resolver check the cache and provenance even if a lookup failed.
+    if action.action == "match" and not action.args.get("candidate_images"):
+        for producer in producers:
+            producer.result()
+    return _safe_dispatch(action, ctx)
+
+
 def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = None) -> list[ToolResult]:
     def _one(act: Action) -> ToolResult:
         if guard is not None and (dup := guard.duplicate_reason(act.action, act.args, ctx.board)):
@@ -117,7 +131,15 @@ def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = 
         for a, d in pre:
             if not d and guard is not None:
                 guard.record_dispatch(a.action, a.args)
-        futs = [None if d else pool.submit(_safe_dispatch, a, ctx) for a, d in pre]
+        producers: list[Future[ToolResult]] = []
+        futs = []
+        for action, blocked in pre:
+            future = None if blocked else pool.submit(
+                _dispatch_after_views, action, ctx, tuple(producers)
+            )
+            futs.append(future)
+            if future is not None and action.action in _VIEW_PRODUCERS:
+                producers.append(future)
         return [ToolResult(a.action, False, {"error": d}) if d else f.result()
                 for (a, d), f in zip(pre, futs, strict=True)]
 
