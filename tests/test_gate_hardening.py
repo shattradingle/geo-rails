@@ -335,3 +335,12 @@ def test_duplicate_snap_cannot_move_or_promote_pin(tmp_path):
     assert prompt_mod.board_state(board)["active"][0]["id"] == "h02"
     board.record_evidence("h01", "match_inliers", 15, "other", "spot_snap STRONG")
     assert gate_mod._has_decision_match(cand)
+
+
+def test_exact_copy_check_is_independent_of_pixel_variance(tmp_path):
+    query, copy, other = [tmp_path / name for name in ("q.png", "copy.png", "other.png")]
+    Image.new("RGB", (32, 32), "gray").save(query)
+    copy.write_bytes(query.read_bytes())
+    Image.new("RGB", (32, 32), "white").save(other)
+    assert _img_dup.detect_same_image(query, copy)["same_image_reason"] == "exact_sha256"
+    assert not _img_dup.detect_same_image(query, other)["same_image_match"]

@@ -30,9 +30,10 @@ from geo_rails._detective_tools_base import ToolContext
 from geo_rails.board import Board
 
 
-def _blank_jpg(path: Path) -> Path:
+def _blank_jpg(path: Path, *, query: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (64, 64), (110, 120, 130)).save(path, format="JPEG")
+    color = (40, 60, 80) if query else (110, 120, 130)
+    Image.new("RGB", (64, 64), color).save(path, format="JPEG")
     return path
 
 
@@ -110,7 +111,7 @@ def test_intake_prompt_renders_meta_and_lens_hits() -> None:
 
 
 def test_spot_snap_refines_ring_but_requires_corroboration(tmp_path: Path) -> None:
-    query = _blank_jpg(tmp_path / "query.jpg")
+    query = _blank_jpg(tmp_path / "query.jpg", query=True)
     board = Board(tmp_path / "board.json")
     board.add_candidate("h01", "near street", 51.5000, -0.1000)
     ctx = ToolContext(query, tmp_path, board)
@@ -140,7 +141,7 @@ def test_spot_snap_refines_ring_but_requires_corroboration(tmp_path: Path) -> No
 
 
 def test_spot_snap_rejects_far_warp_and_uninvestigated_prior(tmp_path: Path) -> None:
-    query = _blank_jpg(tmp_path / "query.jpg")
+    query = _blank_jpg(tmp_path / "query.jpg", query=True)
     board = Board(tmp_path / "board.json")
     board.add_candidate("p01", "plonk prior", 51.5000, -0.1000)
     board.record_evidence("p01", "prior", 0.5, str(query), "turn0 plonk prior")
@@ -193,7 +194,7 @@ def test_resolve_chain_preserves_explicit_role_order_and_switch_role(tmp_path: P
 
 
 def test_detective_hybrid_escalation_switches_role_at_step(tmp_path: Path) -> None:
-    query = _blank_jpg(tmp_path / "q.jpg")
+    query = _blank_jpg(tmp_path / "q.jpg", query=True)
     prov = llm_mod.Provider("openrouter", "https://openrouter.ai/api/v1/chat/completions", (), (), {}, {
         "google/gemini-2.5-pro-preview": (1.25, 10.0),
         "z-ai/glm-5.3-flash": (0.15, 0.5),
@@ -225,7 +226,7 @@ def test_detective_hybrid_escalation_switches_role_at_step(tmp_path: Path) -> No
 
 
 def test_spot_snap_rejects_high_inlier_abstain(tmp_path: Path) -> None:
-    query = _blank_jpg(tmp_path / "query.jpg")
+    query = _blank_jpg(tmp_path / "query.jpg", query=True)
     board = Board(tmp_path / "board.json")
     board.add_candidate("h01", "investigated", 51.5000, -0.1000)
     ctx = ToolContext(query, tmp_path, board)
@@ -266,7 +267,7 @@ def test_intake_prompt_suppresses_visual_only_lens_lookalikes() -> None:
 def test_reverse_cache_dedupes_turn0_query(tmp_path: Path, monkeypatch) -> None:
     from geo_rails import _detective_tools_lookup as lookup_mod
 
-    query = _blank_jpg(tmp_path / "q.jpg")
+    query = _blank_jpg(tmp_path / "q.jpg", query=True)
     ctx = ToolContext(query, tmp_path, Board(tmp_path / "b.json"))
     calls = 0
 
@@ -300,7 +301,7 @@ def test_pick_key_does_not_rank_midrun_crop_prior_over_higher_prob_turn0_prior(t
 
 
 def test_reverse_worker_formats_serpapi_hits(tmp_path: Path, monkeypatch) -> None:
-    query = _blank_jpg(tmp_path / "q.jpg")
+    query = _blank_jpg(tmp_path / "q.jpg", query=True)
     ctx = ToolContext(query, tmp_path, Board(tmp_path / "b.json"))
     monkeypatch.setattr(
         intake_mod._reverse_serpapi,

@@ -14,14 +14,15 @@ from geo_rails._detective_tools_base import ToolContext
 from geo_rails.board import Board
 
 
-def _jpg(path: Path) -> Path:
+def _jpg(path: Path, *, query: bool = False) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (64, 64), (110, 120, 130)).save(path, format="JPEG")
+    color = (40, 60, 80) if query else (110, 120, 130)
+    Image.new("RGB", (64, 64), color).save(path, format="JPEG")
     return path
 
 
 def _ctx(tmp_path: Path, radius: float | None) -> tuple[Board, ToolContext]:
-    query = _jpg(tmp_path / "query.jpg")
+    query = _jpg(tmp_path / "query.jpg", query=True)
     board = Board(tmp_path / "board.json")
     board.add_candidate("h01", "ring", 51.5000, -0.1000, error_radius_m=radius)
     return board, ToolContext(query, tmp_path, board)
@@ -209,7 +210,7 @@ def test_stage2_default_fetch_uses_free_sources_and_strict_bounds(
 
 
 def test_beam_fallback_snaps_secondary_hypothesis(tmp_path: Path) -> None:
-    query = _jpg(tmp_path / "q_beam.jpg")
+    query = _jpg(tmp_path / "q_beam.jpg", query=True)
     board = Board(tmp_path / "board_beam.json")
     board.add_candidate("h01", "primary_miss", 51.5000, -0.1000)
     board.add_candidate("h02", "alt_hit", 51.5100, -0.1000)
@@ -240,7 +241,7 @@ def test_beam_fallback_snaps_secondary_hypothesis(tmp_path: Path) -> None:
 
 
 def test_no_coverage_on_primary_runs_beam_fallback_and_confirmed_locks(tmp_path: Path) -> None:
-    query = _jpg(tmp_path / "q_nocov.jpg")
+    query = _jpg(tmp_path / "q_nocov.jpg", query=True)
     board = Board(tmp_path / "board_nocov.json")
     board.add_candidate("h01", "rural_gap", 51.5000, -0.1000)
     board.add_candidate("h02", "street_hit", 51.5200, -0.1000)

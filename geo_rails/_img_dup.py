@@ -71,11 +71,11 @@ def detect_same_image(
         try:
             if q_path.resolve() == c_path.resolve():
                 return {**out, "same_image_match": True, "same_image_reason": "same_path", "dhash_hamming": 0}
+            if _sha256_file(q_path) == _sha256_file(c_path):
+                return {**out, "same_image_match": True, "same_image_reason": "exact_sha256", "dhash_hamming": 0}
             qh, q_std = _gray_stats(q_path)
             ch, c_std = _gray_stats(c_path)
             non_flat = q_std >= MIN_IMAGE_STD and c_std >= MIN_IMAGE_STD
-            if non_flat and _sha256_file(q_path) == _sha256_file(c_path):
-                return {**out, "same_image_match": True, "same_image_reason": "exact_sha256", "dhash_hamming": 0}
         except OSError:
             qh = ch = None
             non_flat = False
