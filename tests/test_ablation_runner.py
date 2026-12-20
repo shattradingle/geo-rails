@@ -388,7 +388,7 @@ def test_partial_budget_run_is_marked_incomplete_and_resume_recovers(
         )
 
 
-def test_disjoint_batches_and_drift(tmp_path):
+def test_disjoint_batches_and_drift(tmp_path, monkeypatch):
     blind, manifest = _make_dev_fixture(tmp_path)
     out = tmp_path / "batches"
     configs = run_ablation.build_configs(selected=("C0",))
@@ -400,6 +400,11 @@ def test_disjoint_batches_and_drift(tmp_path):
     report = batch("d01")
     assert report["complete"] and report["selected_ids"] == ["d01", "d02"]
     assert eval_blind.rescore_report(manifest, out / "C0/predictions.json")["metrics"]["n"] == 2
+    for setting in ("GEO_RAILS_REFERENCE_HYBRID", "GEO_RAILS_REFERENCE_MIN_SIM"):
+        with monkeypatch.context() as patch:
+            patch.setenv(setting, "0" if run_ablation.os.getenv(setting) == "1" else "1")
+            with pytest.raises(ValueError, match="identity mismatch"):
+                batch("d01")
     (tmp_path / "images/d02.jpg").write_bytes(b"drift")
     with pytest.raises(ValueError, match="identity mismatch"):
         batch("d01")
@@ -409,3 +414,12 @@ def test_no_finish_survives_export_for_offline_scoring():
     payload = {"timeout_no_finish": True, "tier": "RING", "final": {"lat": 0, "lon": 0}}
     record = run_ablation._record_from_payload("x", payload, 1.0)
     assert record.timeout_no_finish is True
+    assert record.error == "timeout_no_finish" and record.early_failure
+
+
+@pytest.mark.parametrize("flag", ["early_failure", "timed_out", "budget_exhausted"])
+def test_failure_flags_survive_export(flag):
+    record = run_ablation._record_from_payload("x", {
+        flag: True, "tier": "CONFIRMED", "final": {"lat": 0, "lon": 0},
+    }, 1.0)
+    assert record.error == flag and record.early_failure

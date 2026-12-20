@@ -36,6 +36,7 @@ from geo_rails._detective_llm import (  # noqa: E402
 from geo_rails._detective_prompt import TOOLS  # noqa: E402
 from geo_rails.detective import investigate  # noqa: E402
 from scripts._blind_io import _atomic_text  # noqa: E402
+from scripts.eval_blind import _failure  # noqa: E402
 
 ALLOWED_INPUT_KEYS = frozenset({"id", "image"})
 C0_TOOLS = frozenset({"add_hypothesis", "finish"})
@@ -406,7 +407,7 @@ def _record_from_payload(rid: str, payload: dict[str, Any], wall_s: float) -> Pr
     final = payload.get("final") if isinstance(payload.get("final"), dict) else {}
     proposal = payload.get("model_proposal") or {}
     steps = payload.get("steps")
-    error = str(payload.get("error") or "")
+    error = _failure(payload)
     tier = str(payload.get("tier") or "ABSTAIN")
     budget_exhausted = bool(payload.get("budget_exhausted", False))
     call_log = payload.get("call_log") if isinstance(payload.get("call_log"), list) else []
@@ -545,6 +546,8 @@ def _pin_run(out_root, target, preflight, all_rows, dry_run):
     index = os.environ.get("GEO_RAILS_REFERENCE_INDEX")
     identity = {
         "reference_index_sha256": sha256_file(Path(index).expanduser()) if index else None,
+        "reference_hybrid": os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1",
+        "reference_min_similarity": os.getenv("GEO_RAILS_REFERENCE_MIN_SIM"),
         "source_sha256": source.hexdigest(),
         "inputs_sha256": preflight["inputs_sha256"],
         "roles_sha256": preflight["roles_sha256"],
@@ -698,6 +701,9 @@ def run_ablation(
         pred_doc = {
             "schema_version": 2,
             "source_sha256": identity["source_sha256"],
+            "reference_index_sha256": identity["reference_index_sha256"],
+            "reference_hybrid": identity["reference_hybrid"],
+            "reference_min_similarity": identity["reference_min_similarity"],
             "expected_count": len(all_rows),
             "mode": "dry_run" if dry_run else "live",
             "complete": not missing,
