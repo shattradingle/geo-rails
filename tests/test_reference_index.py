@@ -192,6 +192,18 @@ def test_nearby_city_assignment_is_spherical_and_bounded():
     assert labels == ("City", "North", "")
 
 
+def test_city_band_preserves_catalog_ties_and_exact_distance_limit():
+    from geo_rails import _reference_places as places
+
+    # The southern city sorts first by z but loses a tie in catalog order.
+    latitude = np.rad2deg(np.array([49.99, -49.99, 50.01]) / 6371)
+    points = places._xyz([(lat, 0) for lat in latitude])
+    coords = [(0, 0), (0, 180), (90, 0)]
+    labels = places._assign_labels(coords, points, np.array([100, 100, 1_000_000]),
+                                   ["North", "South", "Too far"])
+    assert labels == ("North", "", "")
+
+
 def test_street_prior_shuffles_only_weak_hits_and_rejects_bad_assets(tmp_path, monkeypatch):
     from geo_rails import _reference_places as places
 

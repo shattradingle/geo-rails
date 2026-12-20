@@ -22,10 +22,11 @@ from transformers import CLIPImageProcessor, CLIPVisionModel
 from ._geoclip_assets import (
     CLIP_MODEL,
     GALLERY_CACHE,
-    GALLERY_SIZE,
     LOGIT_SCALE_CACHE,
+    cached_features,
     image_features_path,
     load_gallery,
+    valid_features,
 )
 from ._geoclip_types import GeoClipResult, coord_pairs
 
@@ -191,30 +192,32 @@ def _write_npy(path: Path, array: np.ndarray) -> None:
 def gallery_features(model: Any, coords: np.ndarray, root: Path) -> torch.Tensor:
     """Cache all 100K gallery embeddings so reruns only run the image tower."""
     path = root / GALLERY_CACHE
-    if path.is_file():
-        cached = np.load(path)
-        if cached.shape == (len(coords), GALLERY_SIZE):
-            return torch.from_numpy(cached.astype(np.float32, copy=False))
+    cached = cached_features(path, len(coords))
+    if cached is not None:
+        return torch.from_numpy(cached)
     chunks = []
     with torch.inference_mode():
         for start in range(0, len(coords), 8192):
             batch = torch.from_numpy(coords[start : start + 8192]).float()
             chunks.append(model.location_encoder(batch).cpu().numpy())
     features = np.concatenate(chunks).astype(np.float32)
+    if not valid_features(features, len(coords)):
+        raise ValueError("invalid GeoCLIP gallery features")
     _write_npy(path, features)
     return torch.from_numpy(features)
 
 
 def _image_features(model: Any, image_path: str | os.PathLike[str], root: Path) -> Any:
     path = image_features_path(image_path, root)
-    if path.is_file():
-        cached = np.load(path)
-        if cached.shape == (1, GALLERY_SIZE):
-            return torch.from_numpy(cached)
+    cached = cached_features(path, 1)
+    if cached is not None:
+        return torch.from_numpy(cached)
     with Image.open(image_path) as image:
         pixels = model.image_encoder.preprocess(image.convert("RGB"))
     with torch.inference_mode():
         features = model.image_encoder(pixels).cpu().numpy()
+    if not valid_features(features, 1):
+        raise ValueError("invalid GeoCLIP image features")
     _write_npy(path, features)
     return torch.from_numpy(features)
 
@@ -236,10 +239,14 @@ def score_coords_local(
     model = model if model is not None else COMPONENTS["Model"](root)
     image = functional.normalize(_image_features(model, image_path, root), dim=1)
     with torch.inference_mode():
-        encoded = functional.normalize(
-            model.location_encoder(torch.tensor(pairs, dtype=torch.float32)), dim=1
-        )
-        sims = (image @ encoded.T)[0]
+        locations = model.location_encoder(torch.tensor(pairs, dtype=torch.float32))
+        norms = locations.norm(dim=1, keepdim=True)
+        if not torch.isfinite(norms).all() or (norms == 0).any():
+            raise ValueError("invalid GeoCLIP coordinate features")
+        sims = (image @ (locations / norms).T)[0]
+        # Python min/max can silently map NaN to a valid endpoint.
+        if not torch.isfinite(sims).all():
+            raise ValueError("invalid GeoCLIP similarity")
     return [round(min(1.0, max(-1.0, value)), 6) for value in sims.tolist()]
 
 

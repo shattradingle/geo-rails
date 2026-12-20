@@ -38,14 +38,24 @@ def _city_labels(wheel: Path, coords: tuple) -> tuple[str, ...]:
 def _assign_labels(coords, points, population, names):
     # Prefer the main city over adjacent suburbs. Chord distance handles the
     # antimeridian and is within a metre of arc distance at this 50 km cutoff.
-    labels = []
+    # The difference along any single axis bounds chord distance from
+    # below. Search a slightly wider z band to keep cutoff rounding harmless.
+    order = np.argsort(points[:, 2])
+    z = points[order, 2]
     query = _xyz(coords)
-    for i in range(0, len(query), 64):
-        km2 = np.maximum(0, 2 - 2 * (query[i:i + 64] @ points.T)) * 6371**2
-        weights = np.where(km2 <= 50**2, population / (100 + km2), 0)
-        for row in weights:
-            j = int(row.argmax())
-            labels.append(names[j] if row[j] > 0 else "")
+    lo = np.searchsorted(z, query[:, 2] - 51 / 6371)
+    hi = np.searchsorted(z, query[:, 2] + 51 / 6371)
+    labels = []
+    for point, start, stop in zip(query, lo, hi, strict=True):
+        if start == stop:
+            labels.append("")
+            continue
+        # Restore catalog order so equal weights keep the first city.
+        indices = np.sort(order[start:stop])
+        km2 = np.maximum(0, 2 - 2 * (points[indices] @ point)) * 6371**2
+        weights = np.where(km2 <= 50**2, population[indices] / (100 + km2), 0)
+        j = int(weights.argmax())
+        labels.append(names[indices[j]] if weights[j] > 0 else "")
     return tuple(labels)
 
 

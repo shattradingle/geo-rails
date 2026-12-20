@@ -345,5 +345,17 @@ def test_cached_npy_fast_path_avoids_torch(tmp_path, monkeypatch):
     assert got.predictions[0].lat == pytest.approx(51.5)
     assert got.hotspots[0].probability > 0.99
 
+    for bad in (0.0, np.nan, np.inf, np.finfo(np.float32).max):
+        image[0, 0] = bad
+        np.save(geoclip.image_features_path(src, tmp_path), image)
+        assert geoclip._cached_inference(src, 2, 100, tmp_path) is None
+    image[0, 0] = 1.0
+    np.save(geoclip.image_features_path(src, tmp_path), image)
+    gallery[2] = 0
+    np.save(tmp_path / geoclip.GALLERY_CACHE, gallery)
+    assert geoclip._cached_inference(src, 2, 100, tmp_path) is None
+    (tmp_path / geoclip.GALLERY_CACHE).write_bytes(b"truncated")
+    assert geoclip._cached_inference(src, 2, 100, tmp_path) is None
+
     (tmp_path / geoclip.GALLERY_CACHE).unlink()
     assert geoclip._cached_inference(src, 2, 100, tmp_path) is None

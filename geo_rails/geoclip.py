@@ -26,6 +26,7 @@ from ._geoclip_assets import (
     GALLERY_SIZE,
     LOGIT_SCALE_CACHE,
     cache_dir,
+    cached_features,
     ensure_weights,
     image_features_path,
     load_gallery,
@@ -187,9 +188,11 @@ def _cached_inference(
     if not all(path.is_file() for path in required):
         return None
     coords = load_gallery(root)
-    gallery = np.load(required[0])
-    image = np.load(image_features)
-    if gallery.shape != (len(coords), GALLERY_SIZE) or image.shape != (1, GALLERY_SIZE):
+    image = cached_features(image_features, 1)
+    if image is None:
+        return None
+    gallery = cached_features(required[0], len(coords))
+    if gallery is None:
         return None
     gallery = gallery / np.linalg.norm(gallery, axis=1, keepdims=True)
     image = image / np.linalg.norm(image, axis=1, keepdims=True)

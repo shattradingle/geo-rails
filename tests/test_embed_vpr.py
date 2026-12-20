@@ -1,4 +1,6 @@
+import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -128,3 +130,67 @@ def test_megaconfig_from_file_validates(tmp_path):
     bad.write_text(json.dumps({"feat_dim": "big"}))
     with pytest.raises(embed_vpr.VprError):
         embed_vpr.MegaConfig.from_file(bad)
+
+
+@pytest.mark.skipif(
+    not embed_vpr.AIDET_PYTHON.is_file()
+    or (embed_vpr.AIDET_PYTHON == Path(sys.executable)
+        and not all(importlib.util.find_spec(name) for name in ("torch", "torchvision", "safetensors"))),
+    reason="requires MegaLoc worker dependencies",
+)
+def test_megaloc_loads_checkpoint_without_initializing_cpu_weights(tmp_path):
+    import subprocess
+    from dataclasses import asdict
+
+    (tmp_path / "config.json").write_text(json.dumps(asdict(embed_vpr.MegaConfig())))
+    (tmp_path / "megaloc_model.py").write_text("""
+from pathlib import Path
+import torch
+class MegaLoc(torch.nn.Module):
+    def __init__(self, **config):
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.empty(2))
+        assert self.weight.is_meta
+        if Path(__file__).with_name('extra-buffer').exists():
+            self.register_buffer('scratch', torch.zeros(1), persistent=False)
+        self.register_buffer('offset', torch.zeros(1, dtype=torch.int64))
+    def forward(self, x):
+        return x @ self.weight + self.offset
+""")
+    script = """
+import sys
+from pathlib import Path
+import torch
+from safetensors.torch import save_file
+from geo_rails._vpr_torch import load_model, VprError
+
+root = Path(sys.argv[1])
+checkpoint = root / 'model.safetensors'
+state = dict(weight=torch.tensor([2., 3.], dtype=torch.float16), offset=torch.tensor([4]))
+save_file(state, checkpoint)
+model = load_model(root)
+assert not model.training and not model.weight.requires_grad
+assert model.weight.dtype == torch.float32 and model.offset.dtype == torch.int64
+assert model(torch.tensor([5., 6.])).item() == 32
+del model
+for invalid in (dict(weight=state['weight']), dict(state, extra=torch.ones(1))):
+    save_file(invalid, checkpoint)
+    try:
+        load_model(root)
+    except VprError as error:
+        assert 'weights mismatch' in str(error)
+    else:
+        raise AssertionError('accepted a mismatched checkpoint')
+save_file(state, checkpoint)
+(root / 'extra-buffer').touch()
+try:
+    load_model(root)
+except VprError as error:
+    assert 'uninitialized buffers' in str(error)
+else:
+    raise AssertionError('accepted a meta buffer without backing storage')
+"""
+    subprocess.run(
+        [str(embed_vpr.AIDET_PYTHON), "-c", script, str(tmp_path)],
+        cwd=embed_vpr.ROOT, timeout=90, check=True,
+    )

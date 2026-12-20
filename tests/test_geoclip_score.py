@@ -137,12 +137,15 @@ def test_worker_geoclip_score_op_scores_parsed_coords(monkeypatch) -> None:
 
 
 @pytest.mark.skipif(not AIDET.is_file(), reason="aidet venv not installed")
-def test_score_coords_local_cosine_and_empty_input() -> None:
+def test_score_coords_local_cosine_cache_and_invalid_features() -> None:
     script = """
 import json
+import tempfile
 from pathlib import Path
 
+import numpy as np
 import torch
+from PIL import Image
 from torch import nn
 
 from geo_rails import _geoclip_torch as gt
@@ -163,9 +166,45 @@ class Model:
     location_encoder = Encoder()
 
 
+class ImageEncoder:
+    def preprocess(self, image):
+        return torch.ones(1, 512)
+
+    def __call__(self, pixels):
+        return pixels
+
+
+with tempfile.TemporaryDirectory() as folder:
+    root = Path(folder)
+    photo = root / "x.jpg"
+    Image.new("RGB", (8, 8)).save(photo)
+    cache = gt.image_features_path(photo, root)
+    np.save(cache, np.full((1, 512), np.nan, dtype=np.float32))
+    model = Model()
+    model.image_encoder = ImageEncoder()
+    assert gt._image_features(model, photo, root).eq(1).all()
+    assert (np.load(cache) == 1).all()
+    model.location_encoder = lambda batch: torch.zeros(len(batch), 512)
+    try:
+        gt.gallery_features(model, np.ones((2, 2)), root)
+    except ValueError as error:
+        assert "invalid GeoCLIP gallery" in str(error)
+        assert not (root / gt.GALLERY_CACHE).exists()
+    else:
+        raise AssertionError("cached invalid gallery")
+
+
 gt._image_features = lambda model, path, root: torch.tensor([[1.0, 0.0]])
 scores = gt.score_coords_local("x.jpg", [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)], Path("/tmp"),
                               model=Model())
+for value in (0., float("nan"), float("inf"), 1e30):
+    Model.location_encoder.table[0, 0] = value
+    try:
+        gt.score_coords_local("x.jpg", [(1., 0.), (0., 0.)], Path("/tmp"), model=Model())
+    except ValueError as error:
+        assert "invalid GeoCLIP coordinate" in str(error)
+    else:
+        raise AssertionError("invalid vector produced a score")
 print(json.dumps({"scores": scores, "empty": gt.score_coords_local("x.jpg", [], Path("/tmp"))}))
 """
     proc = subprocess.run(

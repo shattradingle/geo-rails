@@ -82,6 +82,24 @@ def image_features_path(
     return root / f"image_features_v1_{digest}.npy"
 
 
+def valid_features(values: np.ndarray, rows: int) -> bool:
+    """Cosines require real vectors with finite, nonzero lengths."""
+    if values.shape != (rows, GALLERY_SIZE) or values.dtype != np.float32:
+        return False
+    with np.errstate(over="ignore", invalid="ignore"):
+        norm2 = np.einsum("ij,ij->i", values, values)
+    return bool(np.isfinite(norm2).all() and (norm2 > 0).all())
+
+
+def cached_features(path: Path, rows: int) -> np.ndarray | None:
+    try:
+        with path.open("rb") as stream:
+            values = np.lib.format.read_array(stream, allow_pickle=False)
+    except (OSError, ValueError, EOFError):
+        return None
+    return values if valid_features(values, rows) else None
+
+
 def load_gallery(path: str | os.PathLike[str] | None = None) -> np.ndarray:
     root = ensure_weights(path)
     coords = np.loadtxt(

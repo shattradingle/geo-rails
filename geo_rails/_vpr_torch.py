@@ -36,14 +36,25 @@ def load_model(cache: Path) -> torch.nn.Module:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     cfg = MegaConfig.from_file(cache / "config.json")
-    model = module.MegaLoc(
-        feat_dim=cfg.feat_dim, num_clusters=cfg.num_clusters,
-        cluster_dim=cfg.cluster_dim, token_dim=cfg.token_dim, mlp_dim=cfg.mlp_dim,
-    )
+    # Hybrid retrieval can evict MegaLoc between queries. Build just the
+    # shapes, then bind the CPU checkpoint directly instead of allocating
+    # and randomly initializing another complete set of parameters.
+    with torch.device("meta"):
+        model = module.MegaLoc(
+            feat_dim=cfg.feat_dim, num_clusters=cfg.num_clusters,
+            cluster_dim=cfg.cluster_dim, token_dim=cfg.token_dim, mlp_dim=cfg.mlp_dim,
+        )
     state = load_file(str(cache / "model.safetensors"), device="cpu")
-    missing, unexpected = model.load_state_dict(state, strict=False)
+    # assign=True preserves the file dtype. Match the old copy-based loader
+    # for lower precision checkpoints and integer buffers.
+    for key, target in model.state_dict().items():
+        if key in state:
+            state[key] = state[key].to(dtype=target.dtype)
+    missing, unexpected = model.load_state_dict(state, strict=False, assign=True)
     if missing or unexpected:
         raise VprError(f"MegaLoc weights mismatch: missing={missing[:3]} extra={unexpected[:3]}")
+    if any(buf.is_meta for buf in model.buffers()):
+        raise VprError("MegaLoc has uninitialized buffers outside its checkpoint")
     return model.eval().requires_grad_(False)
 
 
