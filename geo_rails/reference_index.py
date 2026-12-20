@@ -9,12 +9,13 @@ import math
 import os
 import sqlite3
 from contextlib import closing
-from itertools import batched
+from itertools import batched, chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from . import geoclip
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._img_dup import detect_same_image
 from .embed_vpr import embed_vpr
@@ -97,16 +98,30 @@ def build(manifest: Path, dest: Path) -> int:
     return count
 
 
-def _rank(index: Path, vector: np.ndarray):
+def _rank(index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid: bool):
+    """Preserve strong visual matches, then use location compatibility for recall."""
+    rows = []
     scores = []
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
-        for rows in batched(db.execute("SELECT rowid,vector FROM megaloc_v1 ORDER BY rowid"), 256):
-            matrix = np.stack([np.frombuffer(row[1], dtype="<f4") for row in rows])
-            scores.extend((float(score), row[0]) for score, row in zip(matrix @ vector, rows, strict=True))
-        for score, key in sorted(scores, key=lambda item: -item[0]):
-            yield score, db.execute(
-                "SELECT path,lat,lon,source,digest FROM megaloc_v1 WHERE rowid=?", (key,)
-            ).fetchone()
+        cursor = db.execute("SELECT path,lat,lon,source,digest,vector FROM megaloc_v1 ORDER BY rowid")
+        for batch in batched(cursor, 256):
+            matrix = np.stack([np.frombuffer(row[-1], dtype="<f4") for row in batch])
+            scores.extend((matrix @ vector).tolist())
+            rows.extend(row[:-1] for row in batch)
+    if not np.isfinite(scores).all():
+        raise ValueError("invalid reference descriptor")
+    if hybrid:
+        geo = geoclip.score_coords(query, [(r[1], r[2]) for r in rows], timeout=15)
+        if geo is None:
+            raise RuntimeError("GeoCLIP reference scoring unavailable")
+        if len(geo) != len(rows) or any(not -1 <= g <= 1 for g in geo):
+            raise ValueError("invalid reference location scores")
+        # For weak visual hits, favor geography over appearance. Neither is proof.
+        def key(i):
+            return (0, -scores[i]) if scores[i] >= threshold else (1, -geo[i] - 0.25 * scores[i])
+        return [(scores[i], geo[i], rows[i]) for i in sorted(range(len(rows)), key=key)]
+    return [(scores[i], None, rows[i]) for i in sorted(range(len(rows)), key=lambda i: -scores[i])
+            if scores[i] >= threshold]
 
 
 def search(
@@ -123,52 +138,82 @@ def search(
 
 def _filtered_hits(
     index_path: Path, query_path: Path, vector: np.ndarray, limit: int, threshold: float,
+    *, hybrid: bool = False,
 ) -> list[tuple[float, dict]]:
-    """Keep raw scores for threshold comparisons before rounding for display."""
+    """Reserve the first five hybrid slots for distinct areas, then fill locally."""
     if limit < 1:
         raise ValueError("limit must be positive")
-    digest = _digest(query_path)
-    hits = []
     try:
-        with closing(_rank(index_path, vector)) as ranked:
-            for score, (path, lat, lon, source, sha) in ranked:
-                if score < threshold:
-                    break
-                if sha == digest or not Path(path).is_file() or _digest(Path(path)) != sha:
-                    continue
-                if any(distance_m(lat, lon, h["lat"], h["lon"]) < 30 for _, h in hits):
-                    continue
-                if detect_same_image(query_path, path)["same_image_match"]:
-                    continue
-                hit = dict(path=path, lat=lat, lon=lon, source=source, similarity=round(score, 5))
-                hits.append((score, hit))
-                if len(hits) >= limit:
-                    break
+        ranked = _rank(index_path, vector, query_path, threshold, hybrid)
     except sqlite3.Error as exc:
         raise ValueError("unreadable MegaLoc index") from exc
+    digest = _digest(query_path)
+    hits = []
+    candidates = _diversify(ranked, hits) if hybrid else ranked
+    for score, geo, row in candidates:
+        if hit := _checked_hit(query_path, digest, score, geo, row, hits):
+            hits.append((score, hit))
+            if len(hits) == limit:
+                break
     return hits
+
+
+def _diversify(ranked, hits):
+    """Only accepted references suppress their neighbors, never duplicates."""
+    deferred = []
+    remaining = iter(ranked)
+    for item in remaining:
+        if _nearby(item[2], hits, 25_000):
+            deferred.append(item)
+            continue
+        yield item
+        if len(hits) == 5:
+            break
+    yield from chain(deferred, remaining)
+
+
+def _nearby(row, hits, radius):
+    return any(distance_m(row[1], row[2], h["lat"], h["lon"]) < radius for _, h in hits)
+
+
+def _checked_hit(query, digest, score, geo, row, hits):
+    path, lat, lon, source, sha = row
+    if sha == digest or _nearby(row, hits, 30):
+        return None
+    if not Path(path).is_file() or _digest(Path(path)) != sha:
+        return None
+    if detect_same_image(query, path)["same_image_match"]:
+        return None
+    hit = dict(path=path, lat=lat, lon=lon, source=source, similarity=score)
+    if geo is not None:
+        hit["geo_similarity"] = geo
+    return hit
 
 
 def retrieve(ctx: ToolContext) -> dict:
     index = Path(os.environ["GEO_RAILS_REFERENCE_INDEX"]).expanduser()
     threshold = _min_similarity()
-    return {"ok": True, "min_similarity": threshold, "hits": search(index, ctx.query_image, min_similarity=threshold)}
+    hybrid = os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1"
+    vector = _encode([str(ctx.query_image)])[0]
+    hits = _filtered_hits(index, Path(ctx.query_image), vector, 5, threshold, hybrid=hybrid)
+    return {"ok": True, "min_similarity": threshold, "hybrid": hybrid, "hits": [h for _, h in hits]}
 
 
 def register(ctx: ToolContext, result: dict) -> None:
     threshold = _min_similarity(result.get("min_similarity"))
     for hit in result.get("hits", []):
         sim = float(hit.get("similarity", 0.0))
-        if not math.isfinite(sim) or sim < threshold:
+        geo = hit.get("geo_similarity")
+        if not math.isfinite(sim):
+            continue
+        weak = sim < threshold
+        if weak and not (result.get("hybrid") is True and type(geo) in (int, float) and -1 <= geo <= 1):
             continue
         lat, lon = hit["lat"], hit["lon"]
+        label = f"GeoCLIP area prior (geo={geo:.3f}, sim={sim:.2f})" if weak else f"Local visual prior (sim={sim:.2f})"
         cid = upsert_candidate(
-            ctx.board,
-            f"Local visual prior (sim={sim:.2f})",
-            lat,
-            lon,
-            f"turn0 local visual prior sim={sim:.3f}",
-            next_id(ctx.board, "p"),
+            ctx.board, label, lat, lon, f"turn0 {label}", next_id(ctx.board, "p"),
+            probability_share=0.05 if weak else 1.0,
         )
         hit["candidate_id"] = cid
         path = hit.pop("path")

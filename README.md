@@ -103,6 +103,17 @@ Use a new filename for each build. The database stores absolute paths, attributi
 
 Set `GEO_RAILS_WORKER_PYTHON` to the ML interpreter if it differs from the default local worker or active Python. The first ML run can download weights. Local search does not disable configured external investigation tools.
 
+Set `GEO_RAILS_REFERENCE_HYBRID=1` to add GeoCLIP area suggestions during investigation. This requires the local GeoCLIP worker and weights. The first five results prioritize distinct areas at least 25 km apart when available. Below the visual threshold, suggestions carry a low prior and require separate verification. The default remains visual retrieval only.
+
+To inspect retrieval on development images, save the rankings without providing labels, then score them separately from the repository root. Omit `--hybrid` to compare the default visual threshold with unfiltered visual retrieval.
+
+```bash
+python -m scripts.eval_retrieval blind_inputs.jsonl references.db --hybrid --save rankings.json
+python -m scripts.eval_retrieval blind_inputs.jsonl references.db manifest.jsonl --replay rankings.json
+```
+
+Use a new output path per run. Replay checks the input list, query and index digests and resolves coordinates from the index. It cannot authenticate the ranking process. All local results remain **UNVERIFIED**.
+
 ### Config
 
 Set up provider roles in `llm_roles.json` (point `GEO_LLM_ROLES_PATH` to it) and export your keys:

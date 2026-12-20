@@ -16,10 +16,10 @@ from PIL import Image
 from geo_rails import reference_index
 from geo_rails.geo_math import distance_m
 from scripts.eval_blind import load_manifest
-from scripts.run_ablation import load_blind_inputs, resolve_input_image
+from scripts.run_ablation import load_blind_inputs, resolve_input_image, sha256_file
 
 
-def retrieve(inputs: Path, index: Path, threshold: float) -> dict:
+def _paths(inputs: Path) -> dict[str, Path]:
     paths = {}
     for row in load_blind_inputs(inputs):
         path = resolve_input_image(row, inputs.parent).resolve()
@@ -29,10 +29,19 @@ def retrieve(inputs: Path, index: Path, threshold: float) -> dict:
         paths[row.id] = path
     if len(set(paths.values())) != len(paths):
         raise ValueError("repeated blind image path")
+    return paths
+
+
+def retrieve(inputs: Path, index: Path, threshold: float, *, hybrid: bool = False) -> dict:
+    paths = _paths(inputs)
     results = {}
     for batch in batched(paths.items(), 32):
         vectors = reference_index._encode([str(path) for _, path in batch])
         for (key, path), vector in zip(batch, vectors, strict=True):
+            if hybrid:
+                hits = reference_index._filtered_hits(index, path, vector, 20, threshold, hybrid=True)
+                results[key] = {"image": path, "hybrid": [hit for _, hit in hits]}
+                continue
             # A lower cutoff only adds a suffix to the deterministic search.
             hits = reference_index._filtered_hits(index, path, vector, 20, -1.0)
             results[key] = {
@@ -52,7 +61,8 @@ def score(results: dict, index: Path, manifest: Path) -> dict:
     if not points:
         raise ValueError("empty reference index")
     nearest = []
-    distances = {"live": [], "ungated": []}
+    modes = ("hybrid",) if "hybrid" in next(iter(results.values())) else ("live", "ungated")
+    distances = {mode: [] for mode in modes}
     for row in rows:
         result = results[row.id]
         if (manifest.parent / row.image).resolve() != result["image"]:
@@ -76,14 +86,104 @@ def score(results: dict, index: Path, manifest: Path) -> dict:
     }
 
 
+def capture(inputs: Path, index: Path, dest: Path, *, hybrid: bool) -> dict:
+    """Write ranked content digests without opening a label file or exporting paths."""
+    if dest.exists():
+        raise FileExistsError(dest)
+    threshold = reference_index._min_similarity()
+    index_hash, inputs_hash = sha256_file(index), sha256_file(inputs)
+    results = retrieve(inputs, index, threshold, hybrid=hybrid)
+    cases = []
+    for key, result in results.items():
+        hits = result["hybrid" if hybrid else "ungated"]
+        cases.append({
+            "id": key, "image_sha256": sha256_file(result["image"]),
+            "ranked": [{"sha256": sha256_file(Path(hit["path"])), "visual": hit["similarity"],
+                        "geo": hit.get("geo_similarity")} for hit in hits],
+        })
+    if (index_hash, inputs_hash) != (sha256_file(index), sha256_file(inputs)):
+        raise ValueError("retrieval inputs changed during capture")
+    doc = {"status": "UNVERIFIED", "hybrid": hybrid, "min_similarity": threshold,
+           "index_sha256": index_hash, "inputs_sha256": inputs_hash, "cases": cases}
+    encoded = json.dumps(doc, sort_keys=True, allow_nan=False, indent=2)
+    with dest.open("x", encoding="utf-8") as stream:
+        stream.write(encoded + "\n")
+    return {"status": "UNVERIFIED", "cases": len(cases), "capture_sha256": sha256_file(dest)}
+
+
+def _validated_digests(ranked, hybrid, query, refs):
+    for hit in ranked:
+        visual, geo = hit["visual"], hit["geo"]
+        if type(visual) not in (int, float) or not -1.00001 <= visual <= 1.00001:
+            raise ValueError("invalid visual score")
+        if hybrid:
+            if type(geo) not in (int, float) or not -1 <= geo <= 1:
+                raise ValueError("invalid geographic score")
+        elif geo is not None:
+            raise ValueError("unexpected geographic score")
+    digests = [h["sha256"] for h in ranked]
+    if (len(digests) > 20 or len(set(digests)) != len(digests)
+            or query in digests or not refs.keys() >= set(digests)):
+        raise ValueError("invalid reference list")
+    return digests
+
+
+def replay(inputs: Path, index: Path, saved: Path) -> tuple[float, dict]:
+    """Resolve coordinates from the original catalog. Local captures are unauthenticated."""
+    doc = json.loads(saved.read_text(encoding="utf-8"))
+    if doc.get("status") != "UNVERIFIED":
+        raise ValueError("invalid capture status")
+    if doc["index_sha256"] != sha256_file(index) or doc["inputs_sha256"] != sha256_file(inputs):
+        raise ValueError("capture index or inputs mismatch")
+    paths = _paths(inputs)
+    if [case["id"] for case in doc["cases"]] != list(paths):
+        raise ValueError("capture must include each input once in order")
+    if type(doc["hybrid"]) is not bool or type(doc["min_similarity"]) not in (float, int):
+        raise ValueError("invalid retrieval settings")
+    threshold = reference_index._min_similarity(doc["min_similarity"])
+    with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        refs = {sha: dict(lat=lat, lon=lon) for sha, lat, lon in
+                db.execute("SELECT digest,lat,lon FROM megaloc_v1")}
+    results = {}
+    for case in doc["cases"]:
+        key, ranked = case["id"], case["ranked"]
+        query = sha256_file(paths[key])
+        if query != case["image_sha256"]:
+            raise ValueError("capture query mismatch")
+        digests = _validated_digests(ranked, doc["hybrid"], query, refs)
+        hits = [refs[d] for d in digests]
+        if doc["hybrid"]:
+            results[key] = {"image": paths[key], "hybrid": hits}
+        else:
+            live = [refs[h["sha256"]] for h in ranked if h["visual"] >= threshold]
+            results[key] = {"image": paths[key], "live": live, "ungated": hits}
+    return threshold, results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
     parser.add_argument("index", type=Path)
-    parser.add_argument("manifest", type=Path)
+    parser.add_argument("manifest", type=Path, nargs="?")
+    parser.add_argument("--hybrid", action="store_true", help="Use GeoCLIP area priors and geographic diversity")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--save", type=Path, help="Save rankings only, without labels")
+    mode.add_argument("--replay", type=Path, help="Score saved rankings without loading models")
     args = parser.parse_args()
-    threshold = reference_index._min_similarity()
-    results = retrieve(args.inputs, args.index, threshold)
+    if args.save:
+        if args.manifest:
+            parser.error("omit the manifest when capturing blind rankings")
+        print(json.dumps(capture(args.inputs, args.index, args.save, hybrid=args.hybrid)))
+        return
+    if not args.manifest:
+        parser.error("scoring requires a manifest")
+    if args.replay:
+        if args.hybrid:
+            parser.error("replay uses the captured ranking mode")
+        threshold, results = replay(args.inputs, args.index, args.replay)
+    else:
+        threshold = reference_index._min_similarity()
+        results = retrieve(args.inputs, args.index, threshold, hybrid=args.hybrid)
     summary = score(results, args.index, args.manifest)
     print(json.dumps({"live_min_similarity": threshold, **summary}, indent=2))
 

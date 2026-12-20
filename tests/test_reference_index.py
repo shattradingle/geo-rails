@@ -73,3 +73,51 @@ def test_invalid_catalog_never_published(tmp_path):
     with pytest.raises(ValueError, match="coordinates"):
         index.build(catalog, db)
     assert not db.exists()
+
+
+def test_hybrid_rank_filters_before_diversifying_and_registers_as_prior(tmp_path, monkeypatch):
+    from geo_rails._detective_prompt import _rail_lines
+
+    query = tmp_path / "0.png"
+    coords = [0, 1, 1.01, 2, 3, 4, 5, 6, 7]
+    catalog = tmp_path / "catalog"
+    db = tmp_path / "db"
+    rows = []
+    for i, lat in enumerate(coords):
+        path = tmp_path / f"{i}.png"
+        Image.new("RGB", (8, 8), (i, 0, 0)).save(path)
+        rows.append(json.dumps(dict(image=path.name, lat=lat, lon=0, source="synthetic")))
+    catalog.write_text("\n".join(rows))
+    monkeypatch.setattr(index, "_encode", lambda paths: np.array([
+        [1, 0] if index.Path(p).stem in {"0", "7"} else [0, 1] for p in paths
+    ], dtype="<f4"))
+    index.build(catalog, db)
+    (tmp_path / "8.png").write_bytes(b"changed")
+    monkeypatch.setattr(index, "detect_same_image", lambda q, p: {
+        "same_image_match": index.Path(p).stem == "3"
+    })
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_INDEX", str(db))
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_HYBRID", "1")
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.25")
+    ctx = ToolContext(query, tmp_path, Board(tmp_path / "b.json"))
+
+    def geo(path, points, timeout):
+        assert path == query
+        assert points == [(lat, 0) for lat in coords]
+        return [1, 0.9, 0.85, 0.8, 0.7, 0.6, 0.5, -1, 1]
+
+    monkeypatch.setattr(index.geoclip, "score_coords", geo)
+    result = index.retrieve(ctx)
+    assert [h["lat"] for h in result["hits"]] == [6, 1, 3, 4, 5]
+    raw = index._filtered_hits(db, query, index._encode([query])[0], 20, 0.25, hybrid=True)
+    assert [h for _, h in raw[:5]] == result["hits"]
+    assert [h["lat"] for _, h in raw[5:]] == [1.01]
+    index.register(ctx, result)
+    assert ctx.board.candidates["p01"].probability_share == 1
+    assert ctx.board.candidates["p02"].probability_share == 0.05
+    assert enforce_proof_gate(ctx.board, [], "p02", "CONFIRMED")["tier"] == "ABSTAIN"
+    assert "GeoCLIP area prior" in _rail_lines({"retrieval": result})[1]
+    for invalid in ([], [float("nan")] * len(rows), [1.5] * len(rows), None):
+        monkeypatch.setattr(index.geoclip, "score_coords", lambda *a, out=invalid, **kw: out)
+        with pytest.raises((ValueError, RuntimeError)):
+            index.retrieve(ctx)

@@ -226,7 +226,8 @@ def next_id(board: Board, prefix: str = "h") -> str:
 
 def upsert_candidate(board: Board, label: str, lat: float, lon: float,
                      evidence: str, cand_id: str = "",
-                     error_radius_m: float | None = None) -> str:
+                     error_radius_m: float | None = None, *,
+                     probability_share: float = 1.0) -> str:
     """Reuse a coordinate within 15 m instead of flooding the board."""
     with board.lock:
         for cand in board.candidates.values():
@@ -239,7 +240,7 @@ def upsert_candidate(board: Board, label: str, lat: float, lon: float,
                     board.save()
                 return cand.id
         cid = cand_id or next_id(board)
-        board.add_candidate(cid, label, lat, lon, probability_share=1.0,
+        board.add_candidate(cid, label, lat, lon, probability_share=probability_share,
                             covers=label, error_radius_m=error_radius_m)
         if evidence:
             board.record_evidence(cid, "agent", 1.0, evidence, evidence)
