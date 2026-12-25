@@ -121,3 +121,60 @@ def test_match_lightglue_reports_worker_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(match_lg.subprocess, "run", failed)
     with pytest.raises(match_lg.LightGlueError, match="rc=3"):
         match_lg.match_lightglue(target, [target], python_exe=Path(__file__))
+
+
+def test_match_lightglue_uses_warm_daemon_and_falls_back_on_bad_reply(tmp_path, monkeypatch):
+    from geo_rails import _aidet_client
+
+    target = tmp_path / "t.png"
+    cand = tmp_path / "a.png"
+    target.write_bytes(b"x")
+    cand.write_bytes(b"y")
+    seen_daemon = {}
+
+    def fake_daemon(op, payload, timeout=120.0):
+        seen_daemon["op"] = op
+        seen_daemon["payload"] = payload
+        return {"results": [{"path": str(cand), "matches": 20, "inliers": 15, "error": None}]}
+
+    monkeypatch.setattr(_aidet_client, "call_aidet", fake_daemon)
+    monkeypatch.setattr(match_lg.subprocess, "run", lambda *_a, **_k: pytest.fail("should use daemon"))
+    hits = match_lg.match_lightglue(target, [cand], dense_fallback=False)
+    assert seen_daemon["op"] == "lightglue"
+    assert [h.inliers for h in hits] == [15]
+
+    monkeypatch.setattr(_aidet_client, "call_aidet", lambda *_a, **_k: {"results": [{"bad": 1}]})
+    monkeypatch.setattr(
+        match_lg.subprocess,
+        "run",
+        lambda cmd, **_k: subprocess.CompletedProcess(
+            cmd, 0, json.dumps({"results": [{"path": str(cand), "matches": 8, "inliers": 5, "error": None}]}), ""
+        ),
+    )
+    fallback_hits = match_lg.match_lightglue(target, [cand], dense_fallback=False)
+    assert [h.inliers for h in fallback_hits] == [5]
+
+    other = tmp_path / "b.png"
+    other.write_bytes(b"z")
+    monkeypatch.setattr(
+        _aidet_client,
+        "call_aidet",
+        lambda *_a, **_k: {"results": [{"path": str(cand), "matches": 20, "inliers": 15, "error": None}]},
+    )
+    monkeypatch.setattr(
+        match_lg.subprocess,
+        "run",
+        lambda cmd, **_k: subprocess.CompletedProcess(
+            cmd,
+            0,
+            json.dumps({
+                "results": [
+                    {"path": str(cand), "matches": 8, "inliers": 5, "error": None},
+                    {"path": str(other), "matches": 6, "inliers": 3, "error": None},
+                ]
+            }),
+            "",
+        ),
+    )
+    partial_fallback = match_lg.match_lightglue(target, [cand, other], dense_fallback=False)
+    assert [(h.path, h.inliers) for h in partial_fallback] == [(str(cand), 5), (str(other), 3)]

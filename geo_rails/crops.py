@@ -127,6 +127,60 @@ def person_confidence(session: ort.InferenceSession, img: np.ndarray) -> float:
     return float(person_scores.max()) if person_scores.size else 0.0
 
 
+def available_background_panels(
+    box: BBox, w: int, h: int, margin: int = 8, min_side: int = 40
+) -> dict[str, BBox]:
+    """Return all usable person-free panels around ``box`` (left/right/top/bottom)."""
+    raw = {
+        "left": BBox(0, 0, max(0, box.x0 - margin), h).clamped(w, h),
+        "right": BBox(min(w, box.x1 + margin), 0, w, h).clamped(w, h),
+        "top": BBox(0, 0, w, max(0, box.y0 - margin)).clamped(w, h),
+        "bottom": BBox(0, min(h, box.y1 + margin), w, h).clamped(w, h),
+    }
+    usable = {
+        side: rect
+        for side, rect in raw.items()
+        if rect.width >= min_side and rect.height >= min_side
+    }
+    if not usable:
+        raise ValueError(
+            "person leaves no usable background panels: "
+            + "/".join(f"{k}={r.width}x{r.height}" for k, r in raw.items())
+        )
+    return usable
+
+
+def _trim_inward(side: str, rect: BBox, frac: float = 0.15) -> BBox:
+    """Trim the edge adjacent to the person inward so leaked pixels drop out."""
+    if side == "left":
+        return BBox(rect.x0, rect.y0, rect.x1 - max(4, round(rect.width * frac)), rect.y1)
+    if side == "right":
+        return BBox(rect.x0 + max(4, round(rect.width * frac)), rect.y0, rect.x1, rect.y1)
+    if side == "top":
+        return BBox(rect.x0, rect.y0, rect.x1, rect.y1 - max(4, round(rect.height * frac)))
+    return BBox(rect.x0, rect.y0 + max(4, round(rect.height * frac)), rect.x1, rect.y1)
+
+
+def _verify_person_free_panel(
+    session: ort.InferenceSession,
+    img: np.ndarray,
+    side: str,
+    rect: BBox,
+    conf_floor: float,
+    min_side: int = 40,
+) -> tuple[BBox, float] | None:
+    """Ensure a background panel contains no person; trim inward up to 3x if needed."""
+    cur = rect
+    for _ in range(4):
+        if cur.width < min_side or cur.height < min_side:
+            return None
+        conf = person_confidence(session, crop(img, cur))
+        if conf < conf_floor:
+            return cur, conf
+        cur = _trim_inward(side, cur)
+    return None
+
+
 def background_regions(box: BBox, w: int, h: int, margin: int = 8) -> tuple[BBox, BBox]:
     left = BBox(0, 0, max(0, box.x0 - margin), h)
     right = BBox(min(w, box.x1 + margin), 0, w, h)
@@ -205,35 +259,39 @@ def render(
     img = load_image(src)
     h, w = img.shape[:2]
     session = ort.InferenceSession(str(onnx), providers=["CPUExecutionProvider"])
-    # YOLO11n on this dark frame expands a true centre person to ~7-99% width.
-    # A pose-derived/visual core box is supplied by the caller; the panel check
-    # below still proves the crops contain no person above conf_floor.
     box = (
         bbox_from_frac(person_frac, w, h)
         if person_frac
         else detect_person(session, img)
     )
-    left, right = background_regions(box, w, h)
-    panel_conf = max(
-        person_confidence(session, crop(img, left)),
-        person_confidence(session, crop(img, right)),
-    )
-    if panel_conf >= conf_floor:
+    candidates = available_background_panels(box, w, h)
+    clean_panels: dict[str, tuple[BBox, float]] = {}
+    for side, rect in candidates.items():
+        verified = _verify_person_free_panel(session, img, side, rect, conf_floor)
+        if verified is not None:
+            clean_panels[side] = verified
+    if not clean_panels:
         raise DetectionError(
-            f"background panel contains a person (conf={panel_conf:.3f})"
+            f"all background panels contain a person above conf_floor={conf_floor:.2f}"
         )
+    panel_conf = max(conf for _, conf in clean_panels.values())
+    best_side = max(
+        clean_panels,
+        key=lambda s: clean_panels[s][0].width * clean_panels[s][0].height,
+    )
     masked = mask_person(img, box)
-    paths = {
-        "left": outdir / "mariah_bg_left.png",
-        "right": outdir / "mariah_bg_right.png",
-        "masked": outdir / "mariah_masked.png",
-    }
-    save_png(paths["left"], upscale(enhance(crop(img, left))))
-    save_png(paths["right"], upscale(enhance(crop(img, right))))
+    paths: dict[str, Path] = {}
+    for side, (rect, _) in clean_panels.items():
+        p = outdir / f"mariah_bg_{side}.png"
+        save_png(p, upscale(enhance(crop(img, rect))))
+        paths[side] = p
+    paths["masked"] = outdir / "mariah_masked.png"
     save_png(paths["masked"], upscale(enhance(masked)))
-    return {
+    paths["best"] = paths[best_side]
+    out: dict[str, object] = {
         "source_shape": [h, w],
         "panel_person_conf": round(panel_conf, 3),
+        "best_panel": best_side,
         "mask_method": "telea_inpaint",
         "person_bbox": [box.x0, box.y0, box.x1, box.y1],
         "person_frac": [
@@ -242,11 +300,19 @@ def render(
             round(box.x1 / w, 3),
             round(box.y1 / h, 3),
         ],
-        "left_crop": [left.x0, left.y0, left.x1, left.y1],
-        "right_crop": [right.x0, right.y0, right.x1, right.y1],
+        "panels": {
+            side: [r.x0, r.y0, r.x1, r.y1] for side, (r, _) in clean_panels.items()
+        },
         "outputs": {k: str(v) for k, v in paths.items()},
         "sizes": {k: list(cv2.imread(str(v)).shape) for k, v in paths.items()},
     }
+    if "left" in clean_panels:
+        r = clean_panels["left"][0]
+        out["left_crop"] = [r.x0, r.y0, r.x1, r.y1]
+    if "right" in clean_panels:
+        r = clean_panels["right"][0]
+        out["right_crop"] = [r.x0, r.y0, r.x1, r.y1]
+    return out
 
 
 if __name__ == "__main__":

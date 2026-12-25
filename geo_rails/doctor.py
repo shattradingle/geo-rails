@@ -92,6 +92,14 @@ def _collect_issues(
     return errors, warnings
 
 
+def _env_present() -> dict[str, bool]:
+    present = {key: bool(os.environ.get(key, "").strip()) for key in _ENV_KEYS}
+    if not present["MAPILLARY_TOKEN"]:
+        from . import mapillary
+        present["MAPILLARY_TOKEN"] = bool(mapillary.resolve_token())
+    return present
+
+
 def run_doctor(
     *,
     check_network: bool = False,
@@ -106,7 +114,7 @@ def run_doctor(
     opt_pkgs = {name: _has_module(name) for name in _OPTIONAL_PKGS}
     assets = {rel: (pkg_root / rel).is_file() for rel in _BUNDLED_FILES}
     cache_ok, cache_detail = _check_cache_dir(cache_dir or (Path.home() / ".cache" / "geo_rails"))
-    env_present = {key: bool((os.environ.get(key) or "").strip()) for key in _ENV_KEYS}
+    env_present = _env_present()
     errors, warnings = _collect_issues(
         py_ok, req_pkgs, opt_pkgs, assets, cache_ok, cache_detail, env_present
     )

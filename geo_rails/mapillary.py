@@ -31,6 +31,7 @@ from .geo_math import distance_m
 
 IMAGES_URL = "https://graph.mapillary.com/images"
 FEATURES_URL = "https://graph.mapillary.com/map_features"
+TOKEN_FILE = Path.home() / ".config/geo_rails/mapillary.token"
 MAX_TILE_DEG = 0.009
 IMAGE_FIELDS = (
     "id,geometry,computed_geometry,compass_angle,computed_compass_angle,"
@@ -60,7 +61,15 @@ class MapillaryPhoto:
 
 def resolve_token(explicit: str | None = None) -> str | None:
     token = (explicit or os.environ.get("MAPILLARY_TOKEN") or "").strip()
-    return token or None
+    if token:
+        return token
+    try:
+        if TOKEN_FILE.is_file():
+            val = TOKEN_FILE.read_text(encoding="utf-8").strip()
+            return val or None
+    except OSError:
+        return None
+    return None
 
 
 def bbox_from_radius(

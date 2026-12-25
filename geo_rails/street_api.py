@@ -319,7 +319,7 @@ def _dispatch_source(source: str, http: requests.Session, lat: float, lon: float
     return [asdict(view) for view in views]
 
 _VALID_SOURCES = frozenset({"gsv", "panoramax", "kartaview", "mapillary", "lookaround", "geograph", "commons", "streetside", "yandex", "mapy", "kakao", "naver", "baidu", "ja"})
-def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
+def fetch_street_views(lat: float, lon: float, out_dir: str | os.PathLike[str], headings: tuple[float, ...] = (0, 90, 180, 270), sources: tuple[str, ...] = ("gsv", "panoramax", "mapillary", "kartaview"), radius_m: float = 60, session: requests.Session | None = None, *, pitch: float = 0.0, fov: float = 90.0) -> list[dict[str, Any]]:
     """Try sources in order and return the first one that yields usable views."""
     _validate(lat, lon, radius_m)
     if not (math.isfinite(pitch) and -90.0 <= pitch <= 90.0):

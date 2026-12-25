@@ -73,3 +73,40 @@ def test_save_png_atomic(tmp_path):
 def test_load_image_missing_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         crops.load_image(tmp_path / "nope.jpg")
+
+
+def test_available_background_panels_handles_offcenter_person():
+    # Person flush against the right edge (0px right margin), leaving left and top background.
+    panels = crops.available_background_panels(
+        crops.BBox(250, 140, 600, 780), 600, 786, margin=8
+    )
+    assert "left" in panels and "top" in panels
+    assert "right" not in panels
+    assert panels["left"].x1 <= 242 and panels["top"].y1 <= 132
+
+
+def test_available_background_panels_rejects_fullframe_person():
+    with pytest.raises(ValueError, match="no usable background panels"):
+        crops.available_background_panels(crops.BBox(10, 10, 90, 90), 100, 100)
+
+
+def test_render_offcenter_selfie_writes_clean_best_panel(tmp_path, monkeypatch):
+    src = tmp_path / "selfie.png"
+    img = np.full((400, 300, 3), (40, 60, 80), dtype=np.uint8)
+    img[120:400, 130:300] = (0, 0, 255)  # off-center person flush right & bottom
+    crops.save_png(src, img)
+
+    monkeypatch.setattr(crops.ort, "InferenceSession", lambda *_a, **_k: object())
+    monkeypatch.setattr(crops, "detect_person", lambda _s, _im: crops.BBox(130, 120, 300, 400))
+    # Simulate a small sliver of person on the inner right edge of the left panel until trimmed.
+    def fake_conf(_s, tile):
+        return 0.65 if np.any(np.all(tile == (0, 0, 255), axis=2)) else 0.02
+
+    monkeypatch.setattr(crops, "person_confidence", fake_conf)
+    out = crops.render(src, tmp_path / "out", tmp_path / "dummy.onnx")
+    assert "left" in out["outputs"] and "top" in out["outputs"]
+    assert "right" not in out["outputs"]
+    assert out["best_panel"] in ("left", "top")
+    assert out["outputs"]["best"] == out["outputs"][out["best_panel"]]
+    assert out["panel_person_conf"] < 0.25
+

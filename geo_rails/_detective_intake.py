@@ -296,16 +296,16 @@ def run_turn0_intake(
     # (never let caption strips alone chop away half of a street photo like u06).
     use_pure = bool(pure_crops and person_box is not None and _crop_covers_enough(pure_crops[0], ctx.query_image))
     prior_ctx = replace(ctx, query_image=pure_crops[0]) if use_pure else ctx
+    use_retrieval = bool(
+        os.getenv("GEO_RAILS_REFERENCE_INDEX")
+        and (ctx.allowed_tools is None or "match" in ctx.allowed_tools)
+    )
     jobs = {
         "cues": _cues_worker,
         "plonk": _plonk_worker,
         "geoclip": _geoclip_worker,
         "meta": _meta_worker,
     }
-    if os.getenv("GEO_RAILS_REFERENCE_INDEX") and (
-        ctx.allowed_tools is None or "match" in ctx.allowed_tools
-    ):
-        jobs["retrieval"] = reference_index.retrieve
     order = ("ocr", *jobs)
     allow_rev = bool(auto_reverse and ctx.auto_reverse)
     reverse_result: dict[str, Any] = (
@@ -316,7 +316,7 @@ def run_turn0_intake(
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         futures: dict[str, Any] = {
             "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
-            **{name: pool.submit(_guard, name, jobs[name], ctx if name == "retrieval" else prior_ctx) for name in jobs},
+            **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
         }
         ocr = futures["ocr"].result()
         rev_future = (
@@ -325,6 +325,14 @@ def run_turn0_intake(
         )
         results = {name: (ocr if name == "ocr" else futures[name].result())
                    for name in order}
+        if use_retrieval:
+            plonk_res = results["plonk"]
+            spots = (plonk_res.get("hotspots") or None) if isinstance(plonk_res, dict) and plonk_res.get("ok") else None
+            results["retrieval"] = _guard(
+                "retrieval",
+                lambda c: reference_index.retrieve(c, plonk_hotspots=spots),
+                ctx,
+            )
         if rev_future is not None:
             reverse_result = rev_future.result()
     register_consensus_priors(

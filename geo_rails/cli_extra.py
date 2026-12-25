@@ -63,7 +63,10 @@ def cmd_sat(args: argparse.Namespace) -> int:
 def cmd_reverse(args: argparse.Namespace) -> int:
     engines = tuple(ENGINES) if args.engine == "all" else (args.engine,)
     payload = reverse.search_all(
-        args.image, args.out_dir, engines=engines, timeout=args.timeout
+        args.image,
+        args.out_dir,
+        engines=engines,
+        timeout=args.timeout,
     )
     print(json.dumps(payload, indent=2))
     return 0 if any(item["status"] == "ok" for item in payload) else 1
@@ -80,9 +83,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     sat.add_argument("--timeout", type=float, default=20.0)
     sat.set_defaults(func=cmd_sat)
 
-    rev = sub.add_parser("reverse", help="Bing/Yandex reverse visual search")
+    rev = sub.add_parser("reverse", help="Yandex/Bing/Lens reverse visual search")
     rev.add_argument("image")
-    rev.add_argument("--engine", choices=["bing", "yandex", "all"], default="all")
+    rev.add_argument("--engine", choices=["bing", "yandex", "lens", "all"], default="all")
     rev.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/reverse"))
     rev.add_argument("--timeout", type=float, default=90.0)
     rev.set_defaults(func=cmd_reverse)

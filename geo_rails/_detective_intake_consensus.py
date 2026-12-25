@@ -14,7 +14,9 @@ from .board import Board
 CLUSTER_SCALE_KM = 250.0
 DEDUPE_M = 25_000.0
 MAX_PRIORS = 10
-SOURCE_WEIGHT = {"plonk": 1.25, "geoclip": 1.0}
+# PLONK raw top-1 probabilities are ~2x sharper than GeoCLIP (p50 ~0.6 vs ~0.2-0.3).
+# Downweighting PLONK balances effective voting power across both splits.
+SOURCE_WEIGHT = {"plonk": 0.5, "geoclip": 1.5}
 
 
 @dataclass(frozen=True)

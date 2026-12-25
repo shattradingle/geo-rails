@@ -237,3 +237,41 @@ def test_street_prior_shuffles_only_weak_hits_and_rejects_bad_assets(tmp_path, m
     monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *a, **kw: (0.8, 0.8))
     with pytest.raises(ValueError, match="mass"):
         places.rerank(query, ranked, 0.25, wheel, eligible=lambda *_: True)
+
+
+def test_hybrid_plonk_fusion_promotes_nearby_weak_hit_and_keeps_strong_visual(tmp_path, monkeypatch):
+    query = tmp_path / "q.png"
+    Image.new("RGB", (8, 8), (0, 0, 0)).save(query)
+    coords = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)]
+    catalog = tmp_path / "catalog.jsonl"
+    db = tmp_path / "plonk.db"
+    rows = []
+    for i, (lat, lon) in enumerate(coords):
+        path = tmp_path / f"r{i}.png"
+        Image.new("RGB", (8, 8), (i + 1, 0, 0)).save(path)
+        rows.append(json.dumps({"image": path.name, "lat": lat, "lon": lon, "source": "synthetic"}))
+    catalog.write_text("\n".join(rows))
+    # r2 has strong visual match (>=0.25); r0 and r1 are weak, with r0 slightly higher GeoCLIP.
+    monkeypatch.setattr(index, "_encode", lambda paths: np.array([
+        [1.0, 0.0] if index.Path(p).stem in {"q", "r2"} else [0.0, 1.0] for p in paths
+    ], dtype="<f4"))
+    index.build(catalog, db)
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_INDEX", str(db))
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_HYBRID", "1")
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_MIN_SIM", "0.25")
+    monkeypatch.setattr(index.geoclip, "score_coords", lambda *_a, **_k: [0.35, 0.30, -0.50])
+    ctx = ToolContext(query, tmp_path, Board(tmp_path / "b.json"))
+
+    # PLONK hotspot right on r1 (10.0, 0.0) lifts r1 above r0, while strong visual r2 stays #1.
+    res = index.retrieve(ctx, plonk_hotspots=[
+        {"lat": 10.0, "lon": 0.0, "probability": 0.8},
+        {"lat": float("nan"), "lon": 0.0, "probability": 1.0},
+    ])
+    assert res["plonk_fused"] is True
+    assert [h["lat"] for h in res["hits"]] == [20.0, 10.0, 0.0]
+
+    bad_only = index.retrieve(ctx, plonk_hotspots=[
+        {"lat": float("nan"), "lon": 0.0, "probability": 1.0},
+        {"lat": 10.0, "lon": 0.0, "probability": 0.0},
+    ])
+    assert bad_only["plonk_fused"] is False

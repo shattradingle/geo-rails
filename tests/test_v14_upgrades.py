@@ -342,6 +342,16 @@ def test_consensus_priors_and_board_state_sort(tmp_path: Path) -> None:
     assert any(row["id"] == "h01" for row in state["active"][:3])
 
 
+def test_consensus_balances_plonk_overconfidence(tmp_path: Path) -> None:
+    from geo_rails._detective_intake_consensus import rank_consensus_spots
+
+    plonk_res = {"ok": True, "hotspots": [{"lat": 48.85, "lon": 2.35, "probability": 0.60}]}
+    geoclip_res = {"ok": True, "hotspots": [{"lat": 35.68, "lon": 139.69, "probability": 0.30}]}
+    ranked = rank_consensus_spots(plonk_res, geoclip_res)
+    assert ranked[0].source == "geoclip"
+    assert ranked[0].score > ranked[1].score
+
+
 def test_run_prior_reuses_turn0_and_never_overwrites_prob(tmp_path: Path, monkeypatch) -> None:
     from PIL import Image
 

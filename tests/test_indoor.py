@@ -132,3 +132,36 @@ def test_cli_indoor_roundtrip(tmp_path: Path, capsys) -> None:
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["roomprint"]["scene_label"] == "Room A"
+
+
+def test_indoor_drops_ethnicity_and_patron_appearance_country_hints() -> None:
+    assert "ethnicity" in indoor.INDOOR_PROMPT.lower()
+    raw = {
+        "scene_type": "cafe",
+        "country_hints": [
+            {
+                "clue": "patron appearance and venue styling",
+                "country": "China or South Korea (East Asia)",
+                "evidence": "East Asian patron with makeup/hair styling typical of East Asian beauty trends; backlit bottle wall; no legible text in frame",
+                "confidence": "low",
+            },
+            {
+                "clue": "Type G rectangular wall socket",
+                "country": "GB",
+                "evidence": "3-pin switched British outlet visible near skirting board",
+                "confidence": "high",
+            },
+            {
+                "clue": "ethnic grocery storefront signage",
+                "country": "GB",
+                "evidence": "bilingual shop fascia above roller shutter",
+                "confidence": "medium",
+            },
+        ],
+    }
+    report = indoor.parse_indoor_payload(raw, [])
+    assert [h["clue"] for h in report.country_hints] == [
+        "Type G rectangular wall socket",
+        "ethnic grocery storefront signage",
+    ]
+

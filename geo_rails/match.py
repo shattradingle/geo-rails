@@ -26,6 +26,7 @@ DEFAULT_MODEL = "dinov2"
 GEOMETRY_WEIGHT = 0.45
 SEMANTIC_WEIGHT = 0.55
 INLIER_SATURATION = 250.0
+DENSE_RESCUE_MIN_SIM = 0.25
 
 
 def inlier_score(inliers: int) -> float:
@@ -196,8 +197,46 @@ def _run_worker(paths: list[Path], model: str, *, offline: bool, timeout: float,
     return _parse_vectors(proc.stdout)
 
 
+def _call_daemon_embed(
+    paths: list[Path], backend: str, timeout: float
+) -> tuple[dict[str, np.ndarray], str] | None:
+    if backend != "dinov2":
+        return None
+    from . import _aidet_client
+
+    daemon_res = _aidet_client.call_aidet(
+        "vpr",
+        {"images": [str(p) for p in paths], "backend": backend},
+        timeout=timeout,
+    )
+    if not isinstance(daemon_res, dict):
+        return None
+    raw_vectors = daemon_res.get("vectors")
+    if not isinstance(raw_vectors, dict) or not raw_vectors:
+        return None
+    try:
+        vectors: dict[str, np.ndarray] = {}
+        width: int | None = None
+        for path, values in raw_vectors.items():
+            vec = _worker_vector(path, values)
+            if width is None:
+                width = vec.size
+            elif vec.size != width:
+                return None
+            vectors[str(path)] = vec
+    except MatchError:
+        return None
+    if not all(str(p) in vectors for p in paths):
+        return None
+    return vectors, str(daemon_res.get("backend") or backend)
+
+
 def embed_images(paths: list[Path], *, backend: str = DEFAULT_MODEL, timeout: float = 300.0, python_exe: Path | None = None, allow_fallback: bool = True) -> tuple[dict[str, np.ndarray], str]:
-    """DINOv2 first; if offline, the cached StreetCLIP vision tower is the fallback."""
+    """DINOv2 first (warm daemon when available); StreetCLIP vision tower fallback."""
+    if python_exe is None:
+        warm = _call_daemon_embed(paths, backend, timeout)
+        if warm is not None:
+            return warm
     exe = python_exe or AIDET_PYTHON
     try:
         return _run_worker(paths, backend, offline=False, timeout=timeout, python_exe=exe)
@@ -210,7 +249,7 @@ def embed_images(paths: list[Path], *, backend: str = DEFAULT_MODEL, timeout: fl
             raise MatchError(f"dinov2 failed ({first_error}); streetclip fallback failed ({second_error})") from second_error
 
 
-def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.ndarray], detector: cv2.Feature2D, matcher: str, timeout: float, python_exe: Path | None) -> dict[str, tuple[int, int, str, str | None]]:
+def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.ndarray], detector: cv2.Feature2D, matcher: str, timeout: float, python_exe: Path | None, dense_fallback: bool = True) -> dict[str, tuple[int, int, str, str | None]]:
     """Prefer one batched LightGlue run; any failure falls back per candidate."""
     if matcher not in {"opencv", "lightglue", "auto"}:
         raise ValueError(f"unknown matcher: {matcher}")
@@ -219,7 +258,8 @@ def _geometry_scores(target: Path, target_gray: np.ndarray, grays: dict[str, np.
     if matcher != "opencv":
         try:
             hits = match_lg.match_lightglue(
-                str(target), list(grays), timeout=timeout, python_exe=python_exe
+                str(target), list(grays), timeout=timeout,
+                python_exe=python_exe, dense_fallback=dense_fallback,
             )
         except (match_lg.LightGlueError, FileNotFoundError) as exc:
             hits = []
@@ -306,8 +346,10 @@ def rank_candidates(
         target_flip_vector=vectors.pop(f"{target}{_vpr_query.FLIP_KEY}", None),
     )
     top_grays = {k: v for k, v in grays.items() if k in geo_keep}
+    max_sim = max((sims.get(k, 0.0) for k in top_grays), default=0.0)
     scores = _geometry_scores(
-        target, target_gray, top_grays, detector, matcher, timeout, python_exe
+        target, target_gray, top_grays, detector, matcher, timeout, python_exe,
+        max_sim >= DENSE_RESCUE_MIN_SIM,
     )
     matches: list[CandidateMatch] = []
     for path in usable:

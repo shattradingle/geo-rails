@@ -36,8 +36,8 @@ def regional_sources(lat: float, lon: float) -> tuple[str, ...]:
     if (35.8 <= lat <= 42.2 and 26.0 <= lon <= 45.0) or (41.0 <= lat <= 75.0 and 27.0 <= lon <= 180.0):
         return ("yandex", "gsv", "kartaview", "commons")
     if 49.8 <= lat <= 60.9 and -8.7 <= lon <= 1.8:
-        return ("gsv", "lookaround", "streetside", "panoramax", "kartaview", "geograph", "commons")
-    return ("gsv", "lookaround", "streetside", "panoramax", "kartaview", "commons")
+        return ("gsv", "lookaround", "streetside", "panoramax", "mapillary", "kartaview", "geograph", "commons")
+    return ("gsv", "lookaround", "streetside", "panoramax", "mapillary", "kartaview", "commons")
 
 
 def _load_provider(name: str) -> Any:

@@ -83,8 +83,16 @@ def test_parse_prefers_computed_geometry_and_compass():
 
 def test_fetch_mapillary_views_and_street_api_integration(tmp_path, monkeypatch):
     monkeypatch.delenv("MAPILLARY_TOKEN", raising=False)
+    missing_file = tmp_path / "no_token"
+    monkeypatch.setattr(mapillary, "TOKEN_FILE", missing_file)
     sess = _FakeSession({"data": []}, _jpeg_bytes())
     assert mapillary.fetch_mapillary_views(sess, 52.373, 4.893, tmp_path, (0, 90), 80.0) == []
+
+    token_file = tmp_path / "mapillary.token"
+    token_file.write_text("MLY|file-token\n", encoding="utf-8")
+    monkeypatch.setattr(mapillary, "TOKEN_FILE", token_file)
+    assert mapillary.resolve_token() == "MLY|file-token"
+    assert mapillary.resolve_token("MLY|explicit") == "MLY|explicit"
 
     monkeypatch.setenv("MAPILLARY_TOKEN", "MLY|test-token")
     payload = {

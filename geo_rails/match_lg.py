@@ -189,9 +189,38 @@ def parse_payload(stdout: str) -> list[LightGlueMatch]:
     return [_parse_result(item) for item in raw]
 
 
+def _call_daemon_lightglue(
+    target: Path, candidates: list[Path], feature: str, timeout: float
+) -> list[LightGlueMatch] | None:
+    from . import _aidet_client
+
+    daemon_res = _aidet_client.call_aidet(
+        "lightglue",
+        {
+            "target": str(target),
+            "candidates": [str(p) for p in candidates],
+            "feature": feature,
+        },
+        timeout=timeout,
+    )
+    if not isinstance(daemon_res, dict):
+        return None
+    raw = daemon_res.get("results")
+    if not isinstance(raw, list) or len(raw) != len(candidates):
+        return None
+    try:
+        return [_parse_result(item) for item in raw]
+    except LightGlueError:
+        return None
+
+
 def _run_raw_lightglue(
     target: Path, candidates: list[Path], feature: str, timeout: float, python_exe: Path | None
 ) -> list[LightGlueMatch]:
+    if python_exe is None:
+        warm = _call_daemon_lightglue(target, candidates, feature, timeout)
+        if warm is not None:
+            return warm
     exe = python_exe or AIDET_PYTHON
     if not exe.is_file():
         raise LightGlueError(f"aidet interpreter missing: {exe}")

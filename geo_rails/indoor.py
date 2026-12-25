@@ -30,8 +30,45 @@ INDOOR_PROMPT = (
     "car_trim ({make, model, year_range, steering_side, evidence} or null), "
     "screen_clues ([{text_or_ui, locale_or_tz, evidence}]), "
     "reflection_clues ([{kind, visible_detail, evidence}]). "
-    "Look for wall sockets (Type G/C/F/A/B/I), radiators, window latches/tilt-turn frames, "
-    "car trim/steering side/badges, and legible screen text. Omit guesses without visible evidence."
+    "Look strictly for physical infrastructure: wall sockets (Type G/C/F/A/B/I), radiators, "
+    "window latches/tilt-turn frames, signage/script, bottle/menu labels, car trim/steering side/badges, "
+    "and legible screen text. NEVER infer country or region from a person's ethnicity, face, hair, "
+    "makeup, or clothing — ignore patrons completely. Omit guesses without visible physical evidence."
+)
+
+_APPEARANCE_HINT_TOKENS = (
+    "patron appearance",
+    "person appearance",
+    "ethnicity",
+    "ethnic",
+    "east asian patron",
+    "asian patron",
+    "beauty trends",
+    "makeup",
+    "hair styling",
+    "hairstyle",
+    "facial features",
+    "skin tone",
+)
+_HARD_INFRA_CLUE_TOKENS = (
+    "socket",
+    "outlet",
+    "plug",
+    "radiator",
+    "steering",
+    "voltage",
+    "postcode",
+    "currency",
+    "license plate",
+    "number plate",
+    "road sign",
+    "signage",
+    "sign",
+    "menu",
+    "label",
+    "script",
+    "storefront",
+    "text",
 )
 
 
@@ -206,12 +243,23 @@ def _clean_evidence_obj(raw: object, primary_key: str) -> dict[str, Any] | None:
     return {str(k): v for k, v in raw.items() if v is not None}
 
 
+def _is_appearance_only_hint(row: Mapping[str, Any]) -> bool:
+    clue = str(row.get("clue") or "").lower()
+    blob = f"{clue} {row.get('evidence', '')}".lower()
+    if not any(tok in blob for tok in _APPEARANCE_HINT_TOKENS):
+        return False
+    return not any(tok in clue for tok in _HARD_INFRA_CLUE_TOKENS)
+
+
 def parse_indoor_payload(raw: Mapping[str, Any], reflections: Sequence[ReflectionFinding]) -> IndoorReport:
     """Parse untrusted VLM JSON strictly at boundary, enforcing non-empty evidence."""
     scene = str(raw.get("scene_type") or "unknown").strip().lower()
     if scene not in VALID_SCENES:
         scene = "unknown"
-    country_hints = _clean_evidence_list(raw.get("country_hints"), "clue")
+    country_hints = tuple(
+        row for row in _clean_evidence_list(raw.get("country_hints"), "clue")
+        if not _is_appearance_only_hint(row)
+    )
     building_era = _clean_evidence_obj(raw.get("building_era"), "era")
     car_trim = _clean_evidence_obj(raw.get("car_trim"), "make")
     screen_clues = _clean_evidence_list(raw.get("screen_clues"), "text_or_ui")

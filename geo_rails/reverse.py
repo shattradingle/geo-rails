@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from .visual import CAPTCHA_MARKERS
 
@@ -42,6 +43,8 @@ class Engine:
     url: str
     result_selector: str
     open_selectors: tuple[str, ...] = ()
+    expected_hosts: tuple[str, ...] = ()
+    result_url_markers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -70,15 +73,70 @@ ENGINES = {
         "https://www.bing.com/visualsearch",
         "#b_results li h2 a, .b_ans .b_title a",
         ("button[aria-label*='image' i]", "a[aria-label*='image' i]"),
+        expected_hosts=("bing.com",),
     ),
     "yandex": Engine(
         "yandex",
         "https://yandex.com/images/",
-        ".CbirSites-ItemTitle a, .serp-item__link, "
-        ".cbir-sites-item a, a[href*='yandexsmartcamera']",
-        ("button[aria-label*='camera' i]", "[data-testid='cbir-camera']"),
+        ".CbirSites-ItemTitle a, .CbirSites-Item a[href^='http'], "
+        ".serp-item__link, .cbir-sites-item a, a[href*='yandexsmartcamera']",
+        (
+            "button[aria-label*='camera' i]",
+            "[data-testid='cbir-camera']",
+            ".HeaderDesktopActions-Cbir",
+        ),
+        expected_hosts=("yandex.com", "yandex.ru", "ya.ru"),
+        result_url_markers=("rpt=imageview", "cbir_id="),
+    ),
+    "lens": Engine(
+        "lens",
+        "https://www.google.com/imghp?hl=en",
+        "a[href^='http']",
+        ("[aria-label*='Search by image' i]", "[data-base-lens-url]"),
+        expected_hosts=("google.com", "lens.google.com"),
+        result_url_markers=("vsrid=", "udm=26", "lens.google.com/search"),
     ),
 }
+
+_CHROME_HOST_SUFFIXES: dict[str, tuple[str, ...]] = {
+    "yandex": ("yandex.com", "yandex.ru", "yandex.net", "ya.ru", "yastatic.net"),
+    "bing": ("bing.com", "microsoft.com", "msn.com", "live.com"),
+    "lens": ("google.com", "gstatic.com", "googleusercontent.com", "googleapis.com"),
+}
+
+
+def off_domain_redirect(config: Engine, page_url: str) -> str | None:
+    """Return a reason string when navigation left the engine's expected hosts."""
+    if not config.expected_hosts:
+        return None
+    host = (urlparse(page_url).hostname or "").lower()
+    if not host:
+        return None
+    if any(host == h or host.endswith("." + h) for h in config.expected_hosts):
+        return None
+    return f"redirected off engine host to {host} ({page_url})"
+
+
+_DIM_PILL_RE = re.compile(r"^\d+\s*[×xX]\s*\d+$")
+
+
+def filter_engine_anchors(
+    engine_name: str, pairs: list[tuple[str, str]]
+) -> list[tuple[str, str]]:
+    """Drop engine navigation/chrome links and dimension-only image thumbnails."""
+    chrome = _CHROME_HOST_SUFFIXES.get(engine_name, ())
+    kept: list[tuple[str, str]] = []
+    for title, url in pairs:
+        clean_title = " ".join((title or "").split())
+        if not clean_title or _DIM_PILL_RE.match(clean_title):
+            continue
+        if not url.startswith(("http://", "https://")):
+            continue
+        host = (urlparse(url).hostname or "").lower()
+        if any(host == bad or host.endswith("." + bad) for bad in chrome):
+            continue
+        kept.append((clean_title, url))
+    return kept
 
 
 def blocked_markers(text: str, page_url: str) -> tuple[str, ...]:
@@ -149,28 +207,69 @@ def _check_block(page: Any, root: Path, engine: str) -> tuple[str, str] | None:
     return shot, "forwarded to challenge: " + ", ".join(markers[:4])
 
 
-def _upload(page: Any, config: Engine, image: Path) -> None:
+def _try_open_upload(page: Any, config: Engine) -> bool:
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
+    for selector in config.open_selectors:
+        opener = page.locator(selector).first
+        if opener.count():
+            try:
+                opener.click(timeout=5_000)
+                page.wait_for_timeout(1_200)
+            except PlaywrightTimeoutError:
+                continue
+            else:
+                return True
+    return False
+
+
+def _wait_for_result_url(page: Any, markers: tuple[str, ...], max_ms: int = 12_000) -> str:
+    if not markers:
+        page.wait_for_timeout(4_000)
+        return "ok"
+    deadline = time.monotonic() + max_ms / 1000.0
+    while time.monotonic() < deadline:
+        cur = page.url.lower()
+        if any(m in cur for m in markers):
+            return "ok"
+        if any(m in cur for m in CHALLENGE_URL_MARKERS):
+            return "blocked"
+        page.wait_for_timeout(500)
+    return "timeout"
+
+
+def _upload(page: Any, config: Engine, image: Path) -> None:
+    from playwright.sync_api import Error as PlaywrightError
+    from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+    # Allow SSR-rendered file inputs (e.g. Yandex Smart Camera) to finish JS hydration
+    # before dispatching the change event.
+    with contextlib.suppress(PlaywrightTimeoutError):
+        page.wait_for_load_state("load", timeout=6_000)
+    page.wait_for_timeout(1_800)
     files = page.locator("input[type=file]")
     if files.count() == 0:
         with contextlib.suppress(PlaywrightTimeoutError):
-            files.first.wait_for(state="attached", timeout=8_000)
+            files.first.wait_for(state="attached", timeout=4_000)
     if files.count() == 0:
-        for selector in config.open_selectors:
-            opener = page.locator(selector).first
-            if opener.count():
-                try:
-                    opener.click(timeout=5_000)
-                except PlaywrightTimeoutError as exc:
-                    raise ReverseError(f"upload dialog did not open: {exc}") from exc
-                page.wait_for_timeout(1_000)
-                break
+        _try_open_upload(page, config)
     files = page.locator("input[type=file]")
     if files.count() == 0:
         raise ReverseError("page exposes no file input for image upload")
     files.first.set_input_files(str(image), timeout=15_000)
-    page.wait_for_timeout(8_000)
+    wait_status = _wait_for_result_url(page, config.result_url_markers, max_ms=8_000)
+    if wait_status == "blocked":
+        return
+    if wait_status == "timeout":
+        # Reset file input value so a retry actually fires the DOM change event.
+        with contextlib.suppress(PlaywrightError, PlaywrightTimeoutError):
+            files.first.set_input_files([], timeout=5_000)
+        _try_open_upload(page, config)
+        files = page.locator("input[type=file]")
+        if files.count() > 0:
+            files.first.set_input_files(str(image), timeout=15_000)
+            _wait_for_result_url(page, config.result_url_markers, max_ms=10_000)
+    page.wait_for_timeout(2_500)
 
 
 def _blocked_result(
@@ -205,7 +304,7 @@ def _wait_results(page: Any, config: Engine) -> None:
 def _collect(page: Any, config: Engine) -> tuple[list[tuple[str, str]], list[str]]:
     from playwright.sync_api import Error as PlaywrightError
 
-    links = []
+    links: list[tuple[str, str]] = []
     for node in page.locator(config.result_selector).all()[:40]:
         try:
             href = node.get_attribute("href")
@@ -216,6 +315,20 @@ def _collect(page: Any, config: Engine) -> tuple[list[tuple[str, str]], list[str
             continue
         if href:
             links.append((title, href))
+    if not filter_engine_anchors(config.name, links):
+        # Fallback: extract external http(s) links from the rendered results page.
+        try:
+            raw_pairs = page.evaluate(
+                """() => Array.from(document.querySelectorAll('a[href^="http"]'))
+                   .map(a => [(a.innerText || a.getAttribute('title') || '').trim().slice(0, 200), a.href])
+                   .filter(x => x[0] && x[1])
+                   .slice(0, 80)"""
+            )
+        except PlaywrightError:
+            raw_pairs = []
+        if isinstance(raw_pairs, list):
+            links.extend((str(t), str(u)) for t, u in raw_pairs if isinstance(t, str) and isinstance(u, str))
+    filtered = filter_engine_anchors(config.name, links)
     labels = [
         alt
         for alt in page.locator("img[alt]").evaluate_all(
@@ -223,7 +336,7 @@ def _collect(page: Any, config: Engine) -> tuple[list[tuple[str, str]], list[str
         )
         if isinstance(alt, str)
     ]
-    return links, labels
+    return filtered, labels
 
 
 def search(
@@ -232,6 +345,7 @@ def search(
     out_dir: str | os.PathLike[str],
     *,
     timeout: float = 90.0,
+    profile_dir: str | os.PathLike[str] | None = None,
 ) -> ReverseResult:
     from playwright.sync_api import Error as PlaywrightError
     from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
@@ -251,33 +365,69 @@ def search(
         "headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"],
         **({"executable_path": exe} if exe else {}),
     }
+    ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(**launch_kw)
-            page = browser.new_page(
-                user_agent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36",
-                viewport={"width": 1280, "height": 900}, locale="en-GB",
-            )
+            browser = None
+            ctx = None
+            if profile_dir:
+                ctx = playwright.chromium.launch_persistent_context(
+                    str(Path(profile_dir).expanduser()),
+                    user_agent=ua,
+                    viewport={"width": 1280, "height": 900},
+                    locale="en-GB",
+                    **launch_kw,
+                )
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            else:
+                browser = playwright.chromium.launch(**launch_kw)
+                page = browser.new_page(
+                    user_agent=ua,
+                    viewport={"width": 1280, "height": 900},
+                    locale="en-GB",
+                )
             page.set_default_timeout(nav_ms)
             try:
                 page.goto(config.url, wait_until="domcontentloaded", timeout=nav_ms)
                 if blocked := _check_block(page, root, config.name):
-                    return _blocked_result(page, root, config, source, started, blocked)
+                    return _blocked_result(page, config, source, started, blocked)
+                if redir := off_domain_redirect(config, page.url):
+                    shot = _screenshot(page, root, config.name, "unavailable")
+                    return ReverseResult(
+                        config.name,
+                        "unavailable",
+                        str(source),
+                        screenshot=shot,
+                        detail=redir,
+                        page_url=page.url,
+                        latency_s=round(time.monotonic() - started, 3),
+                    )
                 _upload(page, config, source)
                 _wait_results(page, config)
                 if blocked := _check_block(page, root, config.name):
-                    return _blocked_result(page, root, config, source, started, blocked)
+                    return _blocked_result(page, config, source, started, blocked)
                 pairs, labels = _collect(page, config)
                 hits = parse_hits(pairs, list(visual_labels(_body_text(page))) + labels)
+                shot = None if hits else _screenshot(page, root, config.name, "empty")
                 return ReverseResult(
-                    config.name, "ok" if hits else "empty", str(source), tuple(hits),
+                    config.name,
+                    "ok" if hits else "empty",
+                    str(source),
+                    tuple(hits),
+                    screenshot=shot,
                     detail=None if hits else "no result anchors matched",
                     page_url=page.url,
                     latency_s=round(time.monotonic() - started, 3),
                 )
             finally:
-                page.close()
-                browser.close()
+                with contextlib.suppress(PlaywrightError, OSError):
+                    page.close()
+                if ctx is not None:
+                    with contextlib.suppress(PlaywrightError, OSError):
+                        ctx.close()
+                if browser is not None:
+                    with contextlib.suppress(PlaywrightError, OSError):
+                        browser.close()
     except (PlaywrightError, PlaywrightTimeoutError, OSError) as exc:
         raise ReverseError(f"{config.name} reverse search failed: {exc}") from exc
 

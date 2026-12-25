@@ -22,6 +22,8 @@ from .embed_vpr import embed_vpr
 from .geo_math import distance_m
 
 DEFAULT_MIN_SIMILARITY = 0.25
+PLONK_PRIOR_WEIGHT = 0.25
+PLONK_PRIOR_SCALE_KM = 250.0
 
 
 def _min_similarity(raw: float | str | None = None) -> float:
@@ -112,10 +114,46 @@ def _visual_scores(index: Path, vector: np.ndarray):
     return rows, scores
 
 
-def _rank(index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid: bool):
+def _valid_plonk_hotspots(plonk_hotspots: list[dict] | None) -> list[tuple[float, float, float]]:
+    if not plonk_hotspots:
+        return []
+    valid = []
+    for spot in plonk_hotspots[:5]:
+        if not isinstance(spot, dict):
+            continue
+        lat, lon = spot.get("lat"), spot.get("lon")
+        prob = spot.get("probability", 0.0)
+        if not all(type(v) in (float, int) and math.isfinite(v) for v in (lat, lon, prob)):
+            continue
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or prob <= 0:
+            continue
+        valid.append((float(lat), float(lon), float(prob)))
+    return valid
+
+
+def _plonk_boosts(coords, plonk_hotspots: list[dict] | None) -> list[float] | None:
+    valid = _valid_plonk_hotspots(plonk_hotspots)
+    if not valid:
+        return None
+    boosts = []
+    for clat, clon in coords:
+        best = max(
+            prob * math.exp(-(distance_m(clat, clon, hlat, hlon) / 1000.0) / PLONK_PRIOR_SCALE_KM)
+            for hlat, hlon, prob in valid
+        )
+        boosts.append(best)
+    return boosts
+
+
+def _rank(
+    index: Path, vector: np.ndarray, query: Path, threshold: float, hybrid: bool,
+    plonk_hotspots: list[dict] | None = None,
+):
     rows, scores = _visual_scores(index, vector)
-    geo = _geo_scores(query, [(r[1], r[2]) for r in rows]) if hybrid else None
-    return _order(rows, scores, geo, threshold)
+    coords = [(r[1], r[2]) for r in rows] if hybrid else None
+    geo = _geo_scores(query, coords) if hybrid else None
+    plonk = _plonk_boosts(coords, plonk_hotspots) if hybrid and coords is not None else None
+    return _order(rows, scores, geo, threshold, plonk=plonk)
 
 
 def _geo_scores(query: Path, coords):
@@ -125,14 +163,17 @@ def _geo_scores(query: Path, coords):
     return geo
 
 
-def _order(rows, scores, geo, threshold):
-    """Preserve strong visual matches, then use location compatibility for recall."""
+def _order(rows, scores, geo, threshold, *, plonk: list[float] | None = None):
+    """Preserve strong visual matches, then fuse GeoCLIP, MegaLoc, and PLONK for recall."""
     if geo is not None:
         if len(geo) != len(rows) or any(not -1 <= g <= 1 for g in geo):
             raise ValueError("invalid reference location scores")
         # For weak visual hits, favor geography over appearance. Neither is proof.
         def key(i):
-            return (0, -scores[i]) if scores[i] >= threshold else (1, -geo[i] - 0.25 * scores[i])
+            if scores[i] >= threshold:
+                return (0, -scores[i])
+            bonus = PLONK_PRIOR_WEIGHT * plonk[i] if plonk is not None else 0.0
+            return (1, -geo[i] - 0.25 * scores[i] - bonus)
         return [(scores[i], geo[i], rows[i]) for i in sorted(range(len(rows)), key=key)]
     return [(scores[i], None, rows[i]) for i in sorted(range(len(rows)), key=lambda i: -scores[i])
             if scores[i] >= threshold]
@@ -152,13 +193,13 @@ def search(
 
 def _filtered_hits(
     index_path: Path, query_path: Path, vector: np.ndarray, limit: int, threshold: float,
-    *, hybrid: bool = False,
+    *, hybrid: bool = False, plonk_hotspots: list[dict] | None = None,
 ) -> list[tuple[float, dict]]:
     """Reserve the first five hybrid slots for distinct areas, then fill locally."""
     if limit < 1:
         raise ValueError("limit must be positive")
     try:
-        ranked = _rank(index_path, vector, query_path, threshold, hybrid)
+        ranked = _rank(index_path, vector, query_path, threshold, hybrid, plonk_hotspots=plonk_hotspots)
     except sqlite3.Error as exc:
         raise ValueError("unreadable MegaLoc index") from exc
     return _select_hits(ranked, query_path, limit, threshold, hybrid=hybrid)
@@ -209,16 +250,20 @@ def _checked_hit(guard, score, geo, row, hits):
     return hit
 
 
-def retrieve(ctx: ToolContext) -> dict:
+def retrieve(ctx: ToolContext, *, plonk_hotspots: list[dict] | None = None) -> dict:
     index = Path(os.environ["GEO_RAILS_REFERENCE_INDEX"]).expanduser()
     threshold = _min_similarity()
     hybrid = os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1"
     vector = _encode([str(ctx.query_image)])[0]
-    ranked = _filtered_hits(index, Path(ctx.query_image), vector, 20 if hybrid else 5, threshold, hybrid=hybrid)
+    ranked = _filtered_hits(
+        index, Path(ctx.query_image), vector, 20 if hybrid else 5, threshold,
+        hybrid=hybrid, plonk_hotspots=plonk_hotspots,
+    )
     result = {"ok": True, "min_similarity": threshold, "hybrid": hybrid, "hits": [h for _, h in ranked[:5]]}
     if hybrid:
         result["additional_views"] = [h for _, h in ranked[5:]]
         result["places"] = bool(os.getenv("GEO_RAILS_REFERENCE_PLACES"))
+        result["plonk_fused"] = bool(_valid_plonk_hotspots(plonk_hotspots))
     return result
 
 
