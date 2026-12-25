@@ -42,13 +42,14 @@ def test_catalog_retrieval(tmp_path, monkeypatch):
     assert "sim=" in ctx.board.candidates["p01"].evidence[0]["note"]
     assert enforce_proof_gate(ctx.board, [], "p01", "CONFIRMED")["tier"] == "ABSTAIN"
 
-    # String paths work and default threshold filters weak hits (<0.25)
+    # String paths work and default threshold (0.10) preserves recall while 0.25 gates strong matches
     monkeypatch.delenv("GEO_RAILS_REFERENCE_MIN_SIM", raising=False)
     filtered = index.search(str(db), str(paths[0]))
-    assert [h["lat"] for h in filtered] == [2]
+    assert [h["lat"] for h in filtered] == [2, 4]
     raw = index._filtered_hits(db, paths[0], index._encode([str(paths[0])])[0], 20, -1.0)
     assert [h for score, h in raw if score >= index.DEFAULT_MIN_SIMILARITY] == filtered
     assert [h["lat"] for _, h in raw] == [2, 4]
+    assert index.search(db, paths[0], min_similarity=0.25) == [filtered[0]]
     assert index.search(db, paths[0], min_similarity=0.8) == []
     with pytest.raises(ValueError, match="min_similarity"):
         index.search(db, paths[0], min_similarity=1.5)
@@ -275,3 +276,103 @@ def test_hybrid_plonk_fusion_promotes_nearby_weak_hit_and_keeps_strong_visual(tm
         {"lat": 10.0, "lon": 0.0, "probability": 0.0},
     ])
     assert bad_only["plonk_fused"] is False
+
+
+def test_calibrated_default_keeps_non_hybrid_recall_and_protects_hybrid_ordering(tmp_path, monkeypatch):
+    query = tmp_path / "q.png"
+    Image.new("RGB", (8, 8), (0, 0, 0)).save(query)
+    catalog = tmp_path / "catalog.jsonl"
+    db = tmp_path / "cal.db"
+    rows = []
+    # r0 has sim=0.18 (weak: kept in non-hybrid at 0.10, stays behind GeoCLIP in hybrid < 0.25)
+    # r1 has sim=0.05 (below 0.10 floor, but highest GeoCLIP)
+    for i, lat in enumerate((10.0, 20.0)):
+        path = tmp_path / f"r{i}.png"
+        Image.new("RGB", (8, 8), (i + 1, 0, 0)).save(path)
+        rows.append(json.dumps({"image": path.name, "lat": lat, "lon": 0.0, "source": "synthetic"}))
+    catalog.write_text("\n".join(rows))
+    vecs = {
+        "q": [1.0, 0.0],
+        "r0": [0.18, float(np.sqrt(1.0 - 0.18**2))],
+        "r1": [0.05, float(np.sqrt(1.0 - 0.05**2))],
+    }
+    monkeypatch.setattr(index, "_encode", lambda paths: np.array(
+        [vecs[index.Path(p).stem] for p in paths], dtype="<f4"
+    ))
+    index.build(catalog, db)
+    monkeypatch.delenv("GEO_RAILS_REFERENCE_MIN_SIM", raising=False)
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_INDEX", str(db))
+
+    # Non-hybrid keeps r0 (0.18 >= 0.10) as a low-weight prior (never proof).
+    monkeypatch.delenv("GEO_RAILS_REFERENCE_HYBRID", raising=False)
+    ctx_nh = ToolContext(query, tmp_path, Board(tmp_path / "nh.json"))
+    res_nh = index.retrieve(ctx_nh)
+    assert res_nh["min_similarity"] == index.DEFAULT_MIN_SIMILARITY == 0.10
+    assert [h["lat"] for h in res_nh["hits"]] == [10.0]
+    index.register(ctx_nh, res_nh)
+    assert ctx_nh.board.candidates["p01"].probability_share == 0.05
+    assert enforce_proof_gate(ctx_nh.board, [], "p01", "CONFIRMED")["tier"] == "ABSTAIN"
+
+    # Hybrid does NOT let weak r0 (0.18 < 0.25) jump ahead of higher-GeoCLIP r1.
+    monkeypatch.setenv("GEO_RAILS_REFERENCE_HYBRID", "1")
+    monkeypatch.setattr(index.geoclip, "score_coords", lambda *_a, **_k: [0.10, 0.50])
+    ctx_h = ToolContext(query, tmp_path, Board(tmp_path / "h.json"))
+    res_h = index.retrieve(ctx_h)
+    assert [h["lat"] for h in res_h["hits"]] == [20.0, 10.0]
+    index.register(ctx_h, res_h)
+    assert ctx_h.board.candidates["p01"].probability_share == 0.05
+    assert ctx_h.board.candidates["p02"].probability_share == 0.05
+    assert "GeoCLIP area prior" in ctx_h.board.candidates["p02"].label
+
+
+def test_vector_cache_parity_invalidation_and_corrupt_recovery(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from geo_rails import _reference_cache as cache
+
+    rng = np.random.default_rng(42)
+    db = tmp_path / "vec.sqlite3"
+    mat = rng.standard_normal((37, 64)).astype("<f4")
+    mat /= np.linalg.norm(mat, axis=1, keepdims=True)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE megaloc_v1(path,lat,lon,source,digest TEXT UNIQUE,vector BLOB)")
+        for i in range(len(mat)):
+            conn.execute(
+                "INSERT INTO megaloc_v1 VALUES (?,?,?,?,?,?)",
+                (f"img_{i}.jpg", float(i), float(-i), "syn", f"sha_{i}", mat[i].tobytes()),
+            )
+    query = rng.standard_normal(64).astype("<f4")
+    query /= np.linalg.norm(query)
+
+    cache.invalidate(db)
+    rows_sql, scores_sql = index._visual_scores_sqlite(db, query)
+    rows_fast, scores_fast = index._visual_scores(db, query)
+    assert rows_fast == rows_sql
+    np.testing.assert_allclose(scores_fast, scores_sql, rtol=1e-6, atol=1e-6)
+    assert np.argsort(-np.array(scores_fast))[:10].tolist() == np.argsort(-np.array(scores_sql))[:10].tolist()
+
+    vec_path, meta_path = cache.sidecar_paths(db)
+    assert vec_path.is_file() and meta_path.is_file()
+
+    # Corrupt sidecar recovers cleanly from SQLite after dropping in-process cache.
+    meta_path.write_text("{broken", encoding="utf-8")
+    cache.invalidate(db)
+    rows_rec, scores_rec = index._visual_scores(db, query)
+    assert rows_rec == rows_sql
+    np.testing.assert_allclose(scores_rec, scores_sql, rtol=1e-6, atol=1e-6)
+
+    # Modifying SQLite automatically invalidates both in-process and disk caches.
+    extra = rng.standard_normal(64).astype("<f4")
+    extra /= np.linalg.norm(extra)
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute(
+            "INSERT INTO megaloc_v1 VALUES (?,?,?,?,?,?)",
+            ("img_extra.jpg", 99.0, 0.0, "syn", "sha_extra", extra.tobytes()),
+        )
+    rows_new, scores_new = index._visual_scores(db, query)
+    assert len(rows_new) == 38 and rows_new[-1][0] == "img_extra.jpg"
+    rows_sql2, scores_sql2 = index._visual_scores_sqlite(db, query)
+    assert rows_new == rows_sql2
+    np.testing.assert_allclose(scores_new, scores_sql2, rtol=1e-6, atol=1e-6)
+    cache.invalidate(db)

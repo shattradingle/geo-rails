@@ -15,13 +15,19 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from . import _reference_places, geoclip
+from . import _reference_cache, _reference_places, geoclip
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._img_dup import ReferenceGuard
 from .embed_vpr import embed_vpr
 from .geo_math import distance_m
 
-DEFAULT_MIN_SIMILARITY = 0.25
+# Calibrated from zero-leak (same-uploader/sequence excluded) catalog LOO (n=4,516):
+# at 0.25, <=1 km recall was 30.7% (65/212) and fresh_v1 was 75/80 empty (93.8%);
+# at 0.10, <=1 km recall is 97.6% (207/212), <=25 km is 96.9% (254/262), and
+# fresh_v1 empty rate drops to 13/80 (16.2%). Strong visual hits (>=0.25) keep
+# priority=0 in hybrid mode and probability_share=1.0; weaker hits are priors only.
+DEFAULT_MIN_SIMILARITY = 0.10
+DEFAULT_STRONG_SIMILARITY = 0.25
 PLONK_PRIOR_WEIGHT = 0.25
 PLONK_PRIOR_SCALE_KM = 250.0
 
@@ -101,6 +107,11 @@ def build(manifest: Path, dest: Path) -> int:
 
 
 def _visual_scores(index: Path, vector: np.ndarray):
+    return _reference_cache.visual_scores(index, vector)
+
+
+def _visual_scores_sqlite(index: Path, vector: np.ndarray):
+    """Exact SQLite reference scan retained for fallback and parity testing."""
     rows = []
     scores = []
     with closing(sqlite3.connect(index.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -163,14 +174,19 @@ def _geo_scores(query: Path, coords):
     return geo
 
 
+def _strong_threshold(threshold: float) -> float:
+    return max(threshold, DEFAULT_STRONG_SIMILARITY)
+
+
 def _order(rows, scores, geo, threshold, *, plonk: list[float] | None = None):
     """Preserve strong visual matches, then fuse GeoCLIP, MegaLoc, and PLONK for recall."""
     if geo is not None:
         if len(geo) != len(rows) or any(not -1 <= g <= 1 for g in geo):
             raise ValueError("invalid reference location scores")
+        strong = _strong_threshold(threshold)
         # For weak visual hits, favor geography over appearance. Neither is proof.
         def key(i):
-            if scores[i] >= threshold:
+            if scores[i] >= strong:
                 return (0, -scores[i])
             bonus = PLONK_PRIOR_WEIGHT * plonk[i] if plonk is not None else 0.0
             return (1, -geo[i] - 0.25 * scores[i] - bonus)
@@ -210,8 +226,10 @@ def _select_hits(ranked, query_path: Path, limit: int, threshold: float, *, hybr
     guard = ReferenceGuard(query_path)
     places = os.getenv("GEO_RAILS_REFERENCE_PLACES")
     if hybrid and places:
-        ranked = _reference_places.rerank(query_path, ranked, threshold, Path(places).expanduser(),
-                                          eligible=guard.accepts)
+        ranked = _reference_places.rerank(
+            query_path, ranked, _strong_threshold(threshold), Path(places).expanduser(),
+            eligible=guard.accepts,
+        )
     hits = []
     candidates = _diversify(ranked, hits) if hybrid else ranked
     for score, geo, row in candidates:
@@ -283,6 +301,7 @@ def _stage_nearby(ctx: ToolContext, ids: list[str], views: list[dict]) -> None:
 
 def register(ctx: ToolContext, result: dict) -> None:
     threshold = _min_similarity(result.get("min_similarity"))
+    strong = _strong_threshold(threshold)
     ids = []
     for hit in result.get("hits", []):
         path = hit.pop("path", None)
@@ -292,14 +311,20 @@ def register(ctx: ToolContext, result: dict) -> None:
         geo = hit.get("geo_similarity")
         if not math.isfinite(sim):
             continue
-        weak = sim < threshold
-        if weak and not (result.get("hybrid") is True and type(geo) in (int, float) and -1 <= geo <= 1):
+        below_floor = sim < threshold
+        if below_floor and not (result.get("hybrid") is True and type(geo) in (int, float) and -1 <= geo <= 1):
             continue
+        prior_only = sim < strong
+        has_geo = type(geo) in (int, float) and math.isfinite(geo) and -1 <= geo <= 1
         lat, lon = hit["lat"], hit["lon"]
-        label = f"GeoCLIP area prior (geo={geo:.3f}, sim={sim:.2f})" if weak else f"Local visual prior (sim={sim:.2f})"
+        label = (
+            f"GeoCLIP area prior (geo={geo:.3f}, sim={sim:.2f})"
+            if (below_floor or (result.get("hybrid") is True and prior_only)) and has_geo
+            else f"Local visual prior (sim={sim:.2f})"
+        )
         cid = upsert_candidate(
             ctx.board, label, lat, lon, f"turn0 {label}", next_id(ctx.board, "p"),
-            probability_share=0.05 if weak else 1.0,
+            probability_share=0.05 if prior_only else 1.0,
         )
         hit["candidate_id"] = cid
         ids.append(cid)
