@@ -1,6 +1,9 @@
-"""Unified solver: intake -> global priors -> filters -> sweep -> board.
-Every optional stage is isolated: a missing model, offline tile server or bad
-hand-off becomes a warning on the result instead of losing the whole case.
+"""Legacy v2 fixed-stage solver (superseded by ``geo_rails.detective.investigate``).
+
+Retained for backward-compatible ``geo-rails solve`` CLI and direct imports:
+intake -> global priors -> filters -> sweep -> board. Every optional stage is
+isolated so a missing model, offline tile server, or bad hand-off becomes a
+warning on the result instead of losing the whole case.
 """
 # ruff: noqa: I001
 from __future__ import annotations

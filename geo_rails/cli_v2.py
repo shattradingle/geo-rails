@@ -305,7 +305,9 @@ def _add_board_solve_parsers(sub: argparse._SubParsersAction) -> None:
     board_cmd.add_argument("--confirm")
     board_cmd.set_defaults(func=cmd_board)
 
-    solve = sub.add_parser("solve", help="unified end-to-end solve")
+    solve = sub.add_parser(
+        "solve", help="[legacy v2] fixed-stage solve (prefer 'investigate')"
+    )
     solve.add_argument("media")
     solve.add_argument("--out-dir", default=None, help="run dir (default: per-image)")
     solve.add_argument("--global-model", choices=["geoclip", "plonk", "both", "none"],

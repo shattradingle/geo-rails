@@ -38,7 +38,11 @@ from ._detective_llm import (
 )
 from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
-from ._detective_verify import render_case_proof, verify_unmatched_or_top_pin
+from ._detective_verify import (
+    render_case_proof,
+    verify_rival_control,
+    verify_unmatched_or_top_pin,
+)
 from ._g3_calibrate import g3_scores_for_board
 from ._localizability import lift_turn_cap, soft_turn_cap
 from ._spot_snap import maybe_spot_snap
@@ -373,7 +377,9 @@ def _run_loop(
 
 def _verify_proposal(board: Board, trace: list[dict], ctx: ToolContext, intake: dict | None,
                      proposed_id: str | None, tier: str) -> dict:
-    if verify_unmatched_or_top_pin(board, trace, ctx):
+    verified_changed = verify_unmatched_or_top_pin(board, trace, ctx)
+    rival_changed = verify_rival_control(board, trace, ctx, intake)
+    if verified_changed or rival_changed:
         board.save()
         # A staged view can prove a different candidate. Only pivot on a
         # unique, fully gated confirmation, never on a stronger prior.
@@ -384,6 +390,8 @@ def _verify_proposal(board: Board, trace: list[dict], ctx: ToolContext, intake: 
     snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
     if snap.get("snapped"):
         board.save()
+        if snap.get("locked") and verify_rival_control(board, trace, ctx, intake):
+            board.save()
     return snap
 
 

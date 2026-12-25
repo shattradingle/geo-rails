@@ -276,7 +276,9 @@ def _add_capture_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def _add_pipeline_parsers(sub: argparse._SubParsersAction) -> None:
-    loop_cmd = sub.add_parser("loop", help="cluster -> sweep -> match end to end")
+    loop_cmd = sub.add_parser(
+        "loop", help="[legacy v1] cluster -> sweep -> match (prefer 'investigate')"
+    )
     loop_cmd.add_argument("--target", required=True)
     loop_cmd.add_argument("--bbox", required=True, help="south,west,north,east")
     loop_cmd.add_argument("--anchor", default="highway=residential")

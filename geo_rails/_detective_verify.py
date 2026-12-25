@@ -8,11 +8,16 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from . import geo_math
 from ._detective_gate import (
+    NEAR_M,
+    _bound_match,
     _match_proof,
     anchor_quality,
+    build_evidence_ledger,
     prior_proximity_score,
     turn0_priors,
+    with_intake_ocr,
 )
 from ._detective_tools_base import ToolContext
 from ._detective_tools_offstreet import run_offstreet
@@ -124,6 +129,97 @@ def _top_unverified(
 
 
 MAX_AUTO_VERIFY_CANDS = 2
+MAX_RIVAL_PROBES = 2
+
+
+def _tools_allowed(ctx: ToolContext, *names: str) -> bool:
+    return ctx.allowed_tools is None or all(name in ctx.allowed_tools for name in names)
+
+
+def _match_is_bound_rival(entry: dict[str, Any], rival: Candidate) -> bool:
+    res = entry.get("result")
+    return (
+        isinstance(res, dict)
+        and not res.get("error")
+        and bool(res.get("ranking"))
+        and not res.get("same_image_match")
+        and _bound_match(res, rival)
+    )
+
+
+def _rival_candidates(
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext, winner: Candidate,
+) -> list[Candidate]:
+    matched_cids = {
+        str((e.get("args") or {}).get("candidate_id") or "")
+        for e in trace
+        if e.get("action") == "match" and isinstance(e.get("args"), dict)
+    }
+    failed_street = _failed_street_cids(trace)
+    rivals = [
+        c for c in board.candidates.values()
+        if c.status != "excluded"
+        and c.id != winner.id
+        and c.id not in matched_cids
+        and geo_math.distance_m(c.lat, c.lon, winner.lat, winner.lon) > NEAR_M
+    ]
+    rivals.sort(
+        key=lambda c: (
+            bool(ctx.candidate_views.get(c.id)),
+            not c.id.startswith("p"),
+            c.id not in failed_street,
+            anchor_quality(c),
+            c.probability_share,
+        ),
+        reverse=True,
+    )
+    return rivals[:MAX_RIVAL_PROBES]
+
+
+def verify_rival_control(
+    board: Board, trace: list[dict[str, Any]], ctx: ToolContext | None,
+    intake: dict[str, Any] | None = None,
+) -> bool:
+    """Run one bounded rival match when rival_control_missing is the sole blocker."""
+    if ctx is None or not _tools_allowed(ctx, "match"):
+        return False
+    evidence = with_intake_ocr(trace, intake)
+    locked = [
+        c for c in board.candidates.values()
+        if c.status != "excluded" and _match_proof(trace, c)[0]
+    ]
+    if len(locked) != 1:
+        return False
+    winner = locked[0]
+    ledger = build_evidence_ledger(board, evidence, winner.id)
+    if ledger.get("blockers") != ["rival_control_missing"]:
+        return False
+    seen = _matched_paths(trace)
+    changed = False
+    for rival in _rival_candidates(board, trace, ctx, winner):
+        staged = [
+            p for p in ctx.candidate_views.get(rival.id, ())
+            if Path(p).is_file() and str(Path(p).resolve()) not in seen
+        ]
+        if staged:
+            args = {"candidate_id": rival.id, "query_image": "query", "candidate_images": staged[:12]}
+            try:
+                res = run_match(args, ctx)
+            except (OSError, ValueError, RuntimeError, LookupError) as exc:
+                logger.debug("auto_verify rival match failed for %s: %s", rival.id, exc)
+                continue
+            _append_trace(trace, "match", args, "auto-verify rival control on staged views", res)
+            changed = True
+            if _match_is_bound_rival(trace[-1], rival):
+                return True
+            continue
+        if not _tools_allowed(ctx, "street"):
+            continue
+        did_street, _ = _try_street_match(rival, trace, ctx)
+        changed = changed or did_street
+        if trace and trace[-1].get("action") == "match" and _match_is_bound_rival(trace[-1], rival):
+            return True
+    return changed
 
 
 def _match_staged_views(
@@ -232,10 +328,10 @@ def verify_unmatched_or_top_pin(
         c.status == "confirmed" or _match_proof(trace, c)[0]
         for c in board.candidates.values() if c.status != "excluded"
     ):
-        return False
+        return verify_rival_control(board, trace, ctx)
     changed, locked = _match_staged_views(board, trace, ctx, _matched_paths(trace))
     if locked:
-        return changed
+        return verify_rival_control(board, trace, ctx) or changed
     if any(entry.get("action") == "match" for entry in trace):
         return _ground_top_unverified(board, trace, ctx, min_quality=1) or changed
     return _ground_top_unverified(board, trace, ctx) or changed

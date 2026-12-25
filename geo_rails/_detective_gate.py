@@ -42,7 +42,27 @@ def _has_decision_match(cand: Candidate) -> bool:
     return False
 
 
+def _has_abstain_only_match(cand: Candidate) -> bool:
+    """True when match/spot_snap ran on ``cand`` and only returned ABSTAIN or a copy."""
+    if _has_decision_match(cand):
+        return False
+    for ev in cand.evidence:
+        if not isinstance(ev, dict):
+            continue
+        source = ev.get("source")
+        note = str(ev.get("note") or "").strip().lower()
+        if source == "same_image_copy":
+            return True
+        if source == "match_inliers" and any(
+            tag in note for tag in ("match decision abstain", "spot_snap abstain")
+        ):
+            return True
+    return False
+
+
 def _has_positive_match(cand: Candidate) -> bool:
+    if _has_abstain_only_match(cand):
+        return False
     return _has_decision_match(cand) or cand.vpr_sim >= 0.45
 
 
@@ -120,10 +140,18 @@ def _pick_key(
 ) -> tuple[int, int, int, int, int, int, float, int, float, float, float]:
     """Prefer confirmed/verified matches and aligned semantic anchors over noise or far ties."""
     is_confirmed = 1 if cand.status == "confirmed" else 0
+    abstain_only = _has_abstain_only_match(cand)
     positive = 1 if _has_positive_match(cand) else 0
-    has_strong_visual = 1 if (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive)) else 0
+    has_strong_visual = (
+        1
+        if (
+            not abstain_only
+            and (cand.inliers >= 25 or cand.vpr_sim >= 0.55 or (cand.inliers >= 12 and positive))
+        )
+        else 0
+    )
     is_investigated = 0 if cand.id.startswith("p") else 1
-    eff_inliers = cand.inliers if cand.inliers >= 12 else 0
+    eff_inliers = cand.inliers if (not abstain_only and cand.inliers >= 12) else 0
     non_prior_ev = sum(
         1 for ev in cand.evidence
         if "turn0" not in str(ev).lower() and "prior" not in str(ev).lower()
@@ -262,7 +290,7 @@ def _ring_support(trace: list[dict[str, Any]], cand: Candidate) -> list[str]:
 
 def _record_match_ledger(
     ledger: BayesianLedger, cand_id: str, entry: dict[str, Any],
-    res: dict[str, Any],
+    res: dict[str, Any], *, superseded_by_lock: bool = False,
 ) -> bool:
     if res.get("same_image_match") is True:
         ledger.add_evidence(
@@ -272,6 +300,10 @@ def _record_match_ledger(
         )
         return True
     if not entry.get("ok"):
+        # An earlier ABSTAIN from a non-overlapping camera angle is resolved once a
+        # bound, non-duplicate geometric lock succeeds on the same candidate.
+        if superseded_by_lock and str(res.get("decision") or "").upper() == "ABSTAIN":
+            return False
         ledger.add_evidence(
             cand_id, 0.4, "observation", "geometry",
             note=f"match failed/abstain: {res.get('decision') or res.get('error')}",
@@ -400,6 +432,7 @@ def _record_corroboration(ledger: BayesianLedger, cand: Candidate, trace: list[d
 
 def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, trace: list[dict]) -> bool:
     same_copy = False
+    target_locked = _match_proof(trace, cand)[0]
     _record_corroboration(ledger, cand, trace)
     for entry in trace:
         if entry.get("action") != "match":
@@ -409,7 +442,12 @@ def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, 
             continue
         cid = args.get("candidate_id")
         if cid == cand.id and (res.get("same_image_match") is True or _bound_match(res, cand)):
-            same_copy = _record_match_ledger(ledger, cid, entry, res) or same_copy
+            same_copy = (
+                _record_match_ledger(
+                    ledger, cid, entry, res, superseded_by_lock=target_locked,
+                )
+                or same_copy
+            )
         elif (isinstance(cid, str) and cid != cand.id and cid in ledger.priors
               and res.get("ranking") and not res.get("same_image_match")
               and _bound_match(res, board.candidates[cid])):

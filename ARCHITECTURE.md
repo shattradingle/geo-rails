@@ -28,6 +28,11 @@
 - `doctor.py` / `export.py` / `mcp_server.py` / `_cli_v3.py`: readiness checks, GeoJSON/KML/offline HTML report exporters, pure-stdlib stdio MCP server (15 tools), and standard Agent Skill (`skills/geo-rails/SKILL.md`).
 - `meta.py` / `data/furniture_meta.json`: 26-country street-furniture exclusion rules and hierarchical StreetCLIP country -> city scoring.
 
+### Legacy pipelines (kept for backward compatibility)
+- `detective.py` (`geo-rails investigate`) is the canonical agentic geolocation loop + proof gate.
+- `solver.py` (`geo-rails solve`) is the legacy v2 fixed-stage pipeline (kept with intact imports and tests).
+- `loop.py` (`geo-rails loop`) is the legacy v1 OSM-cluster -> Street View sweep -> rank loop (kept with intact imports and tests).
+
 ## Hard rules in code
 - **No self-matching:** fetched street/satellite imagery and `ref_crops/` are rejected as `match` queries.
 - **Single gate:** neither the LLM nor `_spot_snap.py` can directly set `CONFIRMED`; everything goes through `_detective_gate.enforce_proof_gate`.

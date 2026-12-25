@@ -1,4 +1,8 @@
-"""End-to-end loop: intake -> OSM clusters -> Street View sweeps -> ranking -> refine."""
+"""Legacy v1 OSM-cluster loop (superseded by ``geo_rails.detective.investigate``).
+
+Retained for backward-compatible ``geo-rails loop`` CLI and direct imports:
+intake -> OSM clusters -> Street View sweeps -> ranking -> refine.
+"""
 
 from __future__ import annotations
 
