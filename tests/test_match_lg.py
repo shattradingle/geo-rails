@@ -144,6 +144,7 @@ def test_match_lightglue_uses_warm_daemon_and_falls_back_on_bad_reply(tmp_path, 
     assert [h.inliers for h in hits] == [15]
 
     monkeypatch.setattr(_aidet_client, "call_aidet", lambda *_a, **_k: {"results": [{"bad": 1}]})
+    monkeypatch.setattr(match_lg, "AIDET_PYTHON", Path(__file__))
     monkeypatch.setattr(
         match_lg.subprocess,
         "run",

@@ -115,6 +115,7 @@ def test_warm_outage_falls_back_to_one_shot(
         return _proc("[0.1, 0.9]\n")
 
     monkeypatch.setattr(zs, "call_aidet", lambda *a, **kw: None)
+    monkeypatch.setattr(zs, "AIDET_PYTHON", Path(__file__))
     monkeypatch.setattr(zs.subprocess, "run", fake_run)
     assert zs.score_prompts(_image(tmp_path), ["a", "b"]) == (0.1, 0.9)
     assert len(calls) == 1
@@ -136,6 +137,7 @@ def test_worker_error_and_timeout_are_typed(
 ) -> None:
     image = _image(tmp_path)
     monkeypatch.setattr(zs, "call_aidet", lambda *a, **kw: None)
+    monkeypatch.setattr(zs, "AIDET_PYTHON", Path(__file__))
     monkeypatch.setattr(
         zs.subprocess, "run", lambda *a, **kw: _proc("", 3, "CUDA out of memory")
     )
@@ -165,6 +167,7 @@ def test_main_reports_usage_and_errors(tmp_path: Path, capsys, monkeypatch) -> N
     assert "usage" in capsys.readouterr().err
 
     monkeypatch.setattr(zs, "call_aidet", lambda *a, **kw: None)
+    monkeypatch.setattr(zs, "AIDET_PYTHON", Path(__file__))
     monkeypatch.setattr(zs.subprocess, "run", lambda *a, **kw: _proc("[0.5]"))
     assert zs.main([str(_image(tmp_path)), "a"]) == 0
     assert json.loads(capsys.readouterr().out) == {"scores": [0.5]}

@@ -19,8 +19,8 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install system tools (ffmpeg, tesseract)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg tesseract-ocr
+      - name: Install system tools (ffmpeg, tesseract, poppler-utils)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg tesseract-ocr poppler-utils
       - name: Install package and dev dependencies
         run: |
           python -m pip install --upgrade pip
