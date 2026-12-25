@@ -82,13 +82,15 @@ def stage_views(out_dir: Path, stage_name: str, prefix: str,
     """Fetch into a private stage, then prefix-move files up to ``out_dir``."""
     with _STAGE_LOCK:
         out_dir.mkdir(parents=True, exist_ok=True)
+        existing = {p.name for p in out_dir.iterdir()}
         stage = out_dir / stage_name
+        actual_prefix = prefix
         bump = 2
-        while stage.exists():
+        while stage.exists() or any(name.startswith(actual_prefix) for name in existing):
             stage = out_dir / f"{stage_name}_{bump}"
+            actual_prefix = f"{prefix.rstrip('_')}_{bump}_"
             bump += 1
         stage.mkdir()
-    actual_prefix = prefix if stage.name == stage_name else f"{prefix.rstrip('_')}_{stage.name.rsplit('_', 1)[-1]}_"
     try:
         views = fetch(stage)
         moved: dict[Path, Path] = {}
