@@ -87,6 +87,12 @@ def test_hybrid_recall_uses_live_rank_with_both_cutoffs(tmp_path, monkeypatch):
     stats = bench.score(result, index, manifest)
     assert stats["hybrid"] == dict(empty=0, hits_at_5_25km=0, hits_at_20_1km=1)
     assert "live" not in stats
+    assert stats["stageable"] == dict(views=20, hits_within_1km=1, hits_within_250m=1)
+    # A near reference after ten distinct distant seeds cannot be staged.
+    result["a"]["hybrid"] = [dict(lat=i, lon=0) for i in range(1, 11)] + [dict(lat=0, lon=0)]
+    stats = bench.score(result, index, manifest)
+    assert stats["hybrid"]["hits_at_20_1km"] == 1
+    assert stats["stageable"] == dict(views=10, hits_within_1km=0, hits_within_250m=0)
 
 
 @pytest.mark.parametrize("hybrid", [True, False])
@@ -204,7 +210,8 @@ def test_places_batch_preserves_live_hits_and_pins_asset(tmp_path, monkeypatch):
         rows = [(str(p), i, 0, "ref", bench.sha256_file(p)) for i, p in enumerate(paths)]
         return rows, [0.1] * len(rows)
 
-    def rerank(query, ranked, threshold, asset, *, eligible):
+    def rerank(query, ranked, threshold, asset, *, eligible, bonuses):
+        assert not bonuses
         assert asset == wheel and not eligible(str(query), bench.sha256_file(query))
         events.append("street")
         return ranked[::-1]

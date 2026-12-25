@@ -28,7 +28,10 @@ from . import (
     reference_index,
 )
 from ._detective_deadline import await_future, current_deadline, expired, shutdown_pool
-from ._detective_intake_consensus import register_consensus_priors
+from ._detective_intake_consensus import (
+    register_consensus_priors,
+    register_geoclip_points,
+)
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext
 from ._match_mask import extract_pure_crops, person_box_for, prepare_match_query
@@ -184,8 +187,8 @@ def _geoclip_worker(ctx: ToolContext) -> dict[str, Any]:
         ctx.query_image, top_k=TOP_HOTSPOTS,
         timeout=max(ctx.timeout, RAIL_TIMEOUT_S),
     )
-    rows = _hotspot_rows(result)
-    return {"ok": True, "hotspots": rows}
+    points = [p.to_dict() for p in getattr(result, "predictions", ())[:TOP_HOTSPOTS]]
+    return {"ok": True, "hotspots": _hotspot_rows(result), "predictions": points}
 
 
 def _mask_worker(ctx: ToolContext) -> dict[str, Any]:
@@ -285,6 +288,18 @@ def _await_rail(name: str, fut: Any, deadline: float | None) -> tuple[bool, dict
     return False, val
 
 
+def _retrieve_worker(ctx: ToolContext, plonk_future: Any, deadline: float) -> dict:
+    """Only hybrid retrieval depends on PLONK. Other intake jobs can run concurrently."""
+    spots = None
+    if os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1":
+        _, result = _await_rail("plonk", plonk_future, deadline)
+        if result.get("ok"):
+            spots = result.get("hotspots") or None
+    if expired(deadline):
+        raise TimeoutError("retrieval exceeded Turn-0 deadline")
+    return reference_index.retrieve(ctx, plonk_hotspots=spots, allow_visual_fallback=True)
+
+
 def _run_intake_pool(
     ctx: ToolContext, prior_ctx: ToolContext, person_box: tuple[int, int, int, int] | None,
     jobs: dict[str, Any], order: tuple[str, ...], *,
@@ -302,6 +317,11 @@ def _run_intake_pool(
             "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
             **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
         }
+        if use_retrieval:
+            futures["retrieval"] = pool.submit(
+                _guard, "retrieval", lambda c: _retrieve_worker(c, futures["plonk"], eff_deadline), ctx,
+            )
+            order = (*order, "retrieval")
         hit, ocr = _await_rail("ocr", futures["ocr"], eff_deadline)
         timed_out |= hit
         rev_future = (
@@ -312,16 +332,6 @@ def _run_intake_pool(
         for name in order:
             if name != "ocr":
                 hit, results[name] = _await_rail(name, futures[name], eff_deadline)
-                timed_out |= hit
-        if use_retrieval:
-            if expired(eff_deadline):
-                timed_out = True
-                results["retrieval"] = {"ok": False, "error": "TimeoutError: retrieval exceeded Turn-0 deadline"}
-            else:
-                plonk_res = results["plonk"]
-                spots = (plonk_res.get("hotspots") or None) if isinstance(plonk_res, dict) and plonk_res.get("ok") else None
-                ret_fut = pool.submit(_guard, "retrieval", lambda c: reference_index.retrieve(c, plonk_hotspots=spots), ctx)
-                hit, results["retrieval"] = _await_rail("retrieval", ret_fut, eff_deadline)
                 timed_out |= hit
         if rev_future is not None:
             hit, reverse_result = _await_rail("reverse", rev_future, min(eff_deadline, time.monotonic() + REVERSE_TIMEOUT_S))
@@ -409,5 +419,6 @@ def run_turn0_intake(
     if "retrieval" in results:
         reference_index.register(ctx, results["retrieval"])
         report["retrieval"] = results["retrieval"]
+    register_geoclip_points(board, results["geoclip"])
     report["localizability"] = _localizability.assess_localizability(report)
     return report

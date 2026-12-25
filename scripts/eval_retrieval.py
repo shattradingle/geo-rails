@@ -96,15 +96,21 @@ def score(results: dict, index: Path, manifest: Path) -> dict:
     nearest = []
     modes = ("hybrid",) if "hybrid" in next(iter(results.values())) else ("live", "ungated")
     distances = {mode: [] for mode in modes}
+    stageable = []
     for row in rows:
         result = results[row.id]
         if (manifest.parent / row.image).resolve() != result["image"]:
             raise ValueError("input image does not match manifest ID")
         nearest.append(min(distance_m(row.gt_lat, row.gt_lon, *p) for p in points))
+        if "hybrid" in modes:
+            hits = result["hybrid"][:20]
+            alternate, nearby = reference_index.split_views(hits[:5], hits[5:])
+            stageable.append([distance_m(row.gt_lat, row.gt_lon, h["lat"], h["lon"])
+                              for h in hits[:5] + alternate + nearby])
         for mode, runs in distances.items():
             runs.append([distance_m(row.gt_lat, row.gt_lon, h["lat"], h["lon"])
                          for h in result[mode]])
-    return {
+    summary = {
         "status": "UNVERIFIED",
         "cases": len(rows),
         "catalog_rows": len(points),
@@ -117,6 +123,13 @@ def score(results: dict, index: Path, manifest: Path) -> dict:
             "hits_at_20_1km": sum(any(x <= 1000 for x in d[:20]) for d in runs),
         } for mode, runs in distances.items()},
     }
+    if "hybrid" in modes:
+        summary["stageable"] = {
+            "views": sum(map(len, stageable)),
+            "hits_within_1km": sum(any(x <= 1000 for x in d) for d in stageable),
+            "hits_within_250m": sum(any(x <= 250 for x in d) for d in stageable),
+        }
+    return summary
 
 
 def _places_settings(hybrid: bool) -> dict:

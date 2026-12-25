@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -177,6 +178,23 @@ def _result_from_probs(image_path: str | os.PathLike[str], coords: np.ndarray,
                          predictions, hotspots)
 
 
+@lru_cache(maxsize=1)
+def _normalized_gallery(root: Path, _stamps: tuple) -> tuple[np.ndarray, np.ndarray]:
+    """Keep one normalized gallery. File replacements and in-place edits miss the cache."""
+    coords = load_gallery(root)
+    gallery = cached_features(root / GALLERY_CACHE, len(coords))
+    if gallery is None:
+        raise ValueError("invalid cached GeoCLIP gallery")
+    gallery /= np.linalg.norm(gallery, axis=1, keepdims=True)
+    gallery.setflags(write=False)
+    return coords, gallery
+
+
+def _gallery_stamp(path: Path) -> tuple[int, ...]:
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def _cached_inference(
     image_path: str | os.PathLike[str], top_k: int, radius_km: float, root: Path
 ) -> GeoClipResult | None:
@@ -184,20 +202,23 @@ def _cached_inference(
     started = time.monotonic()
     image_path = Path(image_path)
     image_features = image_features_path(image_path, root)
-    required = (root / GALLERY_CACHE, image_features, root / LOGIT_SCALE_CACHE)
-    if not all(path.is_file() for path in required):
-        return None
-    coords = load_gallery(root)
     image = cached_features(image_features, 1)
     if image is None:
         return None
-    gallery = cached_features(required[0], len(coords))
-    if gallery is None:
+    try:
+        with (root / LOGIT_SCALE_CACHE).open("rb") as stream:
+            scale = np.lib.format.read_array(stream, allow_pickle=False)
+        if scale.size != 1 or scale.dtype.kind != "f":
+            return None
+        multiplier = math.exp(float(scale.item()))
+        if not 0 < multiplier < np.finfo(np.float32).max:
+            return None
+        stamps = tuple(_gallery_stamp(root / name) for name in (GALLERY_CACHE, "coordinates_100K.csv"))
+        coords, gallery = _normalized_gallery(root.resolve(), stamps)
+    except (OSError, ValueError, OverflowError, EOFError):
         return None
-    gallery = gallery / np.linalg.norm(gallery, axis=1, keepdims=True)
     image = image / np.linalg.norm(image, axis=1, keepdims=True)
-    logit_scale = float(np.load(required[2]).reshape(-1)[0])
-    logits = math.exp(logit_scale) * (image @ gallery.T)[0]
+    logits = multiplier * (image @ gallery.T)[0]
     logits -= logits.max()
     probs = np.exp(logits)
     probs /= probs.sum()
@@ -273,7 +294,12 @@ def predict_geoclip(
         raise FileNotFoundError(f"image missing: {image_path}")
     root = ensure_weights(weights_dir)
 
-    if force_subprocess or not _local_stack():
+    local_stack = _local_stack()
+    if not force_subprocess and not local_stack:
+        cached = _cached_inference(image_path, top_k, radius_km, root)
+        if cached is not None:
+            return cached
+    if force_subprocess or not local_stack:
         exe = Path(python_exe or AIDET_PYTHON)
         if not exe.is_file():
             raise FileNotFoundError(f"aidet interpreter missing: {exe}")

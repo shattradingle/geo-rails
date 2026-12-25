@@ -54,10 +54,12 @@ def step_along_bearing(
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Fast local planar distance; accurate enough under a few km."""
-    dx = (lon2 - lon1) * 111_320.0 * math.cos(math.radians((lat1 + lat2) / 2))
-    dy = (lat2 - lat1) * 110_574.0
-    return math.hypot(dx, dy)
+    """Great-circle distance, including polar and date-line crossings."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dy = math.sin((p2 - p1) / 2)
+    dx = math.sin(math.radians(lon2 - lon1) / 2)
+    h = dy * dy + math.cos(p1) * math.cos(p2) * dx * dx
+    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(min(h, 1.0)))
 
 
 def merge_angle_intervals(

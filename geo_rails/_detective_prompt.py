@@ -221,6 +221,17 @@ def _rail_lines(intake: dict[str, Any]) -> list[str]:
                     if _finite_coord(s.get("lat")) and _finite_coord(s.get("lon"))]
         if rendered:
             lines.append(f"Turn-0 {name} top: " + " | ".join(rendered))
+    geo = intake.get("geoclip")
+    for label, rows in (
+        ("Local references (verify by ID with match and candidate_images=[])", retrieval.get("alternatives")),
+        ("GeoCLIP alternatives (same prior, verify independently)",
+         geo.get("gallery_points") if isinstance(geo, dict) and geo.get("ok") else None),
+    ):
+        points = [f"{p['candidate_id']} {p['lat']:.5f},{p['lon']:.5f}"
+                  for p in _row_dicts(rows)[:5]
+                  if p.get("candidate_id") and _finite_coord(p.get("lat")) and _finite_coord(p.get("lon"))]
+        if points:
+            lines.append(f"{label}: " + " | ".join(points))
     return lines
 
 

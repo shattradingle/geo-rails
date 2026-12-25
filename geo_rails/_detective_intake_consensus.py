@@ -147,3 +147,36 @@ def register_consensus_priors(
         if isinstance(payload, dict) and payload.get("ok"):
             payload["registered"] = by_source.get(src, [])
     return ids
+
+
+def register_geoclip_points(board: Board, result: dict[str, Any]) -> None:
+    """Retain distinct gallery predictions that a broad hotspot centroid can hide.
+
+    These are correlated alternatives, never extra votes for the parent cluster.
+    Run after all primary registrations to preserve their IDs and weights.
+    """
+    predictions = result.pop("predictions", ())
+    if not result.get("ok") or not isinstance(predictions, (list, tuple)):
+        return
+    points = []
+    with board.lock:
+        for row in predictions[:MAX_PRIORS]:
+            if not isinstance(row, dict):
+                continue
+            lat, lon, prob = (_finite(row.get(k)) for k in ("lat", "lon", "probability"))
+            if (lat is None or lon is None or prob is None or not 0 < prob <= 1
+                    or abs(lat) > 90 or abs(lon) > 180):
+                continue
+            if any(geo_math.distance_m(lat, lon, c.lat, c.lon) < 250
+                   for c in board.candidates.values()):
+                continue
+            cid = upsert_candidate(
+                board, f"GeoCLIP gallery point {lat:.4f},{lon:.4f}", lat, lon,
+                "turn0 geoclip gallery prior", next_id(board, "p"),
+                probability_share=min(prob, 0.05),
+            )
+            points.append({"candidate_id": cid, "lat": lat, "lon": lon})
+            if len(points) == 5:
+                break
+    if points:
+        result["gallery_points"] = points

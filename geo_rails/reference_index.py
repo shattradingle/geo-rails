@@ -19,7 +19,7 @@ from . import _reference_cache, _reference_places, geoclip
 from ._detective_tools_base import ToolContext, next_id, upsert_candidate
 from ._img_dup import ReferenceGuard
 from .embed_vpr import embed_vpr
-from .geo_math import distance_m
+from .geo_math import EARTH_RADIUS_M, distance_m
 
 # Calibrated from zero-leak (same-uploader/sequence excluded) catalog LOO (n=4,516):
 # at 0.25, <=1 km recall was 30.7% (65/212) and fresh_v1 was 75/80 empty (93.8%);
@@ -30,6 +30,7 @@ DEFAULT_MIN_SIMILARITY = 0.10
 DEFAULT_STRONG_SIMILARITY = 0.25
 PLONK_PRIOR_WEIGHT = 0.25
 PLONK_PRIOR_SCALE_KM = 250.0
+STAGE_RADIUS_M = 1500
 
 
 def _min_similarity(raw: float | str | None = None) -> float:
@@ -146,14 +147,20 @@ def _plonk_boosts(coords, plonk_hotspots: list[dict] | None) -> list[float] | No
     valid = _valid_plonk_hotspots(plonk_hotspots)
     if not valid:
         return None
-    boosts = []
-    for clat, clon in coords:
-        best = max(
-            prob * math.exp(-(distance_m(clat, clon, hlat, hlon) / 1000.0) / PLONK_PRIOR_SCALE_KM)
-            for hlat, hlon, prob in valid
-        )
-        boosts.append(best)
-    return boosts
+    if len(coords) == 0:
+        return []
+    # Work in radians and keep only one catalog-sized vector per intermediate.
+    lat, lon = np.radians(coords).T
+    cos_lat = np.cos(lat)
+    best = np.zeros(len(coords))
+    scale = 2 * EARTH_RADIUS_M / (1000 * PLONK_PRIOR_SCALE_KM)
+    for hlat, hlon, prob in valid:
+        phi, lam = math.radians(hlat), math.radians(hlon)
+        h = np.sin((lat - phi) / 2) ** 2
+        h += cos_lat * math.cos(phi) * np.sin((lon - lam) / 2) ** 2
+        decay = np.exp(-scale * np.arcsin(np.sqrt(np.clip(h, 0, 1))))
+        np.maximum(best, prob * decay, out=best)
+    return best.tolist()
 
 
 def _rank(
@@ -164,13 +171,24 @@ def _rank(
     coords = [(r[1], r[2]) for r in rows] if hybrid else None
     geo = _geo_scores(query, coords) if hybrid else None
     plonk = _plonk_boosts(coords, plonk_hotspots) if hybrid and coords is not None else None
-    return _order(rows, scores, geo, threshold, plonk=plonk)
+    ranked = _order(rows, scores, geo, threshold, plonk=plonk)
+    # A city rerank must add to the same fused score, while the reported
+    # GeoCLIP similarity remains the original cosine.
+    bonuses = {}
+    if plonk is not None and os.getenv("GEO_RAILS_REFERENCE_PLACES"):
+        bonuses = {row[4]: PLONK_PRIOR_WEIGHT * value
+                   for row, value in zip(rows, plonk, strict=True)}
+    return ranked, bonuses
+
+
+class GeoScoringUnavailable(RuntimeError):
+    """The optional coordinate scorer could not be reached."""
 
 
 def _geo_scores(query: Path, coords):
     geo = geoclip.score_coords(query, coords, timeout=15)
     if geo is None:
-        raise RuntimeError("GeoCLIP reference scoring unavailable")
+        raise GeoScoringUnavailable("GeoCLIP reference scoring unavailable")
     return geo
 
 
@@ -215,20 +233,20 @@ def _filtered_hits(
     if limit < 1:
         raise ValueError("limit must be positive")
     try:
-        ranked = _rank(index_path, vector, query_path, threshold, hybrid, plonk_hotspots=plonk_hotspots)
+        ranked, bonuses = _rank(index_path, vector, query_path, threshold, hybrid, plonk_hotspots=plonk_hotspots)
     except sqlite3.Error as exc:
         raise ValueError("unreadable MegaLoc index") from exc
-    return _select_hits(ranked, query_path, limit, threshold, hybrid=hybrid)
+    return _select_hits(ranked, query_path, limit, threshold, hybrid=hybrid, bonuses=bonuses)
 
 
-def _select_hits(ranked, query_path: Path, limit: int, threshold: float, *, hybrid: bool):
+def _select_hits(ranked, query_path: Path, limit: int, threshold: float, *, hybrid: bool, bonuses=None):
     """Use the same reranking and exclusions in live and batched retrieval."""
     guard = ReferenceGuard(query_path)
     places = os.getenv("GEO_RAILS_REFERENCE_PLACES")
     if hybrid and places:
         ranked = _reference_places.rerank(
             query_path, ranked, _strong_threshold(threshold), Path(places).expanduser(),
-            eligible=guard.accepts,
+            eligible=guard.accepts, bonuses=bonuses,
         )
     hits = []
     candidates = _diversify(ranked, hits) if hybrid else ranked
@@ -268,18 +286,45 @@ def _checked_hit(guard, score, geo, row, hits):
     return hit
 
 
-def retrieve(ctx: ToolContext, *, plonk_hotspots: list[dict] | None = None) -> dict:
+def split_views(seeds: list[dict], extra: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Give high-ranked outlying views a separate pin, never a distant match binding."""
+    alternatives, nearby = [], []
+    for view in extra:
+        if any(distance_m(view["lat"], view["lon"], pin["lat"], pin["lon"]) <= STAGE_RADIUS_M
+               for pin in chain(seeds, alternatives)):
+            nearby.append(view)
+        elif len(alternatives) < 5:
+            alternatives.append(view)
+    return alternatives, nearby
+
+
+def retrieve(
+    ctx: ToolContext, *, plonk_hotspots: list[dict] | None = None,
+    allow_visual_fallback: bool = False,
+) -> dict:
     index = Path(os.environ["GEO_RAILS_REFERENCE_INDEX"]).expanduser()
     threshold = _min_similarity()
     hybrid = os.getenv("GEO_RAILS_REFERENCE_HYBRID") == "1"
     vector = _encode([str(ctx.query_image)])[0]
-    ranked = _filtered_hits(
-        index, Path(ctx.query_image), vector, 20 if hybrid else 5, threshold,
-        hybrid=hybrid, plonk_hotspots=plonk_hotspots,
-    )
+    fallback = False
+    try:
+        ranked = _filtered_hits(
+            index, Path(ctx.query_image), vector, 20 if hybrid else 5, threshold,
+            hybrid=hybrid, plonk_hotspots=plonk_hotspots,
+        )
+    except GeoScoringUnavailable:
+        if not allow_visual_fallback:
+            raise
+        # Only a missing scorer permits fallback. Malformed scores still fail.
+        hybrid, fallback = False, True
+        ranked = _filtered_hits(index, Path(ctx.query_image), vector, 5, threshold)
     result = {"ok": True, "min_similarity": threshold, "hybrid": hybrid, "hits": [h for _, h in ranked[:5]]}
+    if fallback:
+        result["fallback"] = "geoclip_unavailable"
     if hybrid:
-        result["additional_views"] = [h for _, h in ranked[5:]]
+        result["alternatives"], result["additional_views"] = split_views(
+            result["hits"], [h for _, h in ranked[5:]],
+        )
         result["places"] = bool(os.getenv("GEO_RAILS_REFERENCE_PLACES"))
         result["plonk_fused"] = bool(_valid_plonk_hotspots(plonk_hotspots))
     return result
@@ -294,7 +339,7 @@ def _stage_nearby(ctx: ToolContext, ids: list[str], views: list[dict]) -> None:
         distance, cid = min((distance_m(lat, lon, cand.lat, cand.lon), cand.id)
                             for cand in (ctx.board.candidates[key] for key in ids))
         # Match can refine a seed to a verified view at most 1.5 km away.
-        if distance <= 1500 and path not in ctx.candidate_views[cid]:
+        if distance <= STAGE_RADIUS_M and path not in ctx.candidate_views[cid]:
             ctx.candidate_views[cid].append(path)
             ctx.view_coords[path] = lat, lon
 
@@ -303,7 +348,9 @@ def register(ctx: ToolContext, result: dict) -> None:
     threshold = _min_similarity(result.get("min_similarity"))
     strong = _strong_threshold(threshold)
     ids = []
-    for hit in result.get("hits", []):
+    primary = result.get("hits", [])
+    alternatives = result.get("alternatives", []) if result.get("hybrid") is True else []
+    for rank, hit in enumerate(chain(primary, alternatives)):
         path = hit.pop("path", None)
         if not path:
             continue
@@ -314,7 +361,7 @@ def register(ctx: ToolContext, result: dict) -> None:
         below_floor = sim < threshold
         if below_floor and not (result.get("hybrid") is True and type(geo) in (int, float) and -1 <= geo <= 1):
             continue
-        prior_only = sim < strong
+        prior_only = rank >= len(primary) or sim < strong
         has_geo = type(geo) in (int, float) and math.isfinite(geo) and -1 <= geo <= 1
         lat, lon = hit["lat"], hit["lon"]
         label = (
