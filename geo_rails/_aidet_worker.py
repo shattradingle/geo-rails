@@ -1,8 +1,9 @@
 """Warm aidet daemon: keeps PyTorch models resident across detective turns.
 
-Runs under ``~/.venvs/aidet/bin/python`` and never imports torch at module load,
-so the zero venv can import this file for protocol tests. The LRU cache caps us
-at two heavy models to stay below the 2.5 GiB RSS budget on this 4.2 GiB box.
+Runs under the configured ML worker Python (``GEO_RAILS_WORKER_PYTHON``) and
+never imports torch at module load, so lightweight runtimes can import this
+file for protocol tests. The LRU cache caps us at two heavy models to keep RSS
+bounded under ``RSS_LIMIT_BYTES``.
 """
 
 from __future__ import annotations

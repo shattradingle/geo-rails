@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .geo_math import step_along_bearing as step_along_bearing
+from .state import default_work_dir
 from .visual import (
     CaptureResult,
     ImageStats,
@@ -235,7 +236,7 @@ def capture_streetview(lat: float, lon: float, heading: int = 0, out_path: str |
         raise ValueError(f"lat/lon out of range: {lat},{lon}")
     if backend not in {"auto", "http", "browser"}:
         raise ValueError(f"unknown backend: {backend}")
-    target = Path(out_path or Path.home() / "tmp/geo" / f"streetview_{lat}_{lon}_{heading}.png")
+    target = Path(out_path or default_work_dir(f"streetview_{lat}_{lon}_{heading}.png"))
     if backend != "browser" and (page_factory is None or backend == "http"):
         primary = _http_capture(lat, lon, heading, target)
         if primary is not None:
@@ -248,7 +249,7 @@ def capture_streetview(lat: float, lon: float, heading: int = 0, out_path: str |
 def capture_mapillary(lat: float, lon: float, out_path: str | os.PathLike[str] | None = None, *, page_factory: PageFactory | None = None, timeout_ms: int = 45000) -> CaptureResult:
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(f"lat/lon out of range: {lat},{lon}")
-    target = Path(out_path or Path.home() / "tmp/geo" / f"mapillary_{lat}_{lon}.png")
+    target = Path(out_path or default_work_dir(f"mapillary_{lat}_{lon}.png"))
     factory = page_factory or _page
     url = MAPILLARY_URL.format(lat=lat, lon=lon)
 
@@ -293,7 +294,7 @@ def upload_lens(image_path: str | os.PathLike[str], out_dir: str | os.PathLike[s
     src = Path(image_path)
     if not src.is_file():
         raise FileNotFoundError(f"lens input missing: {src}")
-    target = Path(out_dir or Path.home() / "tmp/geo") / f"lens_{src.stem}.png"
+    target = Path(out_dir or default_work_dir()) / f"lens_{src.stem}.png"
     factory = page_factory or _page
 
     with factory() as page:

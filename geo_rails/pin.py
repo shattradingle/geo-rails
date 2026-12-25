@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import overpass, streetview, sweep
 from .state import atomic_json as atomic_json
+from .state import default_work_dir
 from .streetview import UIError
 
 CAPTURE_ERRORS = UIError + (RuntimeError, ValueError, FileNotFoundError)
@@ -167,7 +168,7 @@ def run_verify(
     timeout: float = 60.0,
 ) -> dict[str, object]:
     """OSM candidates -> Street View captures; partial failures are kept."""
-    target_dir = Path(out_dir or Path.home() / "tmp/geo/verify")
+    target_dir = Path(out_dir or default_work_dir("verify"))
     candidates = overpass.fetch_candidates(bbox, tags, limit, timeout=timeout)
     if not candidates:
         raise CliError("overpass returned no candidate pins")

@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ._geoclip_assets import AIDET_PYTHON
+from ._geoclip_assets import AIDET_PYTHON, resolve_worker_python
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SPAWN_WAIT_S = 8.0
@@ -42,7 +42,9 @@ def _disabled() -> bool:
 
 
 def _python_exe() -> Path:
-    return Path(os.environ.get("GEO_AIDET_PYTHON", AIDET_PYTHON))
+    if "GEO_AIDET_PYTHON" in os.environ:
+        return Path(os.environ["GEO_AIDET_PYTHON"])
+    return resolve_worker_python() if os.environ.get("GEO_RAILS_WORKER_PYTHON") else Path(AIDET_PYTHON)
 
 
 def _spawn_wait() -> float:

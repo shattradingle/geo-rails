@@ -20,9 +20,9 @@ import numpy as np
 import onnxruntime as ort
 
 from . import crops, profile_audio
-from .state import atomic_json
+from .state import atomic_json, default_models_dir
 
-DEFAULT_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
+DEFAULT_ONNX = default_models_dir() / "yolo11n.onnx"
 PROBE_TIMEOUT = 30.0
 
 

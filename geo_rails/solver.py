@@ -21,7 +21,7 @@ from ._solver_intake import _intake
 from ._solver_support import (
     _candidate_views, _warn, ocr_hints, prioritize_near_rows, reject_eliminated_and_far,
 )
-from .state import atomic_json
+from .state import atomic_json, default_work_dir
 
 # _intake lives in _solver_intake, but tests patch these handles via solver.*.
 __all__ = ("solve_media", "street_api", "video", "profile_audio", "_match_mask")
@@ -29,7 +29,7 @@ __all__ = ("solve_media", "street_api", "video", "profile_audio", "_match_mask")
 logger = logging.getLogger(__name__)
 DEFAULT_HEADINGS = (0, 90, 180, 270)
 MAX_SWEEP = 6
-SOLVE_ROOT = Path.home() / "tmp" / "geo" / "solve"
+SOLVE_ROOT = default_work_dir("solve")
 _HASH_BYTES = 1 << 16
 # Off-road frames have no street sweep to rank; surface the DEM/satellite rails
 # instead of returning an abstain with no evidence at all.

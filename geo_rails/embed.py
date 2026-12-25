@@ -15,6 +15,7 @@ from pathlib import Path
 import requests
 
 from . import _aidet_client, streetclip
+from ._geoclip_assets import AIDET_PYTHON as AIDET_PYTHON
 from ._offstreet_safe import is_safe_public_url, safe_get
 
 MODULES = (
@@ -181,7 +182,6 @@ def report(
     }
 
 
-AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
 ROOT = Path(__file__).resolve().parents[1]
 
 

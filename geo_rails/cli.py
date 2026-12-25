@@ -1,4 +1,4 @@
-"""argparse wiring for geo-pin; domain logic lives in pin/loop/cluster/match."""
+"""argparse wiring for geo-rails; domain logic lives in pin/loop/cluster/match."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from . import (
     meta,
     overpass,
     pin,
+    state,
     streetview,
     video,
 )
@@ -210,9 +211,9 @@ def _cmd_loop(args: argparse.Namespace) -> int:
 def _add_discovery_parsers(sub: argparse._SubParsersAction) -> None:
     crop = sub.add_parser("crop", help="person-free crops + masked frame")
     crop.add_argument("image")
-    crop.add_argument("--out-dir", default=str(Path.home() / "tmp/geo"))
+    crop.add_argument("--out-dir", default=str(state.default_work_dir()))
     crop.add_argument(
-        "--onnx", default=str(Path.home() / "tmp/geo/models/yolo11n.onnx")
+        "--onnx", default=str(state.default_models_dir() / "yolo11n.onnx")
     )
     crop.add_argument("--person-frac")
     crop.set_defaults(func=_cmd_crop)
@@ -254,7 +255,7 @@ def _add_capture_parsers(sub: argparse._SubParsersAction) -> None:
     verify.add_argument("--bbox", required=True, help="south,west,north,east")
     verify.add_argument("--tag", action="append", required=True, help="key=value")
     verify.add_argument("--limit", type=int, default=5)
-    verify.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/verify"))
+    verify.add_argument("--out-dir", default=str(state.default_work_dir("verify")))
     verify.add_argument("--heading", type=int, default=0)
     verify.add_argument(
         "--headings", default="0", help="comma-separated sweep headings"
@@ -283,7 +284,7 @@ def _add_pipeline_parsers(sub: argparse._SubParsersAction) -> None:
     loop_cmd.add_argument("--radius", type=float, default=50.0)
     loop_cmd.add_argument("--limit", type=int, default=10)
     loop_cmd.add_argument("--headings", default="0,90,180,270")
-    loop_cmd.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/loop"))
+    loop_cmd.add_argument("--out-dir", default=str(state.default_work_dir("loop")))
     loop_cmd.add_argument("--refine", action="store_true")
     loop_cmd.add_argument("--timeout", type=float, default=90.0)
     loop_cmd.add_argument(
@@ -301,18 +302,18 @@ def _add_pipeline_parsers(sub: argparse._SubParsersAction) -> None:
 
     video_cmd = sub.add_parser("video", help="best frames + audio from a clip")
     video_cmd.add_argument("video")
-    video_cmd.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/video"))
+    video_cmd.add_argument("--out-dir", default=str(state.default_work_dir("video")))
     video_cmd.add_argument("--top-k", type=int, default=3)
     video_cmd.add_argument("--fps", type=float, default=1.0)
     video_cmd.add_argument(
-        "--onnx", default=str(Path.home() / "tmp/geo/models/yolo11n.onnx")
+        "--onnx", default=str(state.default_models_dir() / "yolo11n.onnx")
     )
     video_cmd.add_argument("--timeout", type=float, default=120.0)
     video_cmd.set_defaults(func=_cmd_video)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="geo-pin")
+    parser = argparse.ArgumentParser(prog="geo-rails")
     sub = parser.add_subparsers(dest="command", required=True)
     _add_discovery_parsers(sub)
     cli_extra.add_parsers(sub)

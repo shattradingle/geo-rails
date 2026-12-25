@@ -5,9 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 from dataclasses import asdict
-from pathlib import Path
 
 from . import cluster, pin, reverse, satellite
+from .state import default_work_dir
 
 ENGINES = ("bing", "yandex")
 
@@ -76,7 +76,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     sat = sub.add_parser("sat", help="stitch Esri satellite tiles around a point")
     sat.add_argument("lat", type=float)
     sat.add_argument("lon", type=float)
-    sat.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/sat"))
+    sat.add_argument("--out-dir", default=str(default_work_dir("sat")))
     sat.add_argument("--heading", type=float)
     sat.add_argument("--zoom", type=int, default=19)
     sat.add_argument("--fallback-zoom", type=int, default=18)
@@ -86,6 +86,6 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     rev = sub.add_parser("reverse", help="Yandex/Bing/Lens reverse visual search")
     rev.add_argument("image")
     rev.add_argument("--engine", choices=["bing", "yandex", "lens", "all"], default="all")
-    rev.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/reverse"))
+    rev.add_argument("--out-dir", default=str(default_work_dir("reverse")))
     rev.add_argument("--timeout", type=float, default=90.0)
     rev.set_defaults(func=cmd_reverse)

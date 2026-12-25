@@ -27,6 +27,7 @@ from . import (
     street_api,
 )
 from ._cli_v2_physics import add_physics_parsers
+from .state import default_work_dir
 
 SKY = sorted(chronoloc.SKY_CONDITIONS)
 
@@ -211,7 +212,7 @@ def _add_prior_parsers(sub: argparse._SubParsersAction) -> None:
     street = sub.add_parser("street", help="direct-HTTP street-level views")
     street.add_argument("lat", type=float)
     street.add_argument("lon", type=float)
-    street.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/street"))
+    street.add_argument("--out-dir", default=str(default_work_dir("street")))
     street.add_argument("--headings", default="0,90,180,270")
     street.add_argument("--sources", default="gsv,panoramax,kartaview")
     street.add_argument("--radius", type=float, default=60.0)
@@ -287,7 +288,7 @@ def _add_detective_parser(sub: argparse._SubParsersAction) -> None:
     cmd = sub.add_parser("investigate",
                          help="agentic vision-LLM detective loop")
     cmd.add_argument("media")
-    cmd.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/investigate"))
+    cmd.add_argument("--out-dir", default=str(default_work_dir("investigate")))
     cmd.add_argument("--context")
     cmd.add_argument("--max-steps", type=int, default=15)
     cmd.add_argument("--model-role", default=None)
@@ -350,7 +351,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
             str(Path.home() / ".config/geo_rails/roomprints.json"),
         ),
     )
-    ind.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/indoor"))
+    ind.add_argument("--out-dir", default=str(default_work_dir("indoor")))
     ind.add_argument("--no-vision", action="store_true")
     ind.set_defaults(func=cmd_indoor)
     from ._cli_v3 import add_v3_parsers

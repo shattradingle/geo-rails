@@ -7,7 +7,7 @@
 ### Loop and proof gate
 - `detective.py`: multi-turn search loop (`investigate`), parallel 2-3 action batching, mid-run role escalation, and `proof.png` output.
 - `_detective_intake.py`: initial pass running OCR, cue probes, PLONK, GeoCLIP, StreetCLIP priors, person masking, and optional SerpAPI Google Lens in parallel.
-- `_detective_gate.py`: proof gate (`enforce_proof_gate`). Grants `CONFIRMED` only on LightGlue/XFeat geometric `LOCK` (`>=25` inliers, or `LOCK` with `>=12` inliers), `>=4`-landmark pose resection (`<=50m` error), or an exact Nominatim match paired with a verified street-view match.
+- `_detective_gate.py`: proof gate (`enforce_proof_gate`). Grants `CONFIRMED` only when a candidate passes both geometric proof (LightGlue/XFeat `LOCK` with `>=12` inliers, `>=25` inliers with `vpr_sim >= 0.65`, or `>=4`-landmark pose resection `<=50m` error) and the uncalibrated `BayesianLedger` discipline (`>=2` independent positive lineages across `geometry`, `text`, `map`, `physics`, or `reference`; rival control; and zero blockers such as `same_image_copy_ref` or `competing_visual_lock`).
 - `_spot_snap.py`: post-loop close-in street-view VPR + geometry snapper. Probes a 5-point `110m` cross + optional `+/-45m` micro-step around unconfirmed candidates; rejects `ABSTAIN` texture matches and far warps.
 - `board.py`: thread-safe (`RLock`) hypothesis board tracking candidates, exclusions, evidence, and coordinate updates.
 

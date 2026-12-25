@@ -27,7 +27,20 @@ GALLERY_CACHE = "gallery_location_features_v1.npy"
 LOGIT_SCALE_CACHE = "logit_scale_v1.npy"
 CLIP_MODEL = "openai/clip-vit-large-patch14"
 _worker = Path.home() / ".venvs/aidet/bin/python"
-AIDET_PYTHON = Path(os.getenv("GEO_RAILS_WORKER_PYTHON") or (_worker if _worker.is_file() else sys.executable))
+
+
+def resolve_worker_python() -> Path:
+    """Resolve the ML worker Python executable from env overrides or fallback."""
+    for env_key in ("GEO_RAILS_WORKER_PYTHON", "GEO_AIDET_PYTHON"):
+        override = os.environ.get(env_key, "").strip()
+        if override:
+            return Path(override)
+    if os.environ.get("GEO_DISABLE_AIDET_PYTHON") != "1" and _worker.is_file():
+        return _worker
+    return Path(sys.executable)
+
+
+AIDET_PYTHON = resolve_worker_python()
 GALLERY_SIZE = 512
 
 

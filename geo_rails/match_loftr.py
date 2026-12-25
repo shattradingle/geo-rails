@@ -15,9 +15,9 @@ import cv2
 import numpy as np
 
 from . import match_lg, rectify
+from ._geoclip_assets import AIDET_PYTHON as AIDET_PYTHON
 
 ROOT = Path(__file__).resolve().parents[1]
-AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
 MAX_SIDE = 640
 RANSAC_PX = 4.0
 CONF_MIN = 0.70

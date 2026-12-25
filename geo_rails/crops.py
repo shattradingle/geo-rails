@@ -319,12 +319,14 @@ if __name__ == "__main__":
     import json
     import sys
 
+    from .state import default_models_dir, default_work_dir
+
     src = sys.argv[1]
-    outdir = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / "tmp/geo"
+    outdir = Path(sys.argv[2]) if len(sys.argv) > 2 else default_work_dir()
     onnx = (
         Path(sys.argv[3])
         if len(sys.argv) > 3
-        else Path.home() / "tmp/geo/models/yolo11n.onnx"
+        else default_models_dir() / "yolo11n.onnx"
     )
     frac = (
         tuple(float(v) for v in sys.argv[4].split(",")) if len(sys.argv) > 4 else None

@@ -7,9 +7,10 @@ from typing import Any
 
 from . import _match_mask, ocr_anchor, profile_audio, video
 from ._solver_support import _warn
+from .state import default_models_dir
 
 VIDEO_SUFFIXES = frozenset({".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"})
-YOLO_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
+YOLO_ONNX = default_models_dir() / "yolo11n.onnx"
 
 
 def _person_mask(image: Path, root: Path) -> tuple[Path, float | None]:

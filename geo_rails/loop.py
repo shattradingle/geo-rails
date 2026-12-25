@@ -9,10 +9,10 @@ from pathlib import Path
 
 from . import cluster, match, sweep
 from .geo_math import step_along_bearing
-from .state import atomic_json
+from .state import atomic_json, default_models_dir, default_work_dir
 
 logger = logging.getLogger(__name__)
-YOLO_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
+YOLO_ONNX = default_models_dir() / "yolo11n.onnx"
 
 
 class LoopError(RuntimeError):
@@ -183,7 +183,7 @@ def run_loop(
         raise LoopError(f"target image missing: {target_path}")
     if not 1 <= limit <= 20:
         raise LoopError("limit must be in 1..20")
-    root = Path(out_dir or Path.home() / "tmp/geo/loop")
+    root = Path(out_dir or default_work_dir("loop"))
     rank_target, ocr_text, preprocess = _intake(
         target_path, root, auto_mask=auto_mask, run_ocr=run_ocr
     )

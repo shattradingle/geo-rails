@@ -323,12 +323,84 @@ def _text_anchor(trace: list[dict], cand: Candidate) -> bool:
     return False
 
 
-def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, trace: list[dict]) -> bool:
-    same_copy = False
+def _center_near(res: dict[str, Any], cand: Candidate) -> bool:
+    center = res.get("center")
+    if not isinstance(center, list | tuple) or len(center) != 2:
+        return False
+    lat, lon = _finite_num(center[0]), _finite_num(center[1])
+    return (
+        lat is not None
+        and lon is not None
+        and abs(lat) <= 90
+        and abs(lon) <= 180
+        and geo_math.distance_m(lat, lon, cand.lat, cand.lon) <= NEAR_M
+    )
+
+
+def _map_corroboration(trace: list[dict[str, Any]], cand: Candidate) -> str | None:
+    """Return an independent spatial/map tool name corroborating ``cand`` within NEAR_M."""
+    for entry in trace:
+        res = entry.get("result")
+        if not entry.get("ok") or not isinstance(res, dict):
+            continue
+        action = str(entry.get("action") or "")
+        if action in {"overpass_intersect", "overpass_ring", "sat_scan"}:
+            if any(isinstance(r, dict) and _near_hit(r, cand) for r in _locations(res)):
+                return f"{action} spatial hit"
+    return None
+
+
+def _physics_corroboration(trace: list[dict[str, Any]], cand: Candidate) -> str | None:
+    """Return a corroborated physics check (shadow/skyline/celestial/calib) near ``cand``."""
+    for entry in trace:
+        res = entry.get("result")
+        if not entry.get("ok") or not isinstance(res, dict):
+            continue
+        action = str(entry.get("action") or "")
+        if not _center_near(res, cand):
+            continue
+        if action == "sun":
+            check = res.get("shadow_check")
+            if isinstance(check, dict) and check.get("plausible") is True:
+                return "sun shadow azimuth plausible"
+        elif action in {"skyline", "lidar_skyline"}:
+            if (_finite_num(res.get("score")) or 0.0) >= 0.25:
+                return f"{action} horizon match"
+        elif action in {"shadow", "celestial", "camera_calib"}:
+            if res.get("plausible") is True or res.get("consistent") is True:
+                return f"{action} physics check"
+    return None
+
+
+def _reference_corroboration(trace: list[dict[str, Any]], cand: Candidate) -> str | None:
+    """Return an independent geocoder/reverse anchor matching ``cand`` within NEAR_M."""
+    for entry in trace:
+        res = entry.get("result")
+        if not entry.get("ok") or not isinstance(res, dict):
+            continue
+        action = str(entry.get("action") or "")
+        if action in {"nominatim", "reverse"}:
+            if any(isinstance(r, dict) and _near_hit(r, cand) for r in _locations(res)):
+                return f"{action} geo anchor"
+    return None
+
+
+def _record_corroboration(ledger: BayesianLedger, cand: Candidate, trace: list[dict]) -> None:
     if _pose_proof(trace, cand)[0]:
         ledger.add_evidence(cand.id, 40.0, "computed", "geometry", note="landmark resection")
     if _text_anchor(trace, cand):
         ledger.add_evidence(cand.id, 12.0, "zoomed_ocr", "text", note="OCR agrees with mapped name")
+    if map_note := _map_corroboration(trace, cand):
+        ledger.add_evidence(cand.id, 6.0, "observation", "map", note=map_note)
+    if phys_note := _physics_corroboration(trace, cand):
+        ledger.add_evidence(cand.id, 6.0, "observation", "physics", note=phys_note)
+    if ref_note := _reference_corroboration(trace, cand):
+        ledger.add_evidence(cand.id, 6.0, "observation", "reference", note=ref_note)
+
+
+def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, trace: list[dict]) -> bool:
+    same_copy = False
+    _record_corroboration(ledger, cand, trace)
     for entry in trace:
         if entry.get("action") != "match":
             continue

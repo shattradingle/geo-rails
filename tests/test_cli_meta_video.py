@@ -65,6 +65,6 @@ def test_video_command_passes_options(capsys, monkeypatch):
         "out_dir": "/tmp/out",
         "top_k": 2,
         "fps": 2.0,
-        "onnx": str(cli.Path.home() / "tmp/geo/models/yolo11n.onnx"),
+        "onnx": str(cli.state.default_models_dir() / "yolo11n.onnx"),
     }
     assert payload["frames"][0]["rank"] == 1

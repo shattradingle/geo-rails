@@ -10,6 +10,7 @@ from pathlib import Path
 import requests
 
 from . import street_api
+from .state import default_work_dir
 from .streetview import PageFactory, UIError, _page, capture_on_page, image_stats
 
 DEFAULT_HEADINGS = (0, 90, 180, 270)
@@ -135,7 +136,7 @@ def capture_pins_sweep(
     if backend not in {"auto", "http", "browser"}:
         raise ValueError(f"unknown backend: {backend}")
     checked = _checked_headings(headings)
-    root = Path(out_dir or Path.home() / "tmp/geo/sweep")
+    root = Path(out_dir or default_work_dir("sweep"))
     factory = page_factory or _page
     if backend != "browser" and (page_factory is None or backend == "http"):
         results, missing = _http_pins(points, checked, root, DEFAULT_RADIUS_M)

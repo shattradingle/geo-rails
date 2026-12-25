@@ -17,10 +17,10 @@ from typing import Any
 import cv2
 import numpy as np
 
+from ._geoclip_assets import AIDET_PYTHON as AIDET_PYTHON
 from ._match_geometry import spatial_inliers
 
 ROOT = Path(__file__).resolve().parents[1]
-AIDET_PYTHON = Path.home() / ".venvs/aidet/bin/python"
 DEFAULT_FEATURE = "superpoint"
 MAX_SIDE = 800
 RANSAC_PX = 5.0

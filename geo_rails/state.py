@@ -9,6 +9,25 @@ from collections.abc import Iterable
 from pathlib import Path
 
 
+def default_work_dir(*parts: str) -> Path:
+    """Return configurable scratch output directory (env GEO_RAILS_WORK_DIR or tempdir)."""
+    override = os.environ.get("GEO_RAILS_WORK_DIR", "").strip()
+    base = Path(override).expanduser() if override else Path(tempfile.gettempdir()) / "geo-rails"
+    return base.joinpath(*parts)
+
+
+def default_models_dir() -> Path:
+    """Return configurable local model cache directory with legacy fallback."""
+    override = os.environ.get("GEO_RAILS_MODELS_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")).expanduser() / "geo-rails" / "models"
+    legacy_dir = Path.home() / "tmp" / "geo" / "models"
+    if not cache_dir.exists() and legacy_dir.is_dir():
+        return legacy_dir
+    return cache_dir
+
+
 def atomic_json(path: Path, payload: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}.", suffix=".json", dir=path.parent)

@@ -15,10 +15,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from .state import default_models_dir
+
 MAX_MASK_FRACTION = 0.75
 PERSON_MIN_FRACTION = 0.15
 PERSON_MAX_FRACTION = 0.70
-YOLO_ONNX = Path.home() / "tmp/geo/models/yolo11n.onnx"
+YOLO_ONNX = default_models_dir() / "yolo11n.onnx"
 NEUTRAL_GRAY = (128, 128, 128)
 
 
