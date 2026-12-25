@@ -14,6 +14,14 @@ from ._detective_actions import MAX_BATCH_ACTIONS
 from ._detective_actions import Action as Action
 from ._detective_actions import parse_action as parse_action
 from ._detective_actions import parse_actions as parse_actions
+from ._detective_deadline import (
+    await_future,
+    bind_deadline,
+    expired,
+    remaining_s,
+    resolve_query_deadline_s,
+    shutdown_pool,
+)
 from ._detective_decision import grounded_finish
 from ._detective_gate import enforce_proof_gate as enforce_proof_gate
 from ._detective_gate import with_intake_ocr
@@ -108,40 +116,92 @@ _VIEW_PRODUCERS = {"street", "street_walk", "offstreet", "planning_photos"}
 
 def _dispatch_after_views(
     action: Action, ctx: ToolContext, producers: tuple[Future[ToolResult], ...],
+    deadline: float | None = None,
 ) -> ToolResult:
     # Staging can assign the candidate ID during lookup. Let the normal
     # resolver check the cache and provenance even if a lookup failed.
     if action.action == "match" and not action.args.get("candidate_images"):
         for producer in producers:
-            producer.result()
+            done, _ = await_future(producer, deadline)
+            if not done:
+                return ToolResult(action.action, False, {
+                    "error": f"TimeoutError: {action.action} timed out waiting for staged views"
+                })
     return _safe_dispatch(action, ctx)
 
 
-def _execute(actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = None) -> list[ToolResult]:
+def _collect_batch_results(
+    pre: list[tuple[Action, str | None]],
+    futs: list[Future[ToolResult] | None],
+    deadline: float | None,
+) -> tuple[list[ToolResult], bool]:
+    out: list[ToolResult] = []
+    timed_out = False
+    for (act, dup), fut in zip(pre, futs, strict=True):
+        if dup:
+            out.append(ToolResult(act.action, False, {"error": dup}))
+            continue
+        done, val = await_future(fut, deadline)
+        if not done:
+            timed_out = True
+            out.append(ToolResult(act.action, False, {
+                "error": f"TimeoutError: {act.action} exceeded query deadline"
+            }))
+        else:
+            out.append(val)
+    return out, timed_out
+
+
+def _execute(
+    actions: list[Action], ctx: ToolContext, guard: LoopGuard | None = None,
+    deadline: float | None = None,
+) -> list[ToolResult]:
     def _one(act: Action) -> ToolResult:
         if guard is not None and (dup := guard.duplicate_reason(act.action, act.args, ctx.board)):
             return ToolResult(act.action, False, {"error": dup})
         if guard is not None:
             guard.record_dispatch(act.action, act.args)
+        if act.action != "finish" and expired(deadline):
+            return ToolResult(act.action, False, {
+                "error": f"TimeoutError: {act.action} exceeded query deadline"
+            })
         return _safe_dispatch(act, ctx)
     if len(actions) == 1:
         return [_one(actions[0])]
-    with ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS) as pool:
+    pool = ThreadPoolExecutor(max_workers=MAX_BATCH_ACTIONS)
+    timed_out = False
+    try:
         pre = [(a, guard.duplicate_reason(a.action, a.args, ctx.board) if guard else None) for a in actions]
         for a, d in pre:
             if not d and guard is not None:
                 guard.record_dispatch(a.action, a.args)
         producers: list[Future[ToolResult]] = []
-        futs = []
+        futs: list[Future[ToolResult] | None] = []
         for action, blocked in pre:
             future = None if blocked else pool.submit(
-                _dispatch_after_views, action, ctx, tuple(producers)
+                _dispatch_after_views, action, ctx, tuple(producers), deadline
             )
             futs.append(future)
             if future is not None and action.action in _VIEW_PRODUCERS:
                 producers.append(future)
-        return [ToolResult(a.action, False, {"error": d}) if d else f.result()
-                for (a, d), f in zip(pre, futs, strict=True)]
+        out, timed_out = _collect_batch_results(pre, futs, deadline)
+        return out
+    finally:
+        shutdown_pool(pool, timed_out)
+
+
+def _ask_bounded(session: LlmSession, messages: list[dict], images: list[str],
+                 deadline: float | None) -> Any:
+    rem = remaining_s(deadline)
+    if rem is not None and rem <= 0.0:
+        raise LlmError("query_deadline_exceeded")
+    prev = session.timeout
+    if rem is not None:
+        session.timeout = max(0.1, min(prev, rem))
+    try:
+        return session.ask_json(messages, images)
+    finally:
+        session.timeout = prev
 
 
 def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board: Board,
@@ -149,19 +209,20 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
               history: list[dict[str, Any]], last: dict[str, Any] | None, artifacts: list[str],
               intake: dict[str, Any] | None = None, guard: LoopGuard | None = None,
               trace: list[dict[str, Any]] | None = None,
+              deadline: float | None = None,
               ) -> tuple[list[Action], list[ToolResult], list[dict[str, Any]]]:
     can_finish = ctx.allowed_tools is None or "finish" in ctx.allowed_tools
     # Preserve explicitly model-only runs when automatic intake is disabled.
     if (budget == 1 and can_finish and trace and intake is not None
             and (decision := grounded_finish(board, trace, intake))):
-        results = _execute([decision], ctx, guard)
+        results = _execute([decision], ctx, guard, deadline=deadline)
         return [decision], results, [dict(results[0].to_dict(), proposal_source="grounded")]
     blocked = guard.exhausted_tools() if guard is not None else ()
     messages, images = _messages(
         media, context, board, step, budget, history, last, artifacts,
         intake, _no_text_pending(ctx), blocked, ctx.allowed_tools,
     )
-    actions = parse_actions(session.ask_json(messages, images))
+    actions = parse_actions(_ask_bounded(session, messages, images, deadline))
     if can_finish and budget == 1 and actions[0].action != "finish":
         # Never launch an expensive tool with no chance to use its result.
         actions = actions[:1]
@@ -170,7 +231,7 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
         # A complete batch ending in finish already pays for the final action.
         reserve = can_finish and (len(actions) > budget or actions[-1].action != "finish")
         actions = actions[:budget - int(reserve)]
-        results = _execute(actions, ctx, guard)
+        results = _execute(actions, ctx, guard, deadline=deadline)
     return actions, results, [result.to_dict() for result in results]
 
 
@@ -243,10 +304,19 @@ def _maybe_escalate(session: LlmSession, role: str | None, escalated: bool) -> b
     return escalated
 
 
+def _loop_done(trace_len: int, turn_cap: int, deadline: float | None) -> tuple[bool, str]:
+    if trace_len >= turn_cap:
+        return True, ""
+    if expired(deadline):
+        return True, "query_deadline_exceeded"
+    return False, ""
+
+
 def _run_loop(
     session: LlmSession, media: MediaInfo, context: str | None,
     board: Board, ctx: ToolContext, max_steps: int,
     intake: dict[str, Any] | None, escalate_role: str | None, escalate_step: int,
+    deadline: float | None = None,
 ) -> tuple[list[dict[str, Any]], str, bool]:
     trace: list[dict[str, Any]] = []
     history: list[dict[str, Any]] = []
@@ -257,14 +327,17 @@ def _run_loop(
     # A signal-free frame starts on the soft budget; any real anchor lifts it back.
     turn_cap = soft_turn_cap(max_steps, intake)
     for step in range(max_steps):
-        if len(trace) >= turn_cap:
+        stop, reason = _loop_done(len(trace), turn_cap, deadline)
+        if stop:
+            llm_error = reason or llm_error
             break
         if escalate_role and not escalated and step >= escalate_step and not _has_visual_lock(board):
             escalated = _maybe_escalate(session, escalate_role, escalated)
         try:
             actions, results, payloads = _run_turn(
                 session, media, context, board, ctx, step,
-                turn_cap - len(trace), history, last, artifacts, intake, guard, trace)
+                turn_cap - len(trace), history, last, artifacts, intake, guard, trace,
+                deadline=deadline)
         except LlmError as exc:
             llm_error = f"{type(exc).__name__}: {exc}"
             break
@@ -326,11 +399,14 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
                 auto_reverse: bool = True,
                 g3_tiebreak: bool = True,
                 call_budget: CallBudget | None = None,
-                strict_routing: bool = False) -> dict[str, Any]:
+                strict_routing: bool = False,
+                deadline_s: float | None = None) -> dict[str, Any]:
     """Run the bounded loop, optional close-in spot snap, then deterministic proof gate."""
     t0 = time.perf_counter()
     if not 1 <= max_steps <= 60:
         raise ValueError("max_steps must be in 1..60")
+    budget_s = resolve_query_deadline_s(deadline_s)
+    deadline = None if budget_s is None else time.monotonic() + budget_s
     run_intake = (llm_fn is None) if auto_intake is None else auto_intake
     run_snap = (llm_fn is None) if spot_snap is None else spot_snap
     tools_allow = frozenset(allowed_tools) if allowed_tools is not None else None
@@ -347,7 +423,8 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
                       auto_reverse=auto_reverse)
     intake: dict[str, Any] | None = None
     if run_intake:
-        intake = run_turn0_intake(media, board, ctx)
+        with bind_deadline(deadline):
+            intake = run_turn0_intake(media, board, ctx)
         ctx = replace(
             ctx,
             require_physics_before_sat_grid=bool(intake.get("ocr_empty") is True),
@@ -358,6 +435,7 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         board.save()
     trace, llm_error, escalated = _run_loop(
         session, media, context, board, ctx, max_steps, intake, escalate_role, escalate_step,
+        deadline=deadline,
     )
     proposed_id, tier, finish_summary, timeout_no_finish = _proposal(trace)
     grounded = not timeout_no_finish and trace[-1]["result"].get("proposal_source") == "grounded"
@@ -366,14 +444,17 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
     if proposed and proposed.status != "excluded" and not timeout_no_finish:
         proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
-    if run_snap and not timeout_no_finish:
+    if run_snap and not timeout_no_finish and not expired(deadline):
         snap = _verify_proposal(board, trace, ctx, intake, proposed_id, tier)
         if snap.get("reason") == "verified_before_snap":
             finish_summary = f"Geometric verification confirmed {snap['candidate_id']} before spot snap."
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
             proposed_id, tier = snap["candidate_id"], "CONFIRMED"
     # G3 only votes on an undecided board; an empty map leaves the gate unchanged.
-    g3 = g3_scores_for_board(board, media.query_image) if g3_tiebreak and not timeout_no_finish else {}
+    g3 = (
+        g3_scores_for_board(board, media.query_image)
+        if g3_tiebreak and not timeout_no_finish and not expired(deadline) else {}
+    )
     evidence = with_intake_ocr(trace, intake)
     gate = enforce_proof_gate(board, evidence, proposed_id, tier, g3 or None)
     proof = render_case_proof(media.query_image, root / "proof.png", gate,

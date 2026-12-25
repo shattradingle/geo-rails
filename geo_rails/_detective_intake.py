@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from . import (
     plonk,
     reference_index,
 )
+from ._detective_deadline import await_future, current_deadline, expired, shutdown_pool
 from ._detective_intake_consensus import register_consensus_priors
 from ._detective_media import MediaInfo
 from ._detective_tools_base import ToolContext
@@ -276,8 +278,62 @@ def _crop_covers_enough(crop: Path, source: Path, min_share: float = 0.20) -> bo
     return (c_area / float(s_area)) >= min_share
 
 
+def _await_rail(name: str, fut: Any, deadline: float | None) -> tuple[bool, dict[str, Any]]:
+    done, val = await_future(fut, deadline)
+    if not done:
+        return True, {"ok": False, "error": f"TimeoutError: {name} exceeded Turn-0 deadline"}
+    return False, val
+
+
+def _run_intake_pool(
+    ctx: ToolContext, prior_ctx: ToolContext, person_box: tuple[int, int, int, int] | None,
+    jobs: dict[str, Any], order: tuple[str, ...], *,
+    allow_rev: bool, use_retrieval: bool, eff_deadline: float,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    reverse_result: dict[str, Any] = (
+        {"ok": False, "skipped": True}
+        if allow_rev
+        else {"ok": False, "skipped": True, "reason": "disabled_by_config"}
+    )
+    pool = ThreadPoolExecutor(max_workers=WORKERS)
+    timed_out = False
+    try:
+        futures: dict[str, Any] = {
+            "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
+            **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
+        }
+        hit, ocr = _await_rail("ocr", futures["ocr"], eff_deadline)
+        timed_out |= hit
+        rev_future = (
+            pool.submit(_guard, "reverse", _reverse_worker, prior_ctx)
+            if (allow_rev and _should_auto_reverse(ocr) and not expired(eff_deadline)) else None
+        )
+        results: dict[str, Any] = {"ocr": ocr}
+        for name in order:
+            if name != "ocr":
+                hit, results[name] = _await_rail(name, futures[name], eff_deadline)
+                timed_out |= hit
+        if use_retrieval:
+            if expired(eff_deadline):
+                timed_out = True
+                results["retrieval"] = {"ok": False, "error": "TimeoutError: retrieval exceeded Turn-0 deadline"}
+            else:
+                plonk_res = results["plonk"]
+                spots = (plonk_res.get("hotspots") or None) if isinstance(plonk_res, dict) and plonk_res.get("ok") else None
+                ret_fut = pool.submit(_guard, "retrieval", lambda c: reference_index.retrieve(c, plonk_hotspots=spots), ctx)
+                hit, results["retrieval"] = _await_rail("retrieval", ret_fut, eff_deadline)
+                timed_out |= hit
+        if rev_future is not None:
+            hit, reverse_result = _await_rail("reverse", rev_future, min(eff_deadline, time.monotonic() + REVERSE_TIMEOUT_S))
+            timed_out |= hit
+    finally:
+        shutdown_pool(pool, timed_out)
+    return results, reverse_result
+
+
 def run_turn0_intake(
-    media: MediaInfo, board: Board, ctx: ToolContext, *, auto_reverse: bool = True,
+    media: MediaInfo, board: Board, ctx: ToolContext, *,
+    auto_reverse: bool = True, deadline: float | None = None,
 ) -> dict[str, Any]:
     """Run masking + pure-bg extraction first, then OCR, cues, priors, meta, and conditional Lens."""
     logger.debug("turn0 intake for %s with %d board candidates",
@@ -308,33 +364,18 @@ def run_turn0_intake(
     }
     order = ("ocr", *jobs)
     allow_rev = bool(auto_reverse and ctx.auto_reverse)
-    reverse_result: dict[str, Any] = (
-        {"ok": False, "skipped": True}
-        if allow_rev
-        else {"ok": False, "skipped": True, "reason": "disabled_by_config"}
+    intake_deadline = time.monotonic() + max(ctx.timeout, RAIL_TIMEOUT_S)
+    query_deadline = deadline if deadline is not None else current_deadline()
+    eff_deadline = (
+        min(intake_deadline, query_deadline)
+        if query_deadline is not None
+        else intake_deadline
     )
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        futures: dict[str, Any] = {
-            "ocr": pool.submit(_guard, "ocr", lambda c: _ocr_worker(c, person_box), ctx),
-            **{name: pool.submit(_guard, name, jobs[name], prior_ctx) for name in jobs},
-        }
-        ocr = futures["ocr"].result()
-        rev_future = (
-            pool.submit(_guard, "reverse", _reverse_worker, prior_ctx)
-            if (allow_rev and _should_auto_reverse(ocr)) else None
-        )
-        results = {name: (ocr if name == "ocr" else futures[name].result())
-                   for name in order}
-        if use_retrieval:
-            plonk_res = results["plonk"]
-            spots = (plonk_res.get("hotspots") or None) if isinstance(plonk_res, dict) and plonk_res.get("ok") else None
-            results["retrieval"] = _guard(
-                "retrieval",
-                lambda c: reference_index.retrieve(c, plonk_hotspots=spots),
-                ctx,
-            )
-        if rev_future is not None:
-            reverse_result = rev_future.result()
+    results, reverse_result = _run_intake_pool(
+        ctx, prior_ctx, person_box, jobs, order,
+        allow_rev=allow_rev, use_retrieval=use_retrieval, eff_deadline=eff_deadline,
+    )
+    ocr = results["ocr"]
     register_consensus_priors(
         board, results["plonk"], results["geoclip"],
         meta_res=results["meta"], cues_res=results["cues"],
