@@ -22,7 +22,9 @@ import requests
 API = "https://api.github.com/search/repositories"
 RAW = "https://raw.githubusercontent.com/{repo}/HEAD/README.md"
 UA = "geo-rails-prior-art/1.0"
-STATE_DIR = Path.home() / ".myday/geo_rails"
+STATE_DIR = Path(
+    os.environ.get("GEO_RAILS_STATE_DIR", str(Path.home() / ".cache/geo_rails/prior_art"))
+).expanduser()
 QUERIES = (
     "geolocation image AI",
     "visual geolocation street view",

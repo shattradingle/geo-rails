@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -16,8 +17,9 @@ if TYPE_CHECKING:
     from geo_rails._g3_sweep import GateConfig
     from geo_rails.board import Board, Candidate
 
-DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
-DEFAULT_RUNS = Path("/data/evals/blind_50/runs_50_v14b_hybrid")
+DATA_DIR = Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+DEFAULT_MANIFEST = DATA_DIR / "evals/blind_50/manifest.jsonl"
+DEFAULT_RUNS = DATA_DIR / "evals/blind_50/runs_50_v14b_hybrid"
 DEFAULT_WEIGHTS = Path.home() / ".cache/geo_rails/geoclip"
 
 Scorer = Callable[[Path, list[tuple[float, float]]], list[float]]

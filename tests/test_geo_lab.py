@@ -315,7 +315,7 @@ def test_multi_round_loop_unseen_gate_and_budget_stop(tmp_path: Path) -> None:
     unseen_rep.write_text(json.dumps({"metrics": {"under_100m_pct": 40.0, "under_1km_pct": 50.0, "under_25km_pct": 60.0, "confirmed_pct": 20.0, "confirmed_precision_pct": 100.0}}))
 
     hyps = tmp_path / "h.json"
-    hyps.write_text(json.dumps(["overfit_slice_only"]))
+    hyps.write_text(json.dumps(["overfit_slice_only", "overfit_slice_only_2"]))
     ed = tmp_path / "ed.py"
     ed.write_text("import pathlib, sys\np = pathlib.Path(sys.argv[1]) / 'geo_rails/__init__.py'\np.write_text(p.read_text() + '# touch\\n')\n")
     ev_slice = tmp_path / "ev_s.py"

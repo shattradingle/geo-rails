@@ -9,7 +9,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-__version__ = "0.16.0"
+__version__ = "0.2.0"
 
 _EXPORTS: dict[str, tuple[str, str]] = {
     "AlignmentRay": (".ray_intersect", "AlignmentRay"),

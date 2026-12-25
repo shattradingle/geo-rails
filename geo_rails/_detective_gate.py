@@ -349,7 +349,7 @@ def _record_trace_ledger(ledger: BayesianLedger, board: Board, cand: Candidate, 
 def build_evidence_ledger(
     board: Board, trace: list[dict[str, Any]], target_id: str,
 ) -> dict[str, Any]:
-    """Compute a heuristic open-world Bayesian verdict for ``target_id``."""
+    """Compute an uncalibrated heuristic evidence verdict gated by deterministic checks."""
     active = _active(board)
     ledger = BayesianLedger(unlisted_prior=0.25)
     for c in active:

@@ -27,7 +27,7 @@ def main():
         work = Path(folder)
         src, dest = work / "src", work / "installed"
         shutil.copytree(ROOT / "geo_rails", src / "geo_rails", ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("pyproject.toml", "README.md"):
+        for name in ("pyproject.toml", "README.md", "LICENSE"):
             shutil.copy(ROOT / name, src)
         pip = [sys.executable, "-m", "pip", "--disable-pip-version-check"]
         subprocess.run([*pip, "wheel", "--no-index", "--no-deps", "--no-build-isolation", str(src)],

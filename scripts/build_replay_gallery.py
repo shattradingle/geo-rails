@@ -22,7 +22,7 @@ FORBIDDEN_MARKERS = (
     "/home/",
     "/root/",
     "~/",
-    ".myday",
+    ".secrets",
     "holdout_v1",
     "holdout_v2",
     "manifest.jsonl",
@@ -70,7 +70,7 @@ def _validate_out_dir(out_dir: Path, source_dir: Path) -> None:
     out_text = str(out_dir).lower().replace("\\", "/")
     if "holdout_v1" in out_text or "holdout_v2" in out_text:
         raise GalleryError("output directory must not reference holdout data")
-    if "/data/evals/" in out_text:
+    if "/data/" in out_text or "/evals/" in out_text:
         raise GalleryError("output directory must not be inside an eval data tree")
     out_resolved = out_dir.resolve()
     source_resolved = source_dir.resolve()

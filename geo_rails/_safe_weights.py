@@ -221,7 +221,7 @@ def _verify_staged_file(out_file: Path, repo_id: str) -> None:
 
 def pull_safe_hf_repo(
     repo_id: str,
-    models_root: str | Path = "/data/models/geo_rails_lab",
+    models_root: str | Path | None = None,
     *,
     timeout: float = 120.0,
     session: requests.Session | None = None,
@@ -229,7 +229,12 @@ def pull_safe_hf_repo(
     """Download and verify an allowlisted safetensors repo into an isolated subdir."""
     spec = inspect_hf_repo(repo_id, timeout=min(timeout, 20.0), session=session)
     slug = repo_id.replace("/", "__")
-    target = Path(models_root).expanduser() / slug
+    root = (
+        Path(models_root)
+        if models_root is not None
+        else Path(os.environ.get("GEO_RAILS_MODELS_DIR", "./models/geo_rails_lab"))
+    )
+    target = root.expanduser() / slug
     stage = target.with_name(f".{slug}.staging")
     shutil.rmtree(stage, ignore_errors=True)
     client = session or requests

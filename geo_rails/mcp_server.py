@@ -28,7 +28,7 @@ from ._mcp_schemas import TOOL_SPECS
 __all__ = ["TOOL_SPECS", "call_tool", "handle_request", "serve_stdio"]
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "geo-rails", "version": "0.16.0"}
+SERVER_INFO = {"name": "geo-rails", "version": "0.2.0"}
 
 
 def _tool_photogrammetry(args: dict[str, Any]) -> dict[str, Any]:

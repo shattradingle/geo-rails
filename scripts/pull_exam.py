@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import random
 import sys
 import tempfile
@@ -25,7 +26,10 @@ from geo_rails.geo_math import distance_m, step_along_bearing  # noqa: E402
 from scripts.eval_blind import DEFAULT_MANIFEST, ManifestRow, load_manifest  # noqa: E402
 from scripts.populate_blind_50 import UA, WIKI_API, WIKI_BAD  # noqa: E402
 
-DEFAULT_OUT_MANIFEST = Path("/data/evals/unseen_50/manifest.jsonl")
+DEFAULT_OUT_MANIFEST = (
+    Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+    / "evals/unseen_50/manifest.jsonl"
+)
 MIN_SEPARATION_M = 5_000.0
 REGION_SEEDS: tuple[tuple[str, str, float, float], ...] = (
     ("urban_eu", "gb", 53.4808, -2.2426),

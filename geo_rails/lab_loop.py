@@ -13,7 +13,11 @@ from typing import Any
 from .lab_budget import BudgetExceededError, SprintBudget, search_safe_hf_models
 from .lab_score import compare_scores, rainbolt_index
 
-TOOLS_DIR = Path.home() / ".opencode/tools"
+TOOLS_DIR: Path | None = (
+    Path(os.environ["GEO_RAILS_TOOLS_DIR"]).expanduser()
+    if os.environ.get("GEO_RAILS_TOOLS_DIR")
+    else None
+)
 
 
 def run_cmd(
@@ -66,8 +70,13 @@ def _audit_chunk(repo: Path, exe: str, llm_roles: Path, sys_msg: str, chunk: str
 
 
 def cross_family_audit(repo: Path, branch: str, exe: str) -> tuple[bool, str]:
-    llm_roles = TOOLS_DIR / "llm_roles.py"
-    if not llm_roles.is_file():
+    tdir = TOOLS_DIR or (
+        Path(os.environ["GEO_RAILS_TOOLS_DIR"]).expanduser()
+        if os.environ.get("GEO_RAILS_TOOLS_DIR")
+        else None
+    )
+    llm_roles = (tdir / "llm_roles.py") if tdir is not None else None
+    if llm_roles is None or not llm_roles.is_file():
         return True, "audit skipped (no llm_roles.py)"
     diff = git_output(["diff", f"HEAD..{branch}"], repo)
     if not diff.strip():

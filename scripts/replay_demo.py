@@ -23,7 +23,10 @@ if str(ROOT) not in sys.path:
 
 from scripts import eval_blind, replay_lab  # noqa: E402
 
-DEFAULT_BLIND_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
+DEFAULT_BLIND_MANIFEST = (
+    Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+    / "evals/blind_50/manifest.jsonl"
+)
 _CREDENTIAL_SUFFIXES = ("_API_KEY", "_API_TOKEN", "_ACCESS_TOKEN")
 
 

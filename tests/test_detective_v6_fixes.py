@@ -1,4 +1,4 @@
-"""Verification for SPEC_V6: promotion, walk cache, triangulation, cues, eval."""
+"""Verification for detective promotion, walk cache, triangulation, cues, and eval."""
 
 from __future__ import annotations
 

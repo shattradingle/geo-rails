@@ -103,7 +103,7 @@ class CallBudget:
                 "exhausted_reason": self.exhausted_reason,
             }
 
-DEFAULT_ROLES_PATH = Path.home() / ".myday/llm_roles.json"
+DEFAULT_ROLES_PATH = Path.home() / ".config/geo_rails/llm_roles.json"
 FREE_MODELS = ("freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash")
 # Measured fastest/most accurate first; the last two were live-tested at ~1.2s.
 PRIORITY_PAID = (

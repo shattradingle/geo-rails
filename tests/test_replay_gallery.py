@@ -111,7 +111,7 @@ def test_gallery_builds_three_cases_with_required_fields_offline(tmp_path: Path)
         "/data/",
         "/home/",
         "/root/",
-        "~/.myday",
+        "~/.secrets",
         "holdout_v1",
         "holdout_v2",
         "manifest.jsonl",
@@ -137,19 +137,19 @@ def test_gallery_build_is_deterministic(tmp_path: Path) -> None:
     [
         (
             lambda d: d["cases"][0].__setitem__(
-                "image", "/data/evals/holdout_v1/images/b02.jpg"
+                "image", "/data/private/holdout_v1/images/b02.jpg"
             ),
             "forbidden",
         ),
         (
             lambda d: d["cases"][0]["evidence"].append(
-                "/data/evals/holdout_v1/manifest.jsonl"
+                "/data/private/holdout_v1/manifest.jsonl"
             ),
             "forbidden",
         ),
         (
             lambda d: d["cases"][1].__setitem__(
-                "license", "/home/alice/.myday/private/token"
+                "license", "/home/alice/.secrets/private/token"
             ),
             "forbidden",
         ),
@@ -262,7 +262,7 @@ def test_holdout_manifest_path_is_refused_without_output(tmp_path: Path) -> None
         tmp_path,
         cases_path,
         lambda d: d["cases"][0]["evidence"].append(
-            "/data/evals/holdout_v1/manifest.jsonl"
+            "/data/private/holdout_v1/manifest.jsonl"
         ),
     )
     out = tmp_path / "out"

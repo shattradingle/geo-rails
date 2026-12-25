@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -342,7 +343,13 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     ind = sub.add_parser("indoor", help="reflection/socket/car forensics + roomprint")
     ind.add_argument("media")
     ind.add_argument("--subject", default="default")
-    ind.add_argument("--store", default=str(Path.home() / ".myday/story_radar/roomprints.json"))
+    ind.add_argument(
+        "--store",
+        default=os.environ.get(
+            "GEO_RAILS_ROOMPRINTS_PATH",
+            str(Path.home() / ".config/geo_rails/roomprints.json"),
+        ),
+    )
     ind.add_argument("--out-dir", default=str(Path.home() / "tmp/geo/indoor"))
     ind.add_argument("--no-vision", action="store_true")
     ind.set_defaults(func=cmd_indoor)

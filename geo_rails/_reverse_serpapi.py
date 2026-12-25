@@ -14,7 +14,7 @@ from PIL import Image, ImageOps
 from ._reverse_engines import EngineResult, Hit
 
 SERPAPI_URL = "https://serpapi.com/search.json"
-KEY_FILE = Path.home() / ".dsh/serpapi.key"
+KEY_FILE = Path.home() / ".config/geo_rails/serpapi.key"
 LITTERBOX_UPLOAD_URL = "https://litterbox.catbox.moe/resources/internals/api.php"
 X0_UPLOAD_URL = "https://x0.at/"
 FREEIMAGE_UPLOAD_URL = "https://freeimage.host/api/1/upload"
@@ -24,7 +24,7 @@ MAX_HITS = 10
 
 
 def load_api_key() -> str | None:
-    """Read SerpAPI key from env or ~/.dsh/serpapi.key; never raises on missing."""
+    """Read SerpAPI key from env or ~/.config/geo_rails/serpapi.key; never raises on missing."""
     env = os.environ.get("SERPAPI_API_KEY", "").strip()
     if env:
         return env

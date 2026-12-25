@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -20,7 +21,11 @@ MIN_LAPLACIAN_VAR = 65.0
 MIN_EDGE_DENSITY = 0.018
 MAX_BLOCK_RATIO = 2.6
 VISION_TIMEOUT_S = 60.0
-TOOLS_LLM_ROLES = Path.home() / ".opencode/tools/llm_roles.py"
+TOOLS_LLM_ROLES: Path | None = (
+    Path(os.environ["GEO_RAILS_TOOLS_DIR"]).expanduser() / "llm_roles.py"
+    if os.environ.get("GEO_RAILS_TOOLS_DIR")
+    else None
+)
 VALID_SCENES = frozenset({"room", "car", "hotel", "elevator", "corridor", "cafe", "screen", "unknown"})
 INDOOR_PROMPT = (
     "Inspect this indoor/selfie/car frame plus any sharpened sharp-only reflection crops. "
@@ -271,10 +276,23 @@ def parse_indoor_payload(raw: Mapping[str, Any], reflections: Sequence[Reflectio
     )
 
 
+def _resolve_llm_roles() -> Path | None:
+    if TOOLS_LLM_ROLES is not None:
+        return Path(TOOLS_LLM_ROLES)
+    env_script = os.environ.get("GEO_RAILS_LLM_ROLES_SCRIPT")
+    if env_script:
+        return Path(env_script).expanduser()
+    tools_dir = os.environ.get("GEO_RAILS_TOOLS_DIR")
+    if tools_dir:
+        return Path(tools_dir).expanduser() / "llm_roles.py"
+    return None
+
+
 def _default_vision_call(image_paths: Sequence[Path]) -> dict[str, Any]:
-    if not TOOLS_LLM_ROLES.is_file():
+    llm_roles = _resolve_llm_roles()
+    if llm_roles is None or not llm_roles.is_file():
         return {}
-    cmd = [sys.executable, str(TOOLS_LLM_ROLES), "call", "--role", "vision", "--json", "--prompt", INDOOR_PROMPT]
+    cmd = [sys.executable, str(llm_roles), "call", "--role", "vision", "--json", "--prompt", INDOOR_PROMPT]
     for p in list(image_paths)[:4]:
         cmd.extend(["--image", str(p)])
     try:

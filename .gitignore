@@ -19,8 +19,9 @@ LAB_LOG.md
 DEAD_ENDS.md
 LAB_LOG.lock
 
-# Frozen evaluation data must never enter git
-/data/
+# Frozen evaluation data and local model weights must never enter git
+data/
+models/
 demo-out/
 manifest.jsonl
 provenance.json

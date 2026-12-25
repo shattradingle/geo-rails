@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -15,7 +16,18 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLS_DIR = Path.home() / ".opencode/tools"
+TOOLS_DIR: Path | None = (
+    Path(os.environ["GEO_RAILS_TOOLS_DIR"]).expanduser()
+    if os.environ.get("GEO_RAILS_TOOLS_DIR")
+    else None
+)
+
+
+def _tools_dir() -> Path | None:
+    if TOOLS_DIR is not None:
+        return Path(TOOLS_DIR)
+    raw = os.environ.get("GEO_RAILS_TOOLS_DIR")
+    return Path(raw).expanduser() if raw else None
 
 
 def _lab_mods() -> tuple[Any, ...]:
@@ -63,9 +75,12 @@ def _summarize_misses(manifest_path: Path, report_path: Path, limit: int = 6) ->
 def _default_propose(
     misses: list[dict[str, Any]], dead_ends: list[str], count: int, extra_context: str = "",
 ) -> list[str]:
-    llm_roles = TOOLS_DIR / "llm_roles.py"
-    if not llm_roles.is_file():
-        raise FileNotFoundError(f"missing {llm_roles}; pass --hypotheses JSON instead")
+    tdir = _tools_dir()
+    llm_roles = (tdir / "llm_roles.py") if tdir is not None else None
+    if llm_roles is None or not llm_roles.is_file():
+        raise FileNotFoundError(
+            "missing llm_roles.py (set GEO_RAILS_TOOLS_DIR or pass --hypotheses JSON)"
+        )
     prompt = (
         f"Propose {count} concise, high-impact architectural hypotheses to fix these geo-rails misses "
         f"(never repeat dead ends). Output ONLY JSON object {{\"hypotheses\": [\"...\", ...]}}.\n"
@@ -83,9 +98,12 @@ def _default_propose(
 
 
 def _default_edit(worktree: Path, hypothesis: str) -> None:
-    ds_run = TOOLS_DIR / "ds_run.sh"
-    if not ds_run.is_file():
-        raise FileNotFoundError(f"missing {ds_run}; pass --edit-cmd in custom/test mode")
+    tdir = _tools_dir()
+    ds_run = (tdir / "ds_run.sh") if tdir is not None else None
+    if ds_run is None or not ds_run.is_file():
+        raise FileNotFoundError(
+            "missing ds_run.sh (set GEO_RAILS_TOOLS_DIR or pass --edit-cmd)"
+        )
     task = (
         f"In {worktree}, implement ONE focused improvement for: {hypothesis}. "
         "Keep diff concise, non-test files <=350 lines, functions <=80 lines, no torch.load/pickle/trust_remote_code, "

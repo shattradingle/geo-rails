@@ -32,7 +32,9 @@ logger = logging.getLogger(__name__)
 REPO = "gips-mai/clip_finetuned_osv5m"
 OP = "osv5m_scores"
 BACKEND = "aidet-osv5m"
-DEFAULT_MODELS_ROOT = Path("/data/models/geo_rails_lab")
+DEFAULT_MODELS_ROOT = Path(
+    os.environ.get("GEO_RAILS_MODELS_DIR", "./models/geo_rails_lab")
+)
 WORKER_TIMEOUT = 30.0
 PULL_TIMEOUT = 120.0
 CONFIDENCE_FLOOR = 0.55
@@ -52,8 +54,8 @@ class OsvPriorError(ValueError):
 def models_root(root: str | os.PathLike[str] | None = None) -> Path:
     if root is not None:
         return Path(root)
-    override = os.environ.get("GEO_OSV5M_DIR")
-    return Path(override) if override else DEFAULT_MODELS_ROOT
+    override = os.environ.get("GEO_OSV5M_DIR") or os.environ.get("GEO_RAILS_MODELS_DIR")
+    return Path(override).expanduser() if override else DEFAULT_MODELS_ROOT
 
 
 def _verified(directory: Path) -> Path | None:

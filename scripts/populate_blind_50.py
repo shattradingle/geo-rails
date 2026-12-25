@@ -1,4 +1,4 @@
-"""Populate missing query images for /data/evals/blind_50/manifest.jsonl.
+"""Populate missing query images for the blind_50 manifest.
 
 Prefers Panoramax / GSV off-axis crops around each manifest pin (never duplicating
 canonical 0/60/120/180/240/300 detective headings), with Wikimedia Commons
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -25,7 +26,10 @@ from geo_rails import match, street_api  # noqa: E402
 from geo_rails._street_errors import StreetApiError  # noqa: E402
 from geo_rails.geo_math import distance_m  # noqa: E402
 
-MANIFEST_PATH = Path("/data/evals/blind_50/manifest.jsonl")
+MANIFEST_PATH = (
+    Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+    / "evals/blind_50/manifest.jsonl"
+)
 UA = "geo-rails-bench/0.1 (local eval)"
 WIKI_API = "https://commons.wikimedia.org/w/api.php"
 WIKI_BAD = ("ISS", "Unsplash", "Koala", "portrait", ".svg", "Meroles",

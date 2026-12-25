@@ -1,15 +1,16 @@
-"""Bayesian likelihood-ratio evidence ledger with lineage & rival-control gating.
+"""Uncalibrated heuristic evidence ledger with lineage & rival-control gating.
 
-Combines best practices from Ezharjan/indoor-geolocator, Oldcircle/geo-sleuth
-and GeoBayes (AAAI 2026):
+Uses log-odds aggregation with heuristic priors and status-capped likelihood
+ratios (not empirically calibrated probabilities) to enforce structural
+evidence discipline alongside deterministic geometric verification:
 - Status-capped likelihood ratios (inferred <=3, observation <=6, metadata <=20,
   computed/zoomed_ocr <=50, verified_reference <=100)
 - Independent-lineage diminishing returns so correlated cues in one lineage
-  cannot inflate posterior certainty
+  cannot inflate the heuristic score
 - Open-world ``__unlisted__`` probability mass so a lone weak candidate cannot
-  hit 99% confidence
+  hit 99% heuristic score
 - Rival-control gate requiring either a tested rival or >=2 decisive lineages
-  before granting HIGH confidence
+  before granting HIGH tier
 """
 
 from __future__ import annotations
@@ -73,7 +74,7 @@ class EvidenceItem:
 
 @dataclass
 class BayesianLedger:
-    """Open-world Bayesian candidate board with lineage diversity & rival checks."""
+    """Uncalibrated heuristic open-world evidence ledger with lineage & rival checks."""
 
     unlisted_prior: float = 0.25
     priors: dict[str, float] = field(default_factory=dict)
@@ -147,7 +148,7 @@ class BayesianLedger:
         return total
 
     def posteriors(self) -> dict[str, float]:
-        """Return normalized posterior probabilities across candidates + __unlisted__."""
+        """Return normalized uncalibrated heuristic scores across candidates + __unlisted__."""
         if not self.priors:
             return {UNLISTED_ID: 1.0}
         prior_sum = sum(self.priors.values())
@@ -162,7 +163,7 @@ class BayesianLedger:
         return {k: round(v / norm, 6) for k, v in unnorm.items()}
 
     def confidence_verdict(self, candidate_id: str) -> dict[str, Any]:
-        """Compute calibrated confidence tier (HIGH/MEDIUM/LOW) and exact gate reasons."""
+        """Compute uncalibrated heuristic confidence tier (HIGH/MEDIUM/LOW) and exact gate reasons."""
         if candidate_id not in self.priors:
             raise ValueError(f"unknown candidate: {candidate_id!r}")
         probs = self.posteriors()
@@ -202,6 +203,7 @@ class BayesianLedger:
             "posterior": prob,
             "unlisted_posterior": probs[UNLISTED_ID],
             "confidence": tier,
+            "calibrated": False,
             "lineages": lineages,
             "decisive_lineages": decisive_lineages,
             "rival_control_ok": rival_ok,

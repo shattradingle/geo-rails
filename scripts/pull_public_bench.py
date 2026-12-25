@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import logging
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -26,7 +27,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_OUT = Path("/data/evals/public_bench_25")
+DEFAULT_OUT = (
+    Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+    / "evals/public_bench_25"
+)
 DEFAULT_LIMIT = 25
 DEFAULT_REPOS = ("LibraTree/GeoVistaBench", "GD-ML/MAPBench-V2")
 META_SUFFIXES = (".jsonl", ".json", ".parquet")

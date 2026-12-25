@@ -1,4 +1,4 @@
-"""Build and verify the frozen untouched holdout set (/data/evals/holdout_v1).
+"""Build and verify the frozen untouched holdout set (holdout_v1).
 
 Sources:
   - Wikimedia Commons (independent_capture): public geotagged outdoor street /
@@ -60,11 +60,12 @@ def too_close(
 ) -> bool:
     return any(distance_m(lat, lon, a_lat, a_lon) < min_m for a_lat, a_lon in anchors)
 
-DEFAULT_OUT_DIR = Path("/data/evals/holdout_v1")
+DATA_DIR = Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+DEFAULT_OUT_DIR = DATA_DIR / "evals/holdout_v1"
 PRIOR_MANIFESTS: tuple[Path, ...] = (
-    Path("/data/evals/blind_50/manifest.jsonl"),
-    Path("/data/evals/unseen_50/manifest.jsonl"),
-    Path("/data/evals/public_bench_25/manifest.jsonl"),
+    DATA_DIR / "evals/blind_50/manifest.jsonl",
+    DATA_DIR / "evals/unseen_50/manifest.jsonl",
+    DATA_DIR / "evals/public_bench_25/manifest.jsonl",
 )
 PANORAMAX_SEARCH_URL = "https://api.panoramax.xyz/api/search"
 WIKI_API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -838,7 +839,7 @@ def build_holdout(  # noqa: C901
             "rules": [
                 "Never pass manifest.jsonl, provenance.jsonl, tags, source, or coordinates to any solver/agent/model prompt.",
                 "Feed only blind_inputs.jsonl + images/h*.jpg to inference runners.",
-                "Score predictions offline via scripts/eval_blind.py --manifest /data/evals/holdout_v1/manifest.jsonl --rescore <pred.json>.",
+                f"Score predictions offline via scripts/eval_blind.py --manifest {out_dir / 'manifest.jsonl'} --rescore <pred.json>.",
             ],
         },
         "hashes": {

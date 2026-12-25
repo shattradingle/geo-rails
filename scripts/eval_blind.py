@@ -7,6 +7,7 @@ the dry-run scores hand-checked fixture geometry without touching the network.
 import argparse
 import json
 import math
+import os
 import statistics
 import sys
 from dataclasses import asdict, dataclass, field, replace
@@ -27,7 +28,9 @@ def _download(url: str, work: Path, timeout: float) -> Path:
     return download_image(url, work, timeout)
 
 
-DEFAULT_MANIFEST = Path("/data/evals/blind_50/manifest.jsonl")
+DATA_DIR = Path(os.environ.get("GEO_RAILS_DATA_DIR", "./data")).expanduser()
+DEFAULT_MANIFEST = DATA_DIR / "evals/blind_50/manifest.jsonl"
+DEFAULT_OUT_ROOT = DATA_DIR / "evals/blind_50/runs"
 SEED = Path(__file__).with_name("blind_50_seed.jsonl")
 STRATA = ("urban_eu", "rural_baltic", "americas", "asia_oceania", "night_offroad")
 USABLE_TIERS = frozenset({"CONFIRMED", "RING"})
@@ -598,7 +601,7 @@ class LiveOptions:
     model: str | None = None
     max_steps: int = 15
     timeout: float = 60.0
-    out_root: Path = Path("/data/evals/blind_50/runs")
+    out_root: Path = DEFAULT_OUT_ROOT
     workers: int = 1
     resume: bool = False
     free_first: bool = True
@@ -712,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
         ("--live", {"action": "store_true"}), ("--limit", {"type": int, "default": 50}),
         ("--ids", {"default": None}), ("--model", {"default": None}),
         ("--max-steps", {"type": int, "default": 15}), ("--timeout", {"type": float, "default": 60.0}),
-        ("--out-root", {"default": "/data/evals/blind_50/runs"}), ("--workers", {"type": int, "default": 1}),
+        ("--out-root", {"default": str(DEFAULT_OUT_ROOT)}), ("--workers", {"type": int, "default": 1}),
         ("--resume", {"action": "store_true"}), ("--no-free-first", {"action": "store_true"}),
         ("--escalate-role", {"default": None}), ("--escalate-step", {"type": int, "default": 6}),
         ("--rollouts", {"type": int, "default": 1}),

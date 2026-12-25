@@ -5,7 +5,7 @@ Extends classic surveying resection by intersection (TracePoint / Bellingcat):
   focal-length or heading calibration required!)
 - Explicit sighting bearing rays (2..12 rays)
 - Weighted least-squares camera origin in local ENU coordinates
-- Calibrated 80% and 95% confidence error ellipses from normal-equation covariance
+- Gaussian-approximation 80% and 95% confidence error ellipses from normal-equation covariance
 - Leave-one-out outlier detection for >=4 rays
 """
 
@@ -146,7 +146,7 @@ def _error_ellipse(
     sol: np.ndarray,
     sigma_bearing_deg: float,
 ) -> dict[str, float]:
-    """Compute calibrated 80% and 95% confidence ellipses from normal matrix covariance."""
+    """Compute Gaussian-approximation 80% and 95% confidence ellipses from normal matrix covariance."""
     normal = mat.T @ mat
     try:
         inv_normal = np.linalg.inv(normal)

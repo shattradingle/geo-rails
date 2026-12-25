@@ -1,8 +1,9 @@
 [project]
 name = "geo-rails"
-version = "0.16.0"
+version = "0.2.0"
 description = "Autonomous visual geolocation engine with deterministic geometric verification."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26",
@@ -27,6 +28,7 @@ search = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    "pyproj>=3.6",
     "curl-cffi>=0.7",
     "rapidocr-onnxruntime>=1.3",
     "faster-whisper>=1.0",
@@ -57,6 +59,7 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["geo_rails*"]
+exclude = ["demo*", "docs*", "scripts*", "skills*", "tests*"]
 
 [tool.setuptools.package-data]
 geo_rails = ["data/*.json", "data/**/*.json"]

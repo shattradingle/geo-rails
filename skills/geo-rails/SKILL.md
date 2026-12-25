@@ -1,6 +1,6 @@
 ---
 name: geo-rails
-description: Pin raw photos to exact street coordinates without EXIF using deterministic geometric proof (LightGlue/XFeat, roll-aware DEM skylines, ShadowFinder, ray-ellipse resection, Overpass spatial intersections, 14 street-view networks, and Bayesian evidence gating).
+description: Pin raw photos to exact street coordinates without EXIF using deterministic geometric proof (LightGlue/XFeat, roll-aware DEM skylines, ShadowFinder, ray-ellipse resection, Overpass spatial intersections, 14 street-view networks, and uncalibrated heuristic evidence gating).
 ---
 
 # geo-rails Agent Skill

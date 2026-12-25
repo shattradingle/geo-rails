@@ -17,7 +17,12 @@ import numpy as np
 from . import crops
 from ._aidet_client import call_aidet
 
-DEFAULT_STORE = Path.home() / ".myday/story_radar/roomprints.json"
+DEFAULT_STORE = Path(
+    os.environ.get(
+        "GEO_RAILS_ROOMPRINTS_PATH",
+        str(Path.home() / ".config/geo_rails/roomprints.json"),
+    )
+).expanduser()
 DINO_THRESHOLD = 0.84
 LAYOUT_THRESHOLD = 0.86
 SCENE_PREFIXES = {
