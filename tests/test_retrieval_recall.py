@@ -152,3 +152,24 @@ def test_cached_inference_without_worker_tracks_gallery_replacements(ctx, monkey
     np.save(root / geoclip.LOGIT_SCALE_CACHE, np.array([float("nan")]))
     with pytest.raises(FileNotFoundError, match="aidet interpreter"):
         first()
+
+
+def test_hybrid_visual_weight_lifts_dense_catalog_visual_cue_without_breaking_city_rerank(
+    tmp_path, monkeypatch,
+):
+    from geo_rails import _reference_places as places
+
+    # Real dense-catalog gap: GeoCLIP distractor leads by 0.06 while target has +0.16 MegaLoc advantage.
+    rows = [
+        ("distractor.jpg", 10.0, 0.0, "src", "d1"),
+        ("target.jpg", 20.0, 0.0, "src", "d2"),
+    ]
+    ranked = reference_index._order(rows, [0.02, 0.18], [0.38, 0.32], 0.10)
+    assert ranked[0][2][0] == "target.jpg"
+
+    wheel = tmp_path / "wheel"
+    wheel.write_bytes(b"unused")
+    monkeypatch.setattr(places, "_city_labels", lambda *_: ("CityA", "CityB"))
+    monkeypatch.setattr(places._zeroshot, "score_prompts", lambda *_a, **_kw: (0.5, 0.5))
+    reranked = places.rerank(tmp_path / "q", ranked, 0.25, wheel, eligible=lambda *_: True)
+    assert reranked[0][2][0] == "target.jpg"

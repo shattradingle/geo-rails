@@ -71,7 +71,10 @@ def _shortlist(ranked, labels, eligible):
     return shortlist
 
 
-def rerank(query: Path, ranked: list, threshold: float, wheel: Path, *, eligible, bonuses=None) -> list:
+def rerank(
+    query: Path, ranked: list, threshold: float, wheel: Path, *,
+    eligible, bonuses=None, visual_weight: float = 0.65,
+) -> list:
     """Adjust weak hits only. City names never supply a new pin or match evidence."""
     if not ranked:
         return ranked
@@ -96,6 +99,6 @@ def rerank(query: Path, ranked: list, threshold: float, wheel: Path, *, eligible
             return (0, -visual)
         bonus = prior.get(labels[row[1], row[2]], 0.0)
         fused = bonuses.get(row[4], 0.0) if bonuses else 0.0
-        return (1, -geo - 0.25 * visual - fused - bonus)
+        return (1, -geo - visual_weight * visual - fused - bonus)
 
     return sorted(ranked, key=key)

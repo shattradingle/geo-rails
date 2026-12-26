@@ -28,6 +28,7 @@ from .geo_math import EARTH_RADIUS_M, distance_m
 # priority=0 in hybrid mode and probability_share=1.0; weaker hits are priors only.
 DEFAULT_MIN_SIMILARITY = 0.10
 DEFAULT_STRONG_SIMILARITY = 0.25
+VISUAL_PRIOR_WEIGHT = 0.65
 PLONK_PRIOR_WEIGHT = 0.25
 PLONK_PRIOR_SCALE_KM = 250.0
 STAGE_RADIUS_M = 1500
@@ -207,7 +208,7 @@ def _order(rows, scores, geo, threshold, *, plonk: list[float] | None = None):
             if scores[i] >= strong:
                 return (0, -scores[i])
             bonus = PLONK_PRIOR_WEIGHT * plonk[i] if plonk is not None else 0.0
-            return (1, -geo[i] - 0.25 * scores[i] - bonus)
+            return (1, -geo[i] - VISUAL_PRIOR_WEIGHT * scores[i] - bonus)
         return [(scores[i], geo[i], rows[i]) for i in sorted(range(len(rows)), key=key)]
     return [(scores[i], None, rows[i]) for i in sorted(range(len(rows)), key=lambda i: -scores[i])
             if scores[i] >= threshold]
