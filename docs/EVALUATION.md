@@ -21,6 +21,7 @@ All numbers below come from **offline deterministic re-scores** of saved predict
 | `unseen_50` (20-pin slice) | `53f65e1da1c5` | 20 | **Iterated development set** (`v14b`–`v25`; do not cite as untouched) |
 | `public_bench_25` | `1c18b5adbc0a` | 25 | **External public comparison** (GD-ML/MAPBench-V2) |
 | `holdout_v1` *(frozen 2026-12-14)* | `4735ae493670` | 80 | **Frozen source-separated diagnostic holdout** (40 Wikimedia Commons `independent_capture` + 40 Panoramax `same_provider`) |
+| `holdout_v2` *(frozen 2026-12-26)* | `53679da3431e` | 80 | **Frozen source-separated $0 C0–C3 ablation baseline** (40 Wikimedia Commons + 40 Panoramax, catalog-excluded) |
 
 ## 3. Iterated Development Sets (`blind_50` & `unseen_50` slice)
 
@@ -79,7 +80,24 @@ python3 scripts/eval_blind.py \
 
 This mixed-revision campaign illustrates the real generalization gap: strong development performance (`30%` `<100 m` on `blind_50`) does **not** automatically transfer to source-separated, open-world images (`1/80` `<100 m` usable on `holdout_v1`), largely due to proposal recall, street-view reference coverage gaps, and strict geometric proof thresholds.
 
-## 5. Planned Release-Gate Protocol
+## 5. Frozen Source-Separated `$0` Ablation (`holdout_v2`, n=80)
+
+Matched `C0`–`C3` ablation on 80 untouched EXIF-stripped photos (40 Wikimedia Commons `independent_capture` + 40 Panoramax `same_provider`, `blind_inputs.jsonl` SHA-256 `f5802ea53bae`, `final_scorecard.json` SHA-256 `5e0c98829c2f`), run strictly at **$0.00 spend** on `freellmapi_local` (`agnes-2.5-flash` primary, `qwen3.8-27b` / `gemma-4-31b-it` escalation, `max_steps=6`, `GEO_AUTO_REVERSE=0`, non-hybrid `megaloc_v1`). Every failed or incomplete item is kept in the `n=80` denominator.
+
+| Config | Completed (`denom=80`) | Usable (`RING`+`CONFIRMED`) | Usable `<=100 m` (95% Wilson CI) | Usable `<=1 km` | Usable `<=25 km` | Raw coords `<=1 km` / `<=25 km` / median | Board recall `<=1 km` / `<=25 km` | `CONFIRMED` | p50 / p95 latency | Trace errors |
+|---|---:|---:|---|---:|---:|---|---|---:|---:|---:|
+| `C0` (raw VLM) | 80/80 | 0/80 | 0/80 (`0.0%`, 0.0–4.6%) | 0/80 (`0.0%`) | 0/80 (`0.0%`) | `4` / `13` / `782.6 km` | `4` / `13` | 0 | `9.7s` / `27.6s` | `1.22%` |
+| `C1` (+ priors/OCR) | 80/80 | 0/80 | 0/80 (`0.0%`, 0.0–4.6%) | 0/80 (`0.0%`) | 0/80 (`0.0%`) | `5` / `20` / `202.3 km` | `8` / `38` | 0 | `56.3s` / `75.3s` | `1.60%` |
+| `C2` (+ tools/match) | 80/80 | 14/80 | **3/80** (`3.75%`, 1.3–10.5%) | **5/80** (`6.25%`) | **8/80** (`10.0%`) | `8` / `22` / `243.6 km` | `15` / `40` | 0 | `170.6s` / `308.9s` | `5.97%` |
+| `C3` (+ escalation) | 62/80 *(18 ERROR)* | 13/80 | **5/80** (`6.25%`, 2.7–13.8%) | **7/80** (`8.75%`) | **10/80** (`12.5%`) | `8` / `19` / `252.5 km` | `13` / `31` | 0 | `199.1s` / `348.5s` | `5.61%` |
+
+- **Root-cause fault funnel (`holdout_v2` C2 / C3):**
+  - `proposal_miss (>1 km)`: `65` (C2) / `49` (C3) — dominant bottleneck under `$0` free-tier models with `max_steps=6`, `GEO_AUTO_REVERSE=0`, and non-hybrid `megaloc_v1`.
+  - `incomplete_error`: `0` (C2) / `18` (C3) — `qwen3.8-27b` rejected 3-image 896px escalation turns with HTTP 413 (subsequently fixed with compact 512px retry).
+  - `matcher_miss (<=1 km)`: `7` (C2) / `3` (C3); `ranking_miss (<=1 km)`: `4` (C2) / `3` (C3); `verifier_false_reject`: `1` (C2) / `2` (C3); `hit_ring_under_100m`: `3` (C2) / `5` (C3).
+- **Honest `$0` ceiling:** Even without weakening proof gates, `C2`/`C3` doubled `C0` raw `<=1 km` (`4 -> 8/80`), cut raw median error `3.2x` (`782.6 km -> 243.6 km`), and placed `50%` (`40/80`) of images within `25 km` on the board. However, across `250` `$0` free-tier agent runs (`fresh_v1` C2, `holdout_v2` C2/C3, and dev pilots), `freellmapi_local` / OpenRouter `:free` vision rate limits and weaker free-tier tool calling produced `0` geometric `CONFIRMED` pins — demonstrating that paid frontier vision inference (`~$0.04/pin`, `~$3.50–$5.00` for an 80-image matched head-to-head) is required to clear the `>=10` real non-copy `CONFIRMED` bar.
+
+## 6. Release-Gate Protocol
 
 Before publishing any new headline performance claim on a fresh frozen holdout:
 
