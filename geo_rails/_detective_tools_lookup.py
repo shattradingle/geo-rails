@@ -176,13 +176,15 @@ def nominatim_search(query: str, codes: str, limit: int, timeout: float) -> list
 
 
 def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    from . import _wiki_leads
+    from . import _geocode_fallback, _wiki_leads
 
     args = parse_nominatim(raw)
     if re.fullmatch(r"\s*-?\d+(?:\.\d+)?\s*[, ]\s*-?\d+(?:\.\d+)?\s*", args.query):
         return ToolResult("nominatim", False, {"query": args.query, "candidates": [], "count": 0},
                           error="nominatim requires a named place or address, not raw lat,lon coordinates.")
-    hits = nominatim_search(args.query, args.countrycodes, args.limit, ctx.timeout)
+    hits, resolved_via, resolved_query = _geocode_fallback.resolve_with_fallbacks(
+        args.query, args.countrycodes, args.limit, ctx.timeout, nominatim_search,
+    )
     candidates = []
     for hit in hits[:3]:
         conflict = _wiki_leads.nominatim_hit_conflicts(hit.lat, hit.lon, hit.country_code, ctx)
@@ -191,6 +193,9 @@ def run_nominatim(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
         candidates.append({"candidate_id": cid, "lat": hit.lat, "lon": hit.lon,
                            "display_name": hit.display_name, "country": hit.country_code})
     payload: dict[str, Any] = {"query": args.query, "candidates": candidates, "count": len(candidates)}
+    if hits and resolved_via != "nominatim":
+        payload["resolved_via"] = resolved_via
+        payload["resolved_query"] = resolved_query
     if warn := _wiki_leads.annotate_nominatim_conflicts(candidates, ctx):
         payload["hint"] = warn
     return ToolResult("nominatim", bool(hits), payload)
