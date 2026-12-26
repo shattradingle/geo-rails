@@ -104,6 +104,7 @@ class CallBudget:
             }
 
 DEFAULT_ROLES_PATH = Path.home() / ".config/geo_rails/llm_roles.json"
+COMPACT_IMAGE_SIDE = 512
 FREE_MODELS = ("freellmapi/gemini-3.8-flash", "freellmapi/glm-5.3-flash")
 # Measured fastest/most accurate first; the last two were live-tested at ~1.2s.
 PRIORITY_PAID = (
@@ -185,6 +186,20 @@ class LlmSession:
         ]
         return fresh or chain
 
+    def _try_model(
+        self, model_id: str, prepared: list[dict[str, Any]],
+        messages: Sequence[Mapping[str, Any]], images: Sequence[str],
+    ) -> dict[str, Any]:
+        try:
+            return self._one_model(model_id, prepared)
+        except BudgetExceededError:
+            raise
+        except (LlmError, OSError, TimeoutError, ValueError, TypeError) as exc:
+            if not (images and _is_payload_too_large(exc)):
+                raise
+            compact = attach_images(messages, _compact_images(images), max_side=COMPACT_IMAGE_SIDE)
+            return self._one_model(model_id, compact)
+
     def ask_json(self, messages: Sequence[Mapping[str, Any]], images: Sequence[str] = ()) -> dict[str, Any]:
         """Try the chain in order; each model gets one JSON-repair attempt."""
         prepared = attach_images(messages, images)
@@ -198,7 +213,7 @@ class LlmSession:
             if model_id in self.failed_models:
                 continue
             try:
-                payload = self._one_model(model_id, prepared)
+                payload = self._try_model(model_id, prepared, messages, images)
             except BudgetExceededError as exc:
                 self.budget_exhausted = True
                 self.errors.append(f"{model_id}: {exc}")
@@ -327,12 +342,26 @@ def extract_json(text: str) -> dict[str, Any]:
     return doc
 
 
+def _is_payload_too_large(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "http 413" in msg or "request is too large" in msg or "payload too large" in msg
+
+
+def _compact_images(images: Sequence[str]) -> list[str]:
+    if len(images) <= 2:
+        return list(images)
+    return [images[0], images[-1]]
+
+
 def attach_images(
-    messages: Sequence[Mapping[str, Any]], images: Sequence[str]
+    messages: Sequence[Mapping[str, Any]],
+    images: Sequence[str],
+    *,
+    max_side: int = MAX_IMAGE_SIDE,
 ) -> list[dict[str, Any]]:
     """Attach data-URL blocks to the last user turn only (compact context)."""
     prepared = [dict(message) for message in messages]
-    urls = [image_data_url(path) for path in images]
+    urls = [image_data_url(path, max_side=max_side) for path in images]
     if not urls:
         return prepared
     for index in range(len(prepared) - 1, -1, -1):
