@@ -42,6 +42,13 @@
       "model_used": "openrouter/google/gemini-3.8-flash",
       "escalated_role": "vision-high",
       "saved_est_cost_usd": 0.028991,
+      "c0_baseline": {
+        "label": "Earlier flash baseline (v8, glm-5.3-flash)",
+        "tier": "RING",
+        "distance_m": 61.4,
+        "steps": 12,
+        "note": "Saved runs_50_v8 ($0.0083) stayed at RING (61.4 m) after 12 steps without achieving geometric lock; v14b hybrid locked CONFIRMED at 41.9 m in 10 steps."
+      },
       "summary": "The saved loop identified Oxford Circus House and passed the geometric proof gate with a 74-inlier match.",
       "board_summary": {
         "total_candidates": 7,
@@ -113,6 +120,13 @@
       "model_used": "openrouter/google/gemini-3.8-flash",
       "escalated_role": "vision-high",
       "saved_est_cost_usd": 0.062197,
+      "c0_baseline": {
+        "label": "Earlier flash baseline (v8, glm-5.3-flash)",
+        "tier": "ABSTAIN",
+        "distance_m": null,
+        "steps": 12,
+        "note": "Saved runs_50_v8 ($0.0027) abstained with no usable coordinates; v14b hybrid narrowed to an honest 25.6 m RING without over-claiming CONFIRMED."
+      },
       "summary": "The saved loop narrowed to O'Connell Street but never reached the geometric proof needed for CONFIRMED.",
       "board_summary": {
         "total_candidates": 4,
@@ -189,6 +203,13 @@
       "model_used": "openrouter/z-ai/glm-5.3-flash",
       "escalated_role": null,
       "saved_est_cost_usd": 0.007632,
+      "c0_baseline": {
+        "label": "Unhardened earlier baseline (v8, glm-5.3-flash)",
+        "tier": "CONFIRMED",
+        "distance_m": 83.1,
+        "steps": 12,
+        "note": "Saved runs_50_v8 ($0.0079) emitted CONFIRMED on weak match evidence (12–18 inliers); hardened rails in runs_50_v9 refused to confirm without geometric proof and abstained."
+      },
       "summary": "The saved loop proposed Centro Civico but every match check abstained; the gate emitted an abstention.",
       "board_summary": {
         "total_candidates": 12,

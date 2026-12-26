@@ -314,3 +314,40 @@ def test_html_escapes_untrusted_text_and_requires_empty_output(tmp_path: Path) -
 
     with pytest.raises(GalleryError, match="empty or absent"):
         build_gallery(mutated, out)
+
+
+def test_holdout_v3_is_refused_in_cases_and_out_dir(tmp_path: Path) -> None:
+    _, cases_path = _copy_fixtures(tmp_path)
+    mutated = _write_mutated(
+        tmp_path,
+        cases_path,
+        lambda d: d["cases"][0]["evidence"].append("derived from holdout_v3"),
+    )
+    with pytest.raises(GalleryError, match="forbidden"):
+        build_gallery(mutated, tmp_path / "out_ref")
+    with pytest.raises(GalleryError, match="holdout"):
+        build_gallery(cases_path, tmp_path / "holdout_v3_gallery")
+
+
+def test_optional_c0_baseline_renders_side_by_side_offline(tmp_path: Path) -> None:
+    _, cases_path = _copy_fixtures(tmp_path)
+
+    def _add_baseline(data: dict) -> None:
+        data["cases"][0]["c0_baseline"] = {
+            "label": "Vision-only baseline (v8)",
+            "tier": "RING",
+            "distance_m": 61.4,
+            "steps": 12,
+            "note": "Unverified flash run missed geometric lock.",
+        }
+
+    mutated = _write_mutated(tmp_path, cases_path, _add_baseline)
+    out = tmp_path / "out_c0"
+    build_gallery(mutated, out)
+    index = (out / "index.html").read_text(encoding="utf-8")
+    assert "Baseline comparison" in index
+    assert "Vision-only baseline (v8)" in index
+    assert "61.4 m" in index
+    assert "http://" not in index
+    assert "https://" not in index
+    assert "<script" not in index

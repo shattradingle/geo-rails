@@ -25,6 +25,7 @@ FORBIDDEN_MARKERS = (
     ".secrets",
     "holdout_v1",
     "holdout_v2",
+    "holdout_v3",
     "manifest.jsonl",
     "provenance.jsonl",
     "secrets/",
@@ -68,7 +69,7 @@ def _validate_no_private_refs(value: Any, where: str) -> None:
 
 def _validate_out_dir(out_dir: Path, source_dir: Path) -> None:
     out_text = str(out_dir).lower().replace("\\", "/")
-    if "holdout_v1" in out_text or "holdout_v2" in out_text:
+    if re.search(r"holdout_v\d+", out_text):
         raise GalleryError("output directory must not reference holdout data")
     if "/data/" in out_text or "/evals/" in out_text:
         raise GalleryError("output directory must not be inside an eval data tree")
@@ -182,7 +183,31 @@ def _validate_case(
     if distance < 0:
         raise GalleryError(f"case {case_id}: distance_m must be non-negative")
     _validate_evidence(case, case_id)
+    _validate_optional_baseline(case, case_id)
     return case, _validate_image(case, case_id, base_dir)
+
+
+def _validate_optional_baseline(case: dict[str, Any], case_id: str) -> None:
+    baseline = case.get("c0_baseline")
+    if baseline is None:
+        return
+    if not isinstance(baseline, dict):
+        raise GalleryError(f"case {case_id}: c0_baseline must be an object")
+    for field in ("label", "note"):
+        val = baseline.get(field)
+        if not isinstance(val, str) or not val.strip():
+            raise GalleryError(f"case {case_id}: c0_baseline.{field} must be non-empty text")
+    b_tier = baseline.get("tier")
+    if b_tier not in REQUIRED_TIERS:
+        raise GalleryError(f"case {case_id}: c0_baseline.tier invalid {b_tier!r}")
+    dist = baseline.get("distance_m")
+    if dist is not None:
+        num = _finite_number(dist, "c0_baseline.distance_m", case_id)
+        if num < 0:
+            raise GalleryError(f"case {case_id}: c0_baseline.distance_m must be non-negative")
+    steps = baseline.get("steps")
+    if steps is not None and (isinstance(steps, bool) or not isinstance(steps, int) or steps < 0):
+        raise GalleryError(f"case {case_id}: c0_baseline.steps must be a non-negative integer")
 
 
 def load_gallery(cases_path: Path) -> tuple[dict[str, Any], dict[str, Path]]:
@@ -331,6 +356,29 @@ def _render_fact_list(case: dict[str, Any]) -> str:
     return f"<dl>{body}</dl>"
 
 
+def _render_baseline_block(case: dict[str, Any]) -> str:
+    baseline = case.get("c0_baseline")
+    if not isinstance(baseline, dict):
+        return ""
+    b_label = html.escape(str(baseline["label"]))
+    b_tier = html.escape(str(baseline["tier"]))
+    b_tier_class = b_tier.lower()
+    dist = baseline.get("distance_m")
+    dist_txt = f"{dist} m" if dist is not None else "no coordinates"
+    steps = baseline.get("steps")
+    steps_txt = f" · {steps} steps" if steps is not None else ""
+    note = html.escape(str(baseline["note"]))
+    return (
+        '<div class="baseline-compare">'
+        "<h3>Baseline comparison</h3>"
+        f'<p><strong>{b_label}</strong> '
+        f'<span class="tier tier-{b_tier_class}">{b_tier}</span> '
+        f'<span class="muted">· {html.escape(dist_txt)}{html.escape(steps_txt)}</span></p>'
+        f"<p class=\"muted\">{note}</p>"
+        "</div>"
+    )
+
+
 def _render_case(case: dict[str, Any], index: int, image_name: str) -> str:
     case_id = html.escape(case["id"])
     tier = html.escape(case["tier"])
@@ -349,6 +397,7 @@ def _render_case(case: dict[str, Any], index: int, image_name: str) -> str:
     candidates = _render_candidate_list(case)
     snap = _render_street_snap(case)
     facts = _render_fact_list(case)
+    baseline_html = _render_baseline_block(case)
     return f"""
     <article class="case" id="case-{case_id}" data-tier="{tier}" data-case-id="{case_id}" aria-labelledby="case-title-{case_id}">
       <header class="case-head">
@@ -380,6 +429,7 @@ def _render_case(case: dict[str, Any], index: int, image_name: str) -> str:
         <section class="result">
           <h3>Result</h3>
           {facts}
+          {baseline_html}
         </section>
       </div>
       <div class="notes">
@@ -469,6 +519,9 @@ dd { margin:0; overflow-wrap:anywhere; }
 .notes { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:18px;
   margin-top:22px; padding-top:18px; border-top:1px solid var(--line); }
 .failure { border-left:3px solid var(--accent); padding-left:12px; }
+.baseline-compare { margin-top:16px; padding:12px; border:1px solid var(--line);
+  border-radius:10px; background:var(--panel2); }
+.baseline-compare p { margin:4px 0; font-size:13px; }
 code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12px;
   background:var(--panel2); border:1px solid var(--line); border-radius:5px; padding:1px 4px; }
 footer { color:var(--muted); font-size:12px; margin-top:24px; }
