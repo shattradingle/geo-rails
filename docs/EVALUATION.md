@@ -22,6 +22,7 @@ All numbers below come from **offline deterministic re-scores** of saved predict
 | `public_bench_25` | `1c18b5adbc0a` | 25 | **External public comparison** (GD-ML/MAPBench-V2) |
 | `holdout_v1` *(frozen 2026-12-14)* | `4735ae493670` | 80 | **Frozen source-separated diagnostic holdout** (40 Wikimedia Commons `independent_capture` + 40 Panoramax `same_provider`) |
 | `holdout_v2` *(frozen 2026-12-26)* | `53679da3431e` | 80 | **Frozen source-separated $0 C0–C3 ablation baseline** (40 Wikimedia Commons + 40 Panoramax, catalog-excluded) |
+| `holdout_v3` *(frozen 2026-12-26, sealed)* | `51e89d72fc75` | 80 | **Sealed final blind proof set** (40 Wikimedia Commons + 40 Panoramax; `0` SHA-256, `0` dHash `<=8`, `0` global uploader/collection/pageid overlap vs `v1`+`v2` 24,397 rows & 335 prior evals; `blind_inputs` `99afb94a2440`, awaiting paid frontier run) |
 
 ## 3. Iterated Development Sets (`blind_50` & `unseen_50` slice)
 
