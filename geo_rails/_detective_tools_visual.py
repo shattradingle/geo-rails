@@ -16,6 +16,7 @@ from ._detective_tools_base import (
     _number,
     _str_list,
     _text,
+    fill_candidate_coords,
     is_query_artifact,
     resolve_image,
 )
@@ -147,7 +148,7 @@ def _record_street(args: StreetArgs, ctx: ToolContext, cid: str,
 
 
 def run_street(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    args = parse_street(raw)
+    args = parse_street(fill_candidate_coords(raw, ctx))
     cid = args.candidate_id or candidate_near(ctx, args.lat, args.lon)
     cached = cached_street(ctx, args.lat, args.lon, args.pitch, args.fov, STREET_REUSE_M)
     if cached:

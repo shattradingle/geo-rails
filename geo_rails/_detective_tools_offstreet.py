@@ -13,6 +13,7 @@ from ._detective_tools_base import (
     _integer,
     _number,
     _str_list,
+    fill_candidate_coords,
     upsert_candidate,
 )
 from ._offstreet_safe import safe_float
@@ -85,6 +86,7 @@ def _register_views(
 
 
 def run_offstreet(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
+    raw = fill_candidate_coords(raw, ctx)
     lat = _number(raw, "lat", lo=-90.0, hi=90.0)
     lon = _number(raw, "lon", lo=-180.0, hi=180.0)
     radius_m = _number(raw, "radius_m", lo=10.0, hi=2000.0, default=200.0)

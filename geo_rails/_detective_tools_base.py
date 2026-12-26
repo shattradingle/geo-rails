@@ -263,6 +263,19 @@ def next_id(board: Board, prefix: str = "h") -> str:
         return f"{prefix}{index:02d}"
 
 
+def fill_candidate_coords(raw: dict[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    """Populate omitted lat/lon from an existing board candidate_id."""
+    if raw.get("lat") is not None or raw.get("lon") is not None:
+        return raw
+    cid = raw.get("candidate_id")
+    if not isinstance(cid, str) or not cid.strip():
+        return raw
+    cand = ctx.board.candidates.get(cid.strip())
+    if cand is None:
+        return raw
+    return {**raw, "lat": cand.lat, "lon": cand.lon}
+
+
 def upsert_candidate(board: Board, label: str, lat: float, lon: float,
                      evidence: str, cand_id: str = "",
                      error_radius_m: float | None = None, *,

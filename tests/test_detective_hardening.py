@@ -208,3 +208,31 @@ def test_verify_respects_allowed_tools_priority_and_deadline(
     monkeypatch.setattr(verify_mod, "run_street", forbidden)
     with bind_deadline(time.monotonic() - 1.0):
         assert verify_mod.verify_unmatched_or_top_pin(ctx_exp.board, [], ctx_exp) is False
+
+
+def test_street_and_offstreet_resolve_omitted_coords_from_candidate_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from geo_rails import _detective_tools_offstreet as off_mod
+    from geo_rails import _detective_tools_visual as vis_mod
+
+    ctx = _ctx(tmp_path / "coords")
+    ctx.board.add_candidate("h01", "Flagstaff Motel", 35.1959, -111.6290, probability_share=0.7)
+    seen: list[tuple[str, float, float]] = []
+
+    monkeypatch.setattr(
+        vis_mod, "fetch_street_with_fallback",
+        lambda args, _fn: (seen.append(("street", args.lat, args.lon)), ([], args.radius_m))[1],
+    )
+    res_s = vis_mod.run_street({"candidate_id": "h01"}, ctx)
+    assert res_s.ok is False and seen[-1] == ("street", 35.1959, -111.6290)
+
+    monkeypatch.setattr(
+        off_mod.offstreet, "fetch_offstreet_views",
+        lambda lat, lon, *_a, **_k: (seen.append(("offstreet", lat, lon)), {"views": [], "errors": {}})[1],
+    )
+    res_o = off_mod.run_offstreet({"candidate_id": "h01", "sources": ["commons"]}, ctx)
+    assert res_o.ok is False and seen[-1] == ("offstreet", 35.1959, -111.6290)
+
+    with pytest.raises(TypeError, match="lat must be numeric"):
+        vis_mod.run_street({"candidate_id": "missing_id"}, ctx)
