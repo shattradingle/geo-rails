@@ -310,7 +310,7 @@ def _try_offstreet_commons(
     except (OSError, ValueError, RuntimeError, LookupError) as exc:
         logger.debug("auto_verify offstreet failed for %s: %s", cand.id, exc)
         return False
-    _append_trace(trace, "offstreet", o_args, "auto-verify wikimedia_coords via commons", o_res)
+    _append_trace(trace, "offstreet", o_args, "auto-verify semantic anchor via commons", o_res)
     if not o_res.ok or expired(current_deadline()):
         return True
     m_args = {"candidate_id": cand.id, "query_image": "query"}
@@ -334,7 +334,7 @@ def _ground_top_unverified(
             break
         did_street, inliers = _try_street_match(cand, trace, ctx)
         changed = changed or did_street
-        if anchor_quality(cand) >= 2 and inliers < 12:
+        if anchor_quality(cand) >= 1 and inliers < 12:
             if _try_offstreet_commons(cand, trace, ctx):
                 changed = True
     return changed
