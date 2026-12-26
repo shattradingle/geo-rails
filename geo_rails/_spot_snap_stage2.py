@@ -105,11 +105,27 @@ def _gsv_fetch(
     )
 
 
-def default_vlm(query: Path, view_paths: list[str], timeout: float) -> Any:
-    """Free-first vision tie-break; transport timeouts are enforced by the session."""
+def default_vlm(
+    query: Path,
+    view_paths: list[str],
+    timeout: float,
+    *,
+    settings: Any = None,
+    free_first: bool = True,
+    call_budget: Any = None,
+    strict_routing: bool = False,
+) -> Any:
+    """Vision tie-break reusing caller LLM settings when supplied."""
     from ._detective_llm import LlmSession, load_roles
 
-    session = LlmSession(load_roles(), "vision", free_first=True, timeout=timeout)
+    session = LlmSession(
+        settings or load_roles(),
+        "vision",
+        free_first=free_first,
+        timeout=timeout,
+        call_budget=call_budget,
+        strict_routing=strict_routing,
+    )
     return session.ask_json(
         [{"role": "user", "content": VLM_PROMPT}],
         images=[str(query), *view_paths],

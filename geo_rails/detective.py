@@ -48,6 +48,7 @@ from ._detective_verify import (
 from ._g3_calibrate import g3_scores_for_board
 from ._localizability import lift_turn_cap, soft_turn_cap
 from ._spot_snap import maybe_spot_snap
+from ._spot_snap_stage2 import default_vlm as _stage2_default_vlm
 from .board import Board
 from .state import atomic_json
 
@@ -380,7 +381,8 @@ def _run_loop(
 
 
 def _verify_proposal(board: Board, trace: list[dict], ctx: ToolContext, intake: dict | None,
-                     proposed_id: str | None, tier: str) -> dict:
+                     proposed_id: str | None, tier: str, *,
+                     vlm_fn: Any = None) -> dict:
     verified_changed = verify_unmatched_or_top_pin(board, trace, ctx)
     rival_changed = verify_rival_control(board, trace, ctx, intake)
     if verified_changed or rival_changed:
@@ -391,7 +393,10 @@ def _verify_proposal(board: Board, trace: list[dict], ctx: ToolContext, intake: 
         if decision and decision.args["proposed_tier"] == "CONFIRMED":
             return {"ran": False, "snapped": False, "reason": "verified_before_snap",
                     "candidate_id": decision.args["candidate_id"], "locked": True}
-    snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
+    if vlm_fn is None:
+        snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier)
+    else:
+        snap = maybe_spot_snap(board, trace, ctx, proposed_id, tier, vlm_fn=vlm_fn)
     if snap.get("snapped"):
         board.save()
         if snap.get("locked") and verify_rival_control(board, trace, ctx, intake):
@@ -457,8 +462,19 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
     if run_snap and not timeout_no_finish and not expired(deadline):
+        stage2_vlm = None if llm_fn is not None else (
+            lambda q, v, t: _stage2_default_vlm(
+                q, v, t,
+                settings=session.settings,
+                free_first=session.free_first,
+                call_budget=session.call_budget,
+                strict_routing=session.strict_routing,
+            )
+        )
         with bind_deadline(deadline):
-            snap = _verify_proposal(board, trace, ctx, intake, proposed_id, tier)
+            snap = _verify_proposal(
+                board, trace, ctx, intake, proposed_id, tier, vlm_fn=stage2_vlm
+            )
         if snap.get("reason") == "verified_before_snap":
             finish_summary = f"Geometric verification confirmed {snap['candidate_id']} before spot snap."
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):
