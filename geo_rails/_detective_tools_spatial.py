@@ -12,6 +12,7 @@ from ._detective_tools_base import (
     _integer,
     _number,
     _text,
+    physics_gate_pending,
     upsert_candidate,
 )
 from ._facade_geom import FacadeQuery
@@ -248,9 +249,7 @@ def parse_sat_grid(raw: dict[str, Any]) -> SatGridArgs:
 
 
 def run_sat_grid(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
-    if ctx.require_physics_before_sat_grid and ctx.executed_actions.isdisjoint(
-        {"sun", "overpass_intersect", "overpass_ring", "nominatim"}
-    ):
+    if physics_gate_pending(ctx):
         return ToolResult(
             "sat_grid", False,
             {"hint": "Run sun and/or overpass_intersect before sat_grid on no-text images."},
@@ -290,6 +289,7 @@ def _register_hits(ctx: ToolContext, hits: list[dict[str, Any]]) -> list[str]:
 
 def run_overpass_intersect(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_intersect(raw)
+    ctx.attempted_physics.add("overpass_intersect")
     result = overpass_intersect.query_spatial_intersection(
         args.anchor_lat, args.anchor_lon, list(args.features),
         within_m=args.within_m, min_km=args.min_km, max_km=args.max_km,

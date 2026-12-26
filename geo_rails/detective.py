@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +39,7 @@ from ._detective_llm import (
 )
 from ._detective_media import MediaInfo, prepare_media
 from ._detective_tools import ToolContext, ToolResult, dispatch
+from ._detective_tools_base import physics_gate_pending
 from ._detective_verify import (
     render_case_proof,
     verify_rival_control,
@@ -73,13 +75,14 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
               intake: dict[str, Any] | None = None,
               no_text_pending: bool = False,
               blocked_tools: list[str] | tuple[str, ...] = (),
-              allowed_tools: frozenset[str] | None = None) -> tuple[list[dict], list[str]]:
+              allowed_tools: frozenset[str] | None = None,
+              candidate_views: Mapping[str, Sequence[str]] | None = None) -> tuple[list[dict], list[str]]:
     final_slot = remaining == 1 and (allowed_tools is None or "finish" in allowed_tools)
     if final_slot:
         allowed_tools = frozenset({"finish"})
     system = {"role": "system", "content": prompt.build_system_prompt(allowed_tools)}
     if step == 0:
-        text = prompt.initial_text(context, media.to_dict(), intake=intake)
+        text = prompt.initial_text(context, media.to_dict(), intake=intake, allowed_tools=allowed_tools)
         images = [media.query_image]
         if media.contact_sheet:
             images.append(media.contact_sheet)
@@ -90,7 +93,8 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
     else:
         text = prompt.turn_text(board, step, remaining, history, last,
                                 no_text_pending=no_text_pending,
-                                blocked_tools=blocked_tools)
+                                blocked_tools=blocked_tools,
+                                candidate_views=candidate_views)
         images = [media.query_image, *artifacts[-2:]]
     if final_slot:
         text += (
@@ -103,8 +107,7 @@ def _messages(media: MediaInfo, context: str | None, board: Board, step: int,
 
 
 def _no_text_pending(ctx: ToolContext) -> bool:
-    return ctx.require_physics_before_sat_grid and ctx.executed_actions.isdisjoint(
-        {"sun", "overpass_intersect"})
+    return physics_gate_pending(ctx)
 
 
 def _safe_dispatch(action: Action, ctx: ToolContext) -> ToolResult:
@@ -225,6 +228,7 @@ def _run_turn(session: LlmSession, media: MediaInfo, context: str | None, board:
     messages, images = _messages(
         media, context, board, step, budget, history, last, artifacts,
         intake, _no_text_pending(ctx), blocked, ctx.allowed_tools,
+        candidate_views=ctx.candidate_views,
     )
     actions = parse_actions(_ask_bounded(session, messages, images, deadline))
     if can_finish and budget == 1 and actions[0].action != "finish":
@@ -453,7 +457,8 @@ def investigate(media_path: str, out_dir: str, context: str | None = None,
         proposal = {"candidate_id": proposed_id, "tier": tier, "lat": proposed.lat, "lon": proposed.lon}
     snap: dict[str, Any] | None = None
     if run_snap and not timeout_no_finish and not expired(deadline):
-        snap = _verify_proposal(board, trace, ctx, intake, proposed_id, tier)
+        with bind_deadline(deadline):
+            snap = _verify_proposal(board, trace, ctx, intake, proposed_id, tier)
         if snap.get("reason") == "verified_before_snap":
             finish_summary = f"Geometric verification confirmed {snap['candidate_id']} before spot snap."
         if snap.get("locked") and isinstance(snap.get("candidate_id"), str):

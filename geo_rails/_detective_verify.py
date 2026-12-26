@@ -9,6 +9,7 @@ from typing import Any
 from PIL import Image, ImageDraw
 
 from . import geo_math
+from ._detective_deadline import current_deadline, expired
 from ._detective_gate import (
     NEAR_M,
     _bound_match,
@@ -176,12 +177,35 @@ def _rival_candidates(
     return rivals[:MAX_RIVAL_PROBES]
 
 
+def _probe_rival(
+    rival: Candidate, trace: list[dict[str, Any]], ctx: ToolContext, seen: set[str],
+) -> tuple[bool, bool]:
+    staged = [
+        p for p in ctx.candidate_views.get(rival.id, ())
+        if Path(p).is_file() and str(Path(p).resolve()) not in seen
+    ]
+    if staged:
+        args = {"candidate_id": rival.id, "query_image": "query", "candidate_images": staged[:12]}
+        try:
+            res = run_match(args, ctx)
+        except (OSError, ValueError, RuntimeError, LookupError) as exc:
+            logger.debug("auto_verify rival match failed for %s: %s", rival.id, exc)
+            return False, False
+        _append_trace(trace, "match", args, "auto-verify rival control on staged views", res)
+        return True, _match_is_bound_rival(trace[-1], rival)
+    if not _tools_allowed(ctx, "street"):
+        return False, False
+    did_street, _ = _try_street_match(rival, trace, ctx)
+    bound = bool(trace) and trace[-1].get("action") == "match" and _match_is_bound_rival(trace[-1], rival)
+    return did_street, bound
+
+
 def verify_rival_control(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext | None,
     intake: dict[str, Any] | None = None,
 ) -> bool:
     """Run one bounded rival match when rival_control_missing is the sole blocker."""
-    if ctx is None or not _tools_allowed(ctx, "match"):
+    if ctx is None or not _tools_allowed(ctx, "match") or expired(current_deadline()):
         return False
     evidence = with_intake_ocr(trace, intake)
     locked = [
@@ -197,27 +221,11 @@ def verify_rival_control(
     seen = _matched_paths(trace)
     changed = False
     for rival in _rival_candidates(board, trace, ctx, winner):
-        staged = [
-            p for p in ctx.candidate_views.get(rival.id, ())
-            if Path(p).is_file() and str(Path(p).resolve()) not in seen
-        ]
-        if staged:
-            args = {"candidate_id": rival.id, "query_image": "query", "candidate_images": staged[:12]}
-            try:
-                res = run_match(args, ctx)
-            except (OSError, ValueError, RuntimeError, LookupError) as exc:
-                logger.debug("auto_verify rival match failed for %s: %s", rival.id, exc)
-                continue
-            _append_trace(trace, "match", args, "auto-verify rival control on staged views", res)
-            changed = True
-            if _match_is_bound_rival(trace[-1], rival):
-                return True
-            continue
-        if not _tools_allowed(ctx, "street"):
-            continue
-        did_street, _ = _try_street_match(rival, trace, ctx)
-        changed = changed or did_street
-        if trace and trace[-1].get("action") == "match" and _match_is_bound_rival(trace[-1], rival):
+        if expired(current_deadline()):
+            break
+        probed, bound = _probe_rival(rival, trace, ctx, seen)
+        changed = changed or probed
+        if bound:
             return True
     return changed
 
@@ -225,32 +233,36 @@ def verify_rival_control(
 def _match_staged_views(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext, seen: set[str],
 ) -> tuple[bool, bool]:
+    if not _tools_allowed(ctx, "match") or expired(current_deadline()):
+        return False, False
     changed = False
-    # Prioritize non-prior hypotheses and newest staged candidates so verify finishes fast.
-    ordered = sorted(
-        list(ctx.candidate_views.items()),
-        key=lambda kv: (
-            kv[0] in board.candidates and not kv[0].startswith("p"),
-            len(board.candidates[kv[0]].evidence) if kv[0] in board.candidates else 0,
-        ),
-        reverse=True,
-    )
-    checked = 0
-    for cid, paths in ordered:
-        if checked >= MAX_AUTO_VERIFY_CANDS:
-            break
+    candidates: list[tuple[Candidate, list[str]]] = []
+    for cid, paths in ctx.candidate_views.items():
         cand = board.candidates.get(cid)
         if cand is None or cand.status == "excluded":
             continue
         unmatched = [p for p in paths if Path(p).is_file() and str(Path(p).resolve()) not in seen]
-        if not unmatched:
-            continue
-        checked += 1
-        args = {"candidate_id": cid, "query_image": "query", "candidate_images": unmatched[:12]}
+        if unmatched:
+            candidates.append((cand, unmatched))
+    # Prioritize h* anchors, strong visual hits (prob=1.0), and multi-view staged pins.
+    candidates.sort(
+        key=lambda item: (
+            not item[0].id.startswith("p"),
+            anchor_quality(item[0]),
+            item[0].probability_share,
+            len(item[0].evidence),
+            len(item[1]),
+        ),
+        reverse=True,
+    )
+    for cand, unmatched in candidates[:MAX_AUTO_VERIFY_CANDS]:
+        if expired(current_deadline()):
+            break
+        args = {"candidate_id": cand.id, "query_image": "query", "candidate_images": unmatched[:12]}
         try:
             res = run_match(args, ctx)
         except (OSError, ValueError, RuntimeError, LookupError) as exc:
-            logger.debug("auto_verify trailing match failed for %s: %s", cid, exc)
+            logger.debug("auto_verify trailing match failed for %s: %s", cand.id, exc)
             continue
         _append_trace(trace, "match", args, "auto-verify staged street views", res)
         changed = True
@@ -262,6 +274,8 @@ def _match_staged_views(
 def _try_street_match(
     cand: Candidate, trace: list[dict[str, Any]], ctx: ToolContext,
 ) -> tuple[bool, int]:
+    if not _tools_allowed(ctx, "street", "match") or expired(current_deadline()):
+        return False, 0
     s_args = {"candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
               "radius_m": 150.0, "max_views": 6}
     try:
@@ -270,7 +284,7 @@ def _try_street_match(
         logger.debug("auto_verify street failed for %s: %s", cand.id, exc)
         return False, 0
     _append_trace(trace, "street", s_args, "auto-verify top unverified anchor", s_res)
-    if not s_res.ok:
+    if not s_res.ok or expired(current_deadline()):
         return True, 0
     m_args = {"candidate_id": cand.id, "query_image": "query"}
     try:
@@ -285,6 +299,8 @@ def _try_street_match(
 def _try_offstreet_commons(
     cand: Candidate, trace: list[dict[str, Any]], ctx: ToolContext,
 ) -> bool:
+    if not _tools_allowed(ctx, "offstreet", "match") or expired(current_deadline()):
+        return False
     o_args = {
         "candidate_id": cand.id, "lat": cand.lat, "lon": cand.lon,
         "radius_m": 250.0, "sources": ["commons"],
@@ -295,7 +311,7 @@ def _try_offstreet_commons(
         logger.debug("auto_verify offstreet failed for %s: %s", cand.id, exc)
         return False
     _append_trace(trace, "offstreet", o_args, "auto-verify wikimedia_coords via commons", o_res)
-    if not o_res.ok:
+    if not o_res.ok or expired(current_deadline()):
         return True
     m_args = {"candidate_id": cand.id, "query_image": "query"}
     try:
@@ -310,8 +326,12 @@ def _try_offstreet_commons(
 def _ground_top_unverified(
     board: Board, trace: list[dict[str, Any]], ctx: ToolContext, min_quality: int = 0,
 ) -> bool:
+    if expired(current_deadline()):
+        return False
     changed = False
     for cand in _top_unverified(board, trace, limit=1, min_quality=min_quality):
+        if expired(current_deadline()):
+            break
         did_street, inliers = _try_street_match(cand, trace, ctx)
         changed = changed or did_street
         if anchor_quality(cand) >= 2 and inliers < 12:

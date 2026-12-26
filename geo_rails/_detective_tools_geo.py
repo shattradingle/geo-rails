@@ -185,6 +185,7 @@ def run_ring(raw: dict[str, Any], ctx: ToolContext) -> ToolResult:
     args = parse_ring(raw)
     if args.min_km >= args.max_km:
         raise ValueError("min_km must be below max_km")
+    ctx.attempted_physics.add("overpass_ring")
     found = overpass.fetch_candidates(_bbox_around(args.lat, args.lon, args.max_km),
                                       args.tags, limit=60,
                                       timeout=min(ctx.timeout, 60.0))

@@ -11,6 +11,18 @@ from ._img_dup import detect_same_image
 from .board import Board
 
 ERRORS = (ValueError, TypeError, RuntimeError, OSError, TimeoutError)
+PHYSICS_GATE_TOOLS = frozenset({"sun", "overpass_intersect", "overpass_ring", "nominatim"})
+
+
+def physics_gate_pending(ctx: ToolContext) -> bool:
+    """True while a no-text photo still needs a physics/OSM check before sat_grid."""
+    if not ctx.require_physics_before_sat_grid:
+        return False
+    if ctx.allowed_tools is not None and (
+        "sat_grid" not in ctx.allowed_tools or ctx.allowed_tools.isdisjoint(PHYSICS_GATE_TOOLS)
+    ):
+        return False
+    return (ctx.executed_actions | ctx.attempted_physics).isdisjoint(PHYSICS_GATE_TOOLS)
 
 
 class ToolError(RuntimeError):
@@ -69,6 +81,7 @@ class ToolContext:
     walk_history: list[WalkCacheEntry] = field(default_factory=list)
     require_physics_before_sat_grid: bool = False
     executed_actions: set[str] = field(default_factory=set)
+    attempted_physics: set[str] = field(default_factory=set)
     view_coords: dict[str, tuple[float, float]] = field(default_factory=dict)
     candidate_views: dict[str, list[str]] = field(default_factory=dict)
     reverse_cache: dict[str, dict[str, Any]] = field(default_factory=dict)

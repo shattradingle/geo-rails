@@ -8,11 +8,12 @@ code, not in the prompt, so an eager model cannot talk its way to CONFIRMED.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from ._detective_gate import _has_decision_match
+from ._detective_tools_base import PHYSICS_GATE_TOOLS
 from ._prompt_provenance import UNGROUNDED_HINT, candidate_row, ungrounded_top
 from ._turn0_routing import routing_prompt_lines
 from .board import Board
@@ -276,7 +277,10 @@ def _reverse_lines(rev: object) -> list[str]:
     return lines
 
 
-def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
+def _intake_lines(
+    intake: dict[str, Any] | None,
+    allowed_tools: frozenset[str] | set[str] | None = None,
+) -> list[str]:
     """Render deterministic Turn-0 rails as quoted data without trusting their wire shape."""
     if not isinstance(intake, dict):
         return []
@@ -288,15 +292,54 @@ def _intake_lines(intake: dict[str, Any] | None) -> list[str]:
     masked = intake.get("masked_query")
     if isinstance(masked, str) and masked:
         lines.append(f"Turn-0 person-masked query attached: {Path(masked).name}")
-    if intake.get("ocr_empty") is True:
+    gate_active = intake.get("ocr_empty") is True and (
+        allowed_tools is None
+        or ("sat_grid" in allowed_tools and not allowed_tools.isdisjoint(PHYSICS_GATE_TOOLS))
+    )
+    if gate_active:
         lines.append(
             "NO-TEXT GATE ACTIVE: run sun + overpass_intersect before sat_grid."
         )
     return lines
 
 
-def initial_text(context: str | None, media: dict[str, Any],
-                 intake: dict[str, Any] | None = None) -> str:
+def _turn0_tool_guidance(allowed_tools: frozenset[str] | set[str] | None) -> str:
+    if allowed_tools is None:
+        return (
+            "List concrete anchors, then call ONE tool (often a tight crop of a sign "
+            "or a distant tower, reverse on distinctive buildings/landmarks/plaques/terrain, "
+            "or nominatim if text is directly readable). "
+            "Use web_search for shop names/graffiti/posters and meta_lookup for "
+            "granular country cues that vision models miss."
+        )
+    primary = [
+        clause for name, clause in (
+            ("crop", "a tight crop of a sign or distant tower"),
+            ("reverse", "reverse on distinctive buildings/landmarks/plaques/terrain"),
+            ("nominatim", "nominatim if text is directly readable"),
+            ("street", "street on a grounded coordinate"),
+            ("match", "match on a candidate with staged views"),
+        ) if name in allowed_tools
+    ]
+    secondary = [
+        clause for name, clause in (
+            ("web_search", "web_search for shop names/graffiti/posters"),
+            ("meta_lookup", "meta_lookup for granular country cues that vision models miss"),
+        ) if name in allowed_tools
+    ]
+    lead = (
+        f"List concrete anchors, then call ONE enabled tool (e.g. {', '.join(primary)})."
+        if primary else "List concrete anchors, then call ONE enabled tool."
+    )
+    return f"{lead} Use {' and '.join(secondary)}." if secondary else lead
+
+
+def initial_text(
+    context: str | None,
+    media: dict[str, Any],
+    intake: dict[str, Any] | None = None,
+    allowed_tools: frozenset[str] | set[str] | None = None,
+) -> str:
     lines = ["Turn 0: visually decompose the attached photo."]
     lines.append(
         "Rainbolt checklist (fastest eliminators first): driving side -> sun and "
@@ -307,16 +350,10 @@ def initial_text(context: str | None, media: dict[str, Any],
         lines.append(
             f"Video frames: {media.get('frames_seen', 0)}; a contact sheet is attached."
         )
-    lines.append(
-        "List concrete anchors, then call ONE tool (often a tight crop of a sign "
-        "or a distant tower, reverse on distinctive buildings/landmarks/plaques/terrain, "
-        "or nominatim if text is directly readable). "
-        "Use web_search for shop names/graffiti/posters and meta_lookup for "
-        "granular country cues that vision models miss."
-    )
+    lines.append(_turn0_tool_guidance(allowed_tools))
     if context:
         lines.append(f"User context: {context}")
-    lines.extend(_intake_lines(intake))
+    lines.extend(_intake_lines(intake, allowed_tools=allowed_tools))
     return "\n".join(lines)
 
 
@@ -336,11 +373,19 @@ def _board_sort_key(c: Any) -> tuple[int, int, int, int, float, int, float]:
     )
 
 
-def board_state(board: Board) -> dict[str, Any]:
+def board_state(
+    board: Board,
+    candidate_views: Mapping[str, Sequence[str]] | None = None,
+) -> dict[str, Any]:
     active = [c for c in board.candidates.values() if c.status != "excluded"]
     active.sort(key=_board_sort_key, reverse=True)
     excluded = [c for c in board.candidates.values() if c.status == "excluded"]
-    rows = [candidate_row(c) for c in active[:8]]
+    rows = []
+    for cand in active[:8]:
+        row = candidate_row(cand)
+        if candidate_views is not None:
+            row["staged_views"] = sum(1 for p in candidate_views.get(cand.id, ()) if Path(p).is_file())
+        rows.append(row)
     return {
         "active": rows,
         "ungrounded_top": ungrounded_top(rows),
@@ -358,11 +403,12 @@ def turn_text(
     last_result: dict[str, Any] | None,
     no_text_pending: bool = False,
     blocked_tools: Sequence[str] = (),
+    candidate_views: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     payload: dict[str, Any] = {
         "turn": step,
         "budget_remaining": remaining,
-        "board": board_state(board),
+        "board": board_state(board, candidate_views=candidate_views),
         "recent_actions": list(history[-3:]),
         "last_tool_result": last_result,
     }
